@@ -814,28 +814,28 @@ class HeliosCtl(unittest.TestCase):
         write_file(self.env["STUB_TS_FILE"], "NeedsLogin")
         self.assertEqual(self.helios("status")["tailscale"]["state"], "NeedsLogin")
         self.assertIn("auth key", self.helios("tailscale-login", stdin="nope", ok=False)["error"])
-        r = self.helios("tailscale-login", stdin="tskey-auth-kABCDEF12345CNTRL-0123456789abcdef\n")
+        r = self.helios("tailscale-login", stdin="fake-ts-key-0123456789abcdef\n")
         self.assertEqual(r["state"], "Running")
-        self.assertEqual(read_file(key), "tskey-auth-kABCDEF12345CNTRL-0123456789abcdef\n")
+        self.assertEqual(read_file(key), "fake-ts-key-0123456789abcdef\n")
         self.assertEqual(os.stat(key).st_mode & 0o777, 0o600)
-        self.assertNotIn("tskey", self.stub_log())                      # never on a command line
+        self.assertNotIn("fake-ts-key", self.stub_log())                      # never on a command line
         self.assertIn("systemctl restart tailscaled-autoconnect.service", self.stub_log())
         # logged in: refused unless --force, which logs out first
-        self.assertIn("already logged in", self.helios("tailscale-login", stdin="tskey-auth-other0123456789", ok=False)["error"])
-        self.assertEqual(self.helios("tailscale-login", "--force", stdin="tskey-auth-other0123456789")["state"], "Running")
+        self.assertIn("already logged in", self.helios("tailscale-login", stdin="fake-ts-key-other012345", ok=False)["error"])
+        self.assertEqual(self.helios("tailscale-login", "--force", stdin="fake-ts-key-other012345")["state"], "Running")
         self.assertIn("tailscale logout", self.stub_log())
 
     def test_tailscale_login_heliosphere(self):
-        self.assertIn("already logged in", self.helios("tailscale-login", "--heliosphere", stdin="tskey-auth-hs0123456789abc", ok=False)["error"])
-        self.assertEqual(self.helios("tailscale-login", "--heliosphere", "--force", stdin="tskey-auth-hs0123456789abc")["state"], "Running")
-        self.assertEqual(read_file(os.path.join(self.tmp, "hs", "tailscale", "authkey")), "tskey-auth-hs0123456789abc\n")
+        self.assertIn("already logged in", self.helios("tailscale-login", "--heliosphere", stdin="fake-ts-key-hs0123456789", ok=False)["error"])
+        self.assertEqual(self.helios("tailscale-login", "--heliosphere", "--force", stdin="fake-ts-key-hs0123456789")["state"], "Running")
+        self.assertEqual(read_file(os.path.join(self.tmp, "hs", "tailscale", "authkey")), "fake-ts-key-hs0123456789\n")
         self.assertIn("hs systemctl restart tailscaled-autoconnect.service", self.stub_log())
 
     def test_tailscale_login_fails_with_bad_key(self):
         self.env.update(STUB_TS_FILE=os.path.join(self.tmp, "ts-state"), STUB_TS_KEY="/nonexistent",  # autoconnect can't log in
                         HELIOS_TS_WAIT="2")
         write_file(self.env["STUB_TS_FILE"], "NeedsLogin")
-        err = self.helios("tailscale-login", stdin="tskey-auth-expired0123456789", ok=False)["error"]
+        err = self.helios("tailscale-login", stdin="fake-ts-key-expired0123", ok=False)["error"]
         self.assertIn("didn't log in", err)
         self.assertIn("tag:helios", err)
 
