@@ -127,6 +127,11 @@ lib.mkMerge [
 
   systemd.services.logwatch = {
     description = "HeliOS AI triage of journal warnings";
+    # A timer job that waits up to 3 minutes for the model: a rebuild must not
+    # restart it and sit waiting (the next timer run picks up the new version)
+    restartIfChanged = false;
+    # No model downloaded yet (Photosphere → Advanced → Log AI): skip, like llama-cpp
+    unitConfig.ConditionPathExists = lib.mkIf local modelPath;
     after = lib.optional local "llama-cpp.service" ++ [ "network-online.target" ];
     wants = [ "network-online.target" ] ++ lib.optional local "llama-cpp.service";
     environment = {

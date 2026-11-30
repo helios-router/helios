@@ -96,8 +96,13 @@ in
       };
       "40-wan" = {
         matchConfig.Name = "wan";
-        networkConfig = { DHCP = "yes"; IPv6AcceptRA = true; };
-        dhcpV6Config = { WithoutRA = "solicit"; PrefixDelegationHint = "::/56"; };
+        # A rebuild that restarts networkd must not drop the internet: keep the
+        # addresses and routes networkd learned (DHCP, RA, PD) when it stops, and
+        # don't hand the lease back. Otherwise every apply re-runs DHCP with the
+        # ISP, which can take a cable modem minutes.
+        networkConfig = { DHCP = "yes"; IPv6AcceptRA = true; KeepConfiguration = "dynamic-on-stop"; };
+        dhcpV4Config.SendRelease = false;
+        dhcpV6Config = { WithoutRA = "solicit"; PrefixDelegationHint = "::/56"; SendRelease = false; };
         linkConfig.RequiredForOnline = "routable";
       };
     }
@@ -190,7 +195,10 @@ in
     allowInterfaces = if m == [ ] then [ "lo" ] else m;
   };
 
-  environment.systemPackages = with pkgs; [ tcpdump nftables ethtool dnsutils wakeonlan ];
+  # git: /etc/nixos is a git flake (nix needs git to read it, also for manual updates)
+  environment.systemPackages = with pkgs; [ tcpdump nftables ethtool dnsutils wakeonlan git ];
+  # The update instructions use `nix flake update helios`
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
   # NTP for the LAN
   services.chrony = {
