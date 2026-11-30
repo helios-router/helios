@@ -15,12 +15,13 @@ Design notes for contributors are in `docs/heliosphere.md`.
 
 ## Tailscale card
 
-For devices that run Tailscale. Nothing to forward on your router. The container needs a Tailscale auth key in the file set by `helios.heliosphere.authKeyFile` in `site.nix`.
+For devices that run Tailscale. Nothing to forward on your router. The container needs a Tailscale auth key: paste one into this card (it goes to the file set by `helios.heliosphere.authKeyFile`).
 
 | Item | Default | Meaning |
 |---|---|---|
 | Enabled | on | Turns the Tailscale way in on or off. |
 | Status | | Online / Offline and the Tailscale address, read live from the container. A dash if unknown. |
+| Auth key | | Shown while the container needs a Tailscale login (and behind **Log in with a new key** afterwards). Paste a key tagged `tag:heliosphere`; it's saved to `helios.heliosphere.authKeyFile` and the container logs in (restarting it if it's down). |
 | Exit node | on | Devices can send all their internet traffic through home, with your DNS filtering. In the Tailscale app, pick the host name below as the exit node. |
 | Name on your tailnet | `heliosphere` | Lowercase letters, digits and dashes, up to 63 characters. |
 | Home networks they can reach | none | Networks shared as subnet routes. Approve them once in the Tailscale admin console (or with autoApprovers in your tailnet policy). None selected: internet only. |

@@ -123,6 +123,14 @@
         device: { id: slug(n.chassis), kind: ap ? "ap" : "switch", driver: "manual", label: n.chassis, notes: `Found via LLDP on ${n.localPort}; management address ${n.mgmtIp}.`,
           ports: ap ? [{ port: "uplink", mode: "trunk", networks: "all", wan: false }] : [], ...(ap ? { ssids: [] } : {}) } });
     }
+    // Found from DHCP leases / neighbours (no LLDP): by hostname, or maker only
+    const lan = [
+      { mac: "24:4b:fe:09:da:c0", ip: "10.30.0.20", network: "family", kind: "ap", label: "RT-AX88U-DAC0", why: "10.30.0.20 on Family (named RT-AX88U-DAC0, made by ASUSTek Computer) looks like an access point." },
+      { mac: "74:83:c2:00:00:06", ip: "10.99.0.6", network: "mgmt", kind: null, label: "Ubiquiti 10.99.0.6", why: "10.99.0.6 on Mgmt (made by Ubiquiti Networks) looks like a switch or an access point." }];
+    for (const e of lan) if (!hardware.some(d => d.mac === e.mac))
+      out.push({ kind: e.kind || "switch", driver: "manual", guess: !e.kind, network: e.network, reason: e.why,
+        device: { id: slug(e.label), kind: e.kind || "switch", driver: "manual", label: e.label, mac: e.mac, notes: `Management address ${e.ip}`,
+          ports: e.kind === "ap" ? [{ port: "uplink", mode: "access", network: e.network }] : [], ...(e.kind === "ap" ? { ssids: [] } : {}) } });
     return out;
   }
   function validHw(d, others) {
@@ -338,7 +346,7 @@
             ["tailscaled", "Tailscale (admin exit)"], ["container@heliosphere", "Heliosphere (family exit)"], ["ntfy-sh", "Notifications (ntfy)"], ["cups", "Printing"], ["llama-cpp", "Log AI"],
             ["logwatch.timer", "Log watcher"], ["helios-uplink.timer", "Outage monitor"], ["helios-backup.timer", "Config backup"]].map(([u, l]) => ({
             unit: u, label: l, active: "active", sub: u.endsWith(".timer") ? "waiting" : u === "nftables" || u === "helios-sqm" ? "exited" : "running", loaded: true })),
-          qos, upnp: { ...upnp, mappings: 3 }, tailscale: { online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
+          qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
           pending: changes().length > 0, apply };
       }
       case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10 };
@@ -423,7 +431,7 @@
       case "remote": {
         const i = remote.ingress, t = T();
         return { ok: true, enabled: heliosphereOn && svcOn("remote", svcOver0), publicHost: "vpn.example.net", settings: JSON.parse(JSON.stringify(remote)), dirty: changes().length > 0,
-          status: { tailscale: i.tailscale.enabled ? { online: true, ip: "100.101.12.8" } : null,
+          status: { tailscale: i.tailscale.enabled ? { online: true, ip: "100.101.12.8", state: "Running", tag: "tag:heliosphere" } : null,
             wireguard: i.wireguard.enabled ? { publicKey: serverKey, peers: i.wireguard.peers.map((p, k) => ({ name: p.name, ip: p.ip, lastHandshake: k ? null : Math.floor(t - 95), rx: k ? null : 41e6, tx: k ? null : 3.2e6 })) } : null,
             openvpn: i.openvpn.enabled ? { clients: i.openvpn.clients.map(c => ({ name: c.name, connected: false })) } : null,
             proxy: i.proxy.enabled ? { running: true } : null,
@@ -714,6 +722,11 @@
         if (pw.length < 12 || pw.length > 128) return { ok: false, error: "Password must be 12 to 128 characters" };
         phone.user = user; phone.password = pw;
         return { ok: true, user, previous: "phone" };
+      }
+      case "tailscale-login": {
+        const key = (stdin || "").trim();
+        if (!/^[A-Za-z0-9_-]{16,256}$/.test(key)) return { ok: false, error: "That doesn't look like an auth key. Copy the whole key, e.g. tskey-auth-…" };
+        return { ok: true, state: "Running" };
       }
       case "notify-test": return { ok: true };
       case "notify-recent": return { ok: true, messages: [

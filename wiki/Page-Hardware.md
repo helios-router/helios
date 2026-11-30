@@ -12,7 +12,8 @@ The router scans itself every 6 hours (first scan 2 minutes after boot) and when
 
 - **Ports**: every physical network interface and switch-chip port, with its MAC address, bus (PCI, USB or DSA switch chip), driver, link state and speed.
 - **USB devices**: anything that is not a hub. A device from a known UPS vendor (APC, CyberPower, Eaton, Tripp Lite, Liebert, PowerCOM, Phoenixtec), or with "UPS" in its name, is classed as a UPS.
-- **Neighbours (LLDP)**: switches and access points that announce themselves on the trunk, if the LLDP driver is on (it is by default). HeliOS only listens and never announces.
+- **Neighbours (LLDP)**: switches and access points that announce themselves on the trunk, if the LLDP driver is on (it is by default). HeliOS also listens for Cisco (CDP), Foundry (FDP), Extreme (EDP) and Nortel (SONMP) announcements. It only listens and never announces.
+- **Network gear on your networks**: most home and "easy smart" switches and access points never announce themselves, so each time the tab loads HeliOS also looks through DHCP leases and the router's neighbour table. A device counts as an access point or a switch if its hostname or the name you gave it looks like one (for example `RT-AX88U-…`, `Deco`, `UAP`, `TL-SG108E`, `GS308`, `USW`). If its MAC address belongs to a maker that only makes network gear (Ubiquiti, MikroTik, Ruckus, Aruba, Meraki, Juniper, Cambium, EnGenius, Zyxel), it also counts, and the suggestion asks you whether it's a switch or an access point. Maker names come from nmap's MAC prefix table. This is passive: nothing is sent to the devices. A switch with a fixed address on another subnet, or an unmanaged switch, can't be seen this way; add those with **Add switch**.
 
 Each port gets a role: **trunk** (the NIC that carries all VLANs to your switch), **rescue** (the emergency port), **wan** or **mapped** (already configured by you), or **free** (available).
 
@@ -29,6 +30,7 @@ What can be suggested:
 - **A UPS** that is plugged in and not configured yet. **Set up** asks for confirmation ("Enable UPS driver"), then turns on the UPS driver and adds the UPS (see UPS below).
 - **Router ports**, if the router has free Ethernet ports and no router entry yet. **Set up** scrolls to the ports card with the free ports listed (all set to Unused) so you can choose what each does, then press Save ports.
 - **A switch or access point** that announced itself over LLDP and is not yet in your list (it is called a switch if it advertises bridge or switch capability, an access point if it advertises WLAN capability). **Set up** opens the editor described below, prefilled.
+- **A switch or access point found on your networks** (see above), not yet in your list. The suggestion remembers its MAC address, so it disappears once set up. An access point found this way starts with its uplink as an access port on the network it got its address on: home access points (such as an Asus in AP mode) can't tag Wi-Fi onto VLANs, so their switch port must be untagged. Change it to a trunk if yours can.
 
 If there is nothing to suggest, the card says everything detected is already set up.
 

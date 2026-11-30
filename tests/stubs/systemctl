@@ -1,5 +1,7 @@
 #!/bin/sh
 echo "systemctl $*" >> "$STUB_LOG"
+# tailscaled-autoconnect logs in with the key file (tests/stubs/tailscale reads the state)
+[ "$*" = "restart tailscaled-autoconnect.service" ] && [ -n "$STUB_TS_FILE" ] && [ -s "${STUB_TS_KEY:-/nonexistent}" ] && echo Running > "$STUB_TS_FILE"
 if [ "$1" = reboot ] && [ -n "${STUB_REBOOT_DENIED:-}" ]; then
   echo "Call to Reboot failed: Access denied" >&2; exit 1
 fi

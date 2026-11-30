@@ -161,7 +161,7 @@ class HeliosCtl(unittest.TestCase):
         write_file(os.path.join(self.fake, "run/miniupnpd.leases"), 
             f"UDP:3074:10.30.0.20:3074:{t + 3000}:Xbox\nTCP:51413:10.20.0.30:51413:0:Transmission\n")
         os.makedirs(os.path.join(self.fake, "var/lib/AdGuardHome"))
-        write_file(os.path.join(self.fake, "var/lib/AdGuardHome/AdGuardHome.yaml"), "http:\n  address: 0.0.0.0:3000\n")
+        write_file(os.path.join(self.fake, "var/lib/AdGuardHome/AdGuardHome.yaml"), f"http:\n  address: 0.0.0.0:{self.srv.server_port}\n")
         with open(os.path.join(self.data, "adguard.json"), "w") as f:
             json.dump({"url": f"http://127.0.0.1:{self.srv.server_port}", "user": "admin", "password": "pw"}, f)
         ADGUARD["clients"] = [{"name": "someone-manual", "ids": ["10.20.0.99"]}]
@@ -799,6 +799,69 @@ class HeliosCtl(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.data, "solarwind-token")))
         self.assertEqual(self.helios("notify-info")["user"], "mine")
 
+    def test_adguard_port_from_its_config(self):
+        # adguard.json says 3000 (old docs), AdGuard's wizard put the UI on another port: the YAML wins
+        with open(os.path.join(self.data, "adguard.json"), "w") as f:
+            json.dump({"url": "http://127.0.0.1:3000", "user": "admin", "password": "pw"}, f)
+        self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "kids-pc", "vlan": "family", "profile": "kid"}))
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        self.assertIn("kids-pc", {c["name"] for c in ADGUARD["clients"]})
+
+    def test_tailscale_login(self):
+        key = os.path.join(self.fake, "var/lib/tailscale/authkey")
+        self.env.update(STUB_TS_FILE=os.path.join(self.tmp, "ts-state"), STUB_TS_KEY=key)
+        write_file(self.env["STUB_TS_FILE"], "NeedsLogin")
+        self.assertEqual(self.helios("status")["tailscale"]["state"], "NeedsLogin")
+        self.assertIn("auth key", self.helios("tailscale-login", stdin="nope", ok=False)["error"])
+        r = self.helios("tailscale-login", stdin="tskey-auth-kABCDEF12345CNTRL-0123456789abcdef\n")
+        self.assertEqual(r["state"], "Running")
+        self.assertEqual(read_file(key), "tskey-auth-kABCDEF12345CNTRL-0123456789abcdef\n")
+        self.assertEqual(os.stat(key).st_mode & 0o777, 0o600)
+        self.assertNotIn("tskey", self.stub_log())                      # never on a command line
+        self.assertIn("systemctl restart tailscaled-autoconnect.service", self.stub_log())
+        # logged in: refused unless --force, which logs out first
+        self.assertIn("already logged in", self.helios("tailscale-login", stdin="tskey-auth-other0123456789", ok=False)["error"])
+        self.assertEqual(self.helios("tailscale-login", "--force", stdin="tskey-auth-other0123456789")["state"], "Running")
+        self.assertIn("tailscale logout", self.stub_log())
+
+    def test_tailscale_login_heliosphere(self):
+        self.assertIn("already logged in", self.helios("tailscale-login", "--heliosphere", stdin="tskey-auth-hs0123456789abc", ok=False)["error"])
+        self.assertEqual(self.helios("tailscale-login", "--heliosphere", "--force", stdin="tskey-auth-hs0123456789abc")["state"], "Running")
+        self.assertEqual(read_file(os.path.join(self.tmp, "hs", "tailscale", "authkey")), "tskey-auth-hs0123456789abc\n")
+        self.assertIn("hs systemctl restart tailscaled-autoconnect.service", self.stub_log())
+
+    def test_tailscale_login_fails_with_bad_key(self):
+        self.env.update(STUB_TS_FILE=os.path.join(self.tmp, "ts-state"), STUB_TS_KEY="/nonexistent",  # autoconnect can't log in
+                        HELIOS_TS_WAIT="2")
+        write_file(self.env["STUB_TS_FILE"], "NeedsLogin")
+        err = self.helios("tailscale-login", stdin="tskey-auth-expired0123456789", ok=False)["error"]
+        self.assertIn("didn't log in", err)
+        self.assertIn("tag:helios", err)
+
+    def test_uplink_outage_renews_wan(self):
+        self.env["STUB_PING"] = "fail"
+        acts = []
+        for _ in range(26):
+            self.helios("uplink-check")
+            acts.append(re.findall(r"networkctl (\w+) wan", self.stub_log()))
+        # renew when the outage is declared, a full DHCP restart a minute later, then every 10 minutes
+        self.assertEqual(acts[0], [])
+        self.assertEqual(acts[1], ["renew"])
+        self.assertEqual(acts[3], ["renew", "reconfigure"])
+        self.assertEqual(acts[22], ["renew", "reconfigure"])
+        self.assertEqual(acts[23], ["renew", "reconfigure", "reconfigure"])
+        self.env["STUB_PING"] = "ok"
+        self.helios("uplink-check")
+        self.assertIn("renewed", NTFY["posts"][-1]["body"])
+        self.assertEqual(self.helios("history")["outages"][0]["recovery"]["action"], "reconfigure")
+
+    def test_uplink_no_recover(self):
+        self.env["STUB_PING"] = "fail"
+        for _ in range(5):
+            self.helios("uplink-check", "--no-recover")
+        self.assertNotIn("networkctl", self.stub_log())
+
     def test_uplink_outage_cycle(self):
         self.env["STUB_PING"] = "fail"
         self.assertEqual(self.helios("uplink-check")["state"], "up")      # one miss isn't an outage
@@ -834,7 +897,11 @@ class HeliosCtl(unittest.TestCase):
         write_file(os.path.join(net, "lan1/address"), "aa:bb:cc:dd:ee:77\n")
         write_file(os.path.join(net, "lan1/carrier"), "1\n")
         write_file(os.path.join(net, "lan1/speed"), "100\n")
-        # "family" (from setUp) has no device link: virtual, skipped
+        # VLANs and bridges have no device link and an unreadable (here: empty) phys_switch_id: skipped
+        for v in ("family", "wan", "lan0"):
+            os.makedirs(os.path.join(net, v), exist_ok=True)
+            write_file(os.path.join(net, v, "phys_switch_id"), "")
+            write_file(os.path.join(net, v, "address"), "02:00:00:00:00:01\n")
         usb = os.path.join(self.fake, "sys/bus/usb/devices")
 
         def usbdev(name, vid, pid, cls="00", **files):
@@ -899,6 +966,31 @@ class HeliosCtl(unittest.TestCase):
             self.helios("hardware-set", json.dumps(sug[k]["device"]))
         self.helios("detect")
         self.assertEqual(self.helios("hardware")["suggestions"], [])
+
+    def test_hardware_finds_gear_without_lldp(self):
+        t = int(time.time())
+        with open(os.path.join(self.fake, "var/lib/kea/dhcp4.leases"), "a") as f:
+            f.write(f"10.30.0.20,24:4b:fe:09:da:c0,,7200,{t + 3000},30,0,0,RT-AX88U-DAC0,0,,0\n")
+            f.write(f"10.20.0.5,50:c7:bf:00:00:05,,7200,{t + 3000},20,0,0,TL-SG108E,0,,0\n")
+            f.write(f"10.20.0.6,74:83:c2:00:00:06,,7200,{t + 3000},20,0,0,,0,,0\n")
+            f.write(f"10.20.0.7,00:25:22:b2:cd:da,,7200,{t + 3000},20,0,0,desktop,0,,0\n")
+        oui = os.path.join(self.tmp, "mac-prefixes")
+        write_file(oui, "244BFE ASUSTek Computer\n50C7BF TP-Link Technologies\n7483C2 Ubiquiti Networks\n002522 ASRock Incorporation\n")
+        conf = load_json(self.conf_path)
+        conf["ouiFile"] = oui
+        write_json(self.conf_path, conf)
+        sug = {x["device"]["mac"]: x for x in self.helios("hardware")["suggestions"]}
+        self.assertEqual(sorted(sug), ["24:4b:fe:09:da:c0", "50:c7:bf:00:00:05", "74:83:c2:00:00:06"])   # not the desktop
+        ap, sw, ubnt = sug["24:4b:fe:09:da:c0"], sug["50:c7:bf:00:00:05"], sug["74:83:c2:00:00:06"]
+        self.assertEqual((ap["kind"], ap["device"]["label"]), ("ap", "RT-AX88U-DAC0"))
+        self.assertEqual(ap["device"]["ports"], [{"port": "uplink", "mode": "access", "network": "family"}])   # untagged, like it is
+        self.assertIn("ASUSTek", ap["reason"])
+        self.assertEqual((sw["kind"], sw["guess"]), ("switch", False))
+        self.assertTrue(ubnt["guess"])                                   # maker only: switch or AP, the user says which
+        for x in (ap, sw, ubnt):
+            self.helios("hardware-set", json.dumps(x["device"]))
+        self.assertEqual(self.helios("hardware")["suggestions"], [])    # set up: matched by MAC
+        self.assertIn("mac", self.helios("hardware-set", json.dumps({**sw["device"], "mac": "nope"}), ok=False)["error"])
 
     def test_hardware_drivers_listing_and_ups(self):
         h = self.helios("hardware")
@@ -1004,6 +1096,8 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("rescue port", bad({"match": {"mac": "02:00:00:00:00:02"}, "mode": "unused"}))
         self.assertIn("rescue port", bad({"match": {"mac": "02:00:00:00:00:02".upper()}, "mode": "unused"}))
         self.assertIn("can't be mapped", bad({"match": {"name": "trunk0"}, "mode": "unused"}))
+        self.assertIn("can't be mapped", bad({"match": {"name": "iot"}, "mode": "access", "network": "family"}))   # a network's VLAN
+        self.assertIn("can't be mapped", bad({"match": {"name": "wg0"}, "mode": "unused"}))
         self.assertIn("MAC", bad({"match": {"mac": "nope"}, "mode": "unused"}))
         self.assertIn("match", bad({"mode": "unused"}))
         self.assertIn("match", bad({"match": {"mac": "aa:bb:cc:dd:ee:01", "name": "x"}, "mode": "unused"}))
@@ -1546,7 +1640,7 @@ class HeliosCtl(unittest.TestCase):
         self.assertTrue(r["enabled"])
         self.assertIsNone(r["publicHost"])
         s = r["status"]
-        self.assertEqual(s["tailscale"], {"online": True, "ip": "100.64.0.9"})
+        self.assertEqual(s["tailscale"], {"online": True, "ip": "100.64.0.9", "state": "Running", "tag": "tag:heliosphere"})
         self.assertEqual(s["wireguard"]["publicKey"], "U0VSVkVSUFVCX19fX19fX19fX19fX19fX19fX19fX18=")
         self.assertEqual(s["wireguard"]["peers"][0], {"name": "pixel", "ip": "10.61.0.2", "lastHandshake": 1700000000, "rx": 1000, "tx": 2000})
         self.assertEqual(s["wireguard"]["peers"][1]["lastHandshake"], None)
@@ -1556,7 +1650,7 @@ class HeliosCtl(unittest.TestCase):
         # tools failing: nulls, never an error
         self.env["STUB_HS"] = "fail"
         s = self.helios("remote")["status"]
-        self.assertEqual(s["tailscale"], {"online": None, "ip": None})
+        self.assertEqual(s["tailscale"], {"online": None, "ip": None, "state": None, "tag": "tag:heliosphere"})
         self.assertEqual([x["lastHandshake"] for x in s["wireguard"]["peers"]], [None, None])
         self.assertEqual(s["wireguard"]["publicKey"], "U0VSVkVSUFVCX19fX19fX19fX19fX19fX19fX19fX18=")
         self.assertEqual([x["connected"] for x in s["openvpn"]["clients"]], [None, None])

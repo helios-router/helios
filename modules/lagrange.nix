@@ -140,6 +140,47 @@ in
          linkConfig.RequiredForOnline = "no";
        }) lans;
 
+  # networkd never deletes a netdev whose file went away, and won't move a VLAN
+  # that already exists onto a new parent. So when router ports switch the layout
+  # between plain (VLANs on trunk0) and bridged (VLANs on lan0), the running
+  # VLANs stay on the old parent and every network goes dark until a reboot.
+  # On a layout change, drop the VLANs on the wrong parent (and an unused lan0),
+  # then let networkd build them again where they belong.
+  systemd.services.helios-net-layout = let
+    parent = if useBridge then "lan0" else "trunk0";
+    vlans = lib.optional wanOnTrunk "wan" ++ lib.attrNames lans;
+  in {
+    description = "HeliOS: move VLANs to the current interface layout";
+    after = [ "systemd-networkd.service" ];
+    wants = [ "systemd-networkd.service" ];
+    wantedBy = [ "multi-user.target" ];
+    restartTriggers = [ parent (lib.concatStringsSep "," vlans) ];
+    path = [ pkgs.iproute2 pkgs.jq config.systemd.package ];
+    serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
+    script = ''
+      changed=0
+      for v in ${lib.escapeShellArgs vlans}; do
+        cur=$(ip -j link show dev "$v" 2>/dev/null | jq -r '.[0].link // empty')
+        if [ -n "$cur" ] && [ "$cur" != ${parent} ]; then
+          echo "$v is on $cur, expected ${parent}: recreating it"
+          ip link del dev "$v"
+          changed=1
+        fi
+      done
+      ${lib.optionalString (!useBridge) ''
+        if ip link show dev lan0 >/dev/null 2>&1; then
+          echo "lan0 is no longer used: removing it"
+          ip link del dev lan0
+          changed=1
+        fi
+      ''}
+      if [ "$changed" = 1 ]; then
+        networkctl reload
+        networkctl reconfigure ${parent}
+      fi
+    '';
+  };
+
   # Printer discovery and casting across networks with "mdns" access. Reflecting
   # mDNS into a network leaks LAN names there. An empty allowInterfaces would mean
   # "every interface", so fall back to lo when no network opts in.

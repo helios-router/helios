@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "networkctl $*" >> "$STUB_LOG"
+exit 0

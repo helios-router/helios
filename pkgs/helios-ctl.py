@@ -378,7 +378,7 @@ def describe_change(old, new):
         if hid not in oh:
             msgs.append(f"Add hardware {d.get('label') or hid}")
         elif oh[hid] != d:
-            parts = [k for k in ("kind", "driver", "label", "notes", "match", "nutDriver", "ports", "ssids") if oh[hid].get(k) != d.get(k)]
+            parts = [k for k in ("kind", "driver", "label", "notes", "mac", "match", "nutDriver", "ports", "ssids") if oh[hid].get(k) != d.get(k)]
             msgs.append(f"Edit hardware {d.get('label') or hid}: {', '.join(parts)}")
     for hid, d in oh.items():
         if hid not in nh:
@@ -1040,8 +1040,34 @@ def profile_settings(p):
                             "pixabay": ss, "yandex": ss, "youtube": yt}}
 
 
+ADGUARD_YAML = "/var/lib/AdGuardHome/AdGuardHome.yaml"
+
+
+def adguard_url(conf):
+    """Where AdGuard's API answers on this router.
+
+    Its setup wizard offers port 80 for the web interface, the HeliOS docs said
+    3000, and adguard.json may say either. For a local URL, trust the port in
+    AdGuard's own config (http.address); a remote URL is used as written."""
+    url = (conf.get("url") or "").rstrip("/")
+    host = urllib.parse.urlsplit(url).hostname if url else None
+    if url and host not in ("127.0.0.1", "localhost", "::1"):
+        return url
+    in_http = False
+    for line in read(ADGUARD_YAML).splitlines():
+        if line and not line[0].isspace():
+            in_http = line.startswith("http:")
+            continue
+        m = re.match(r"^\s+address:\s*['\"]?([^'\"\s]+)", line) if in_http else None
+        if m:
+            port = m.group(1).rsplit(":", 1)[-1]
+            if port.isdigit():
+                return f"http://127.0.0.1:{port}"
+    return url or "http://127.0.0.1:3000"
+
+
 def adguard_api(conf, path, body=None):
-    req = urllib.request.Request(conf.get("url", "http://127.0.0.1:3000").rstrip("/") + path,
+    req = urllib.request.Request(adguard_url(conf) + path,
                                  data=json.dumps(body).encode() if body is not None else None,
                                  method="POST" if body is not None else "GET")
     req.add_header("Content-Type", "application/json")
@@ -2046,7 +2072,8 @@ def cmd_status(a):
         "services": services,
         "qos": s["qos"],
         "upnp": {**s["upnp"], "mappings": len(parse_upnp())},
-        "tailscale": {"online": self_.get("Online"), "name": self_.get("HostName"),
+        "tailscale": {"enabled": TS_CFG.get("enable", True), "state": ts.get("BackendState"), "tag": TS_CFG.get("tag", "tag:helios"),
+                      "online": self_.get("Online"), "name": self_.get("HostName"),
                       "ips": self_.get("TailscaleIPs") or [],
                       "peers_online": sum(1 for x in peers.values() if x.get("Online")),
                       "peers": len(peers)},
@@ -2516,6 +2543,71 @@ def cmd_backup(a):
     out({"ok": True, **info})
 
 
+# ------------------------------------------------------------ tailscale
+TS_CFG = CFG.get("tailscale") or {}
+TS_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}\Z")
+
+
+def ts_state(hs=False):
+    if hs:
+        txt = hs_exec("tailscale", "status", "--json")
+        try:
+            return (json.loads(txt) if txt else {}).get("BackendState")
+        except ValueError:
+            return None
+    return (run_json(["tailscale", "status", "--json"], default={}) or {}).get("BackendState")
+
+
+def cmd_tailscale_login(a):
+    """Log the router (or, with --heliosphere, the Remote access container) in to
+    Tailscale with an auth key from stdin (never argv).
+
+    The key goes where authKeyFile points, and NixOS's tailscaled-autoconnect logs
+    in with it using the node's own flags (tag, exit node, routes)."""
+    hs = a.heliosphere
+    if hs and not HS_ENABLED:
+        fail("Remote access is off")
+    if not hs and not TS_CFG.get("enable", True):
+        fail("Tailscale is turned off for this router (helios.tailscale.enable in site.nix)")
+    key = sys.stdin.read().strip()
+    if not TS_KEY_RE.match(key):
+        fail("That doesn't look like an auth key. Copy the whole key, e.g. tskey-auth-…")
+    if ts_state(hs) == "Running" and not a.force:
+        fail("Tailscale is already logged in")
+    path = (_HS.get("authKeyFile") or hs_path("tailscale", "authkey")) if hs else p(TS_CFG.get("authKeyFile") or "/var/lib/tailscale/authkey")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(key + "\n")
+    os.replace(tmp, path)
+    if hs:
+        if a.force:
+            hs_exec("tailscale", "logout", timeout=20)
+        # Container down (it was stuck waiting for a key): restarting it logs in at boot
+        if hs_exec("systemctl", "restart", "tailscaled-autoconnect.service", timeout=60) is None:
+            r = run(["systemctl", "restart", f"container@{HS_CONTAINER}.service"], timeout=150)
+            if r.returncode != 0:
+                fail(f"Couldn't restart Remote access: {(r.stderr or r.stdout).strip()[:200]}")
+    else:
+        if a.force:
+            run(["tailscale", "logout"], timeout=20)
+        r = run(["systemctl", "restart", "tailscaled-autoconnect.service"], timeout=60)
+        if r.returncode != 0:
+            fail(f"Couldn't start the login: {(r.stderr or r.stdout).strip()[:200]}")
+    state = None
+    for _ in range(int(os.environ.get("HELIOS_TS_WAIT", "20"))):
+        state = ts_state(hs)
+        if state == "Running":
+            break
+        time.sleep(1)
+    tag = _HS.get("tag", "tag:heliosphere") if hs else TS_CFG.get("tag", "tag:helios")
+    if state != "Running":
+        fail(f"Tailscale didn't log in (state: {state or 'unknown'}). Check that the key is valid, not used up, "
+             f"and allowed to use {tag} in your tailnet policy.")
+    out({"ok": True, "state": state})
+
+
 # ------------------------------------------------------- outage monitor
 def ping(host):
     return run(["ping", "-n", "-q", "-c", "1", "-W", "2", host], timeout=5).returncode == 0
@@ -2695,6 +2787,23 @@ def fmt_dur(sec):
     return f"{sec // 3600}h {(sec % 3600) // 60}m"
 
 
+def wan_recover_action(fails, interval):
+    """What to do to the WAN after `fails` missed checks in a row, or None.
+
+    The modem sits behind the switch, so when it restarts (or only hands out a
+    lease once it has relearned the router's MAC) the router's link never drops
+    and networkd keeps its stale lease until it expires. Renew once the outage is
+    declared, then restart DHCP from scratch, then retry that every 10 minutes."""
+    first = 2                                   # same as the outage threshold
+    full = first + max(1, 60 // interval)       # a minute later
+    every = max(1, 600 // interval)
+    if fails == first:
+        return "renew"
+    if fails >= full and (fails - full) % every == 0:
+        return "reconfigure"
+    return None
+
+
 def cmd_uplink_check(a):
     targets = a.targets.split(",")
     ok = any(ping(t) for t in targets)
@@ -2704,11 +2813,14 @@ def cmd_uplink_check(a):
         if st.get("state") == "down":
             dur = t - st.get("since", t)
             rec = {"down_at": st.get("since", t), "up_at": t, "duration": dur}
+            if st.get("recovery"):
+                rec["recovery"] = st["recovery"]
             with open(OUTAGES, "a") as f:
                 f.write(json.dumps(rec) + "\n")
+            extra = " HeliOS renewed the internet connection's address to bring it back." if st.get("recovery") else ""
             notify("aurora", "Internet is back",
                    f"{CFG.get('hostName', 'router')}: internet was down for {fmt_dur(dur)} "
-                   f"(from {dt.datetime.fromtimestamp(rec['down_at']).strftime('%H:%M')}).", "default", "satellite")
+                   f"(from {dt.datetime.fromtimestamp(rec['down_at']).strftime('%H:%M')}).{extra}", "default", "satellite")
             st = {"state": "up", "since": t, "fails": 0}
         else:
             st["fails"] = 0
@@ -2719,6 +2831,12 @@ def cmd_uplink_check(a):
         if st.get("state") != "down" and st["fails"] >= 2:
             # Count the outage from the first failed check
             st = {"state": "down", "since": t - a.interval, "fails": st["fails"]}
+        action = wan_recover_action(st["fails"], a.interval) if a.recover else None
+        if action:
+            r = run(["networkctl", action, "wan"], timeout=20)
+            st["recovery"] = {"action": action, "at": t, "ok": r.returncode == 0}
+            if r.returncode != 0:
+                print(f"networkctl {action} wan: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
     st["checked"] = t
     write_json(UPLINK, st)
     out({"ok": True, **st})
@@ -2850,8 +2968,11 @@ def detect_ports(state):
         names = []
     for name in names:
         base = f"/sys/class/net/{name}"
+        if "/devices/virtual/" in _real_sys_path(base):
+            continue                            # VLANs, bridges, tunnels, lo
         physical = os.path.exists(p(base + "/device"))
-        dsa = not physical and os.path.exists(p(base + "/phys_switch_id"))
+        # Every netdev has a phys_switch_id file; only switch-chip ports can read it
+        dsa = not physical and _sys(base + "/phys_switch_id") != ""
         if not physical and not dsa:
             continue
         mac = _sys(base + "/address").lower() or None
@@ -3062,7 +3183,8 @@ def clean_ports(s, kind, ports):
                 nm = str(m["name"]).strip()
                 if not IFNAME_RE.match(nm):
                     fail(f"port {i}: bad interface name")
-                if nm in NET_RESERVED:
+                if nm in NET_RESERVED or nm in net_names(s) or nm.startswith(("ve-", "wg", "tun")):
+                    # a network's own VLAN interface (or a tunnel) is not a port
                     fail(f"port {i}: {nm} can't be mapped")
                 key, o["match"] = ("name", nm), {"name": nm}
         else:
@@ -3174,6 +3296,13 @@ def cmd_hardware_set(a):
         else:
             if d.get("match") or d.get("nutDriver"):
                 fail("match and nutDriver are for UPS devices")
+            if d.get("mac") not in (None, ""):
+                if kind == "router":
+                    fail("the router has no mac setting")
+                mac = str(d["mac"]).strip().lower()
+                if not MAC_RE.match(mac):
+                    fail("mac: a MAC address like aa:bb:cc:dd:ee:ff")
+                new["mac"] = mac
             new["ports"] = clean_ports(s, kind, d.get("ports") or [])
             if d.get("ssids") and kind != "ap":
                 fail("only access points have SSIDs")
@@ -3216,10 +3345,73 @@ def slug(text, taken):
     return cand
 
 
-def make_suggestions(s, det):
+# Switches and APs that don't announce themselves over LLDP (most consumer and
+# "easy smart" gear) still take a DHCP lease and show up as neighbours. Their
+# hostname, or a maker that only builds network gear, gives them away. Passive:
+# nothing is sent to the devices.
+AP_HOST_RE = re.compile(r"^(rt-|gt-|rp-|zenwifi|tuf-ax|archer|deco|eap\d|tl-wa|re\d{3}|uap|u6-|u7-|unifi-?ap|wax\d|wac\d|"
+                        r"orbi|rb[rsk]\d|cap-|wap-|ruckus|aruba|instant-|mr\d{2}|ap-|ap\d|linksys|velop|eero|nest-?wifi|google-?wifi|"
+                        r"openwrt|lede|access-?point)", re.I)
+SWITCH_HOST_RE = re.compile(r"^(tl-sg|sg\d|sg-\d|gs\d{3}|jgs|ms\d{3}|usw|us-\d|unifi-?switch|crs\d|css\d|dgs-|des-|teg-|"
+                            r"xs\d{3}|catalyst|c9\d{3}|c2960|c3750|ex\d{4}|xgs|sw-|switch)", re.I)
+# Makers that sell only network equipment: a lease from one is a switch or an AP
+NET_VENDORS_RE = re.compile(r"ubiquiti|mikrotik|routerboard|ruckus|aruba|meraki|juniper|cambium|engenius|zyxel|edgecore|"
+                            r"netonix|tp-link omada|omada", re.I)
+
+
+def oui_vendors(macs):
+    """Maker names for MACs, from the OUI table in config (nmap's mac-prefixes); {} without one."""
+    path = CFG.get("ouiFile")
+    want = {m.replace(":", "").upper() for m in macs if m}
+    if not path or not want:
+        return {}
+    found = {}
+    for line in read_plain(path).splitlines():       # a Nix store path: never under the fake root
+        prefix, _, name = line.partition(" ")
+        if len(prefix) < 6 or line.startswith("#"):
+            continue
+        for m in want:
+            # longest prefix wins (the table has MA-L, MA-M and MA-S blocks)
+            if m.startswith(prefix.upper()) and len(prefix) > len(found.get(m, ("", ""))[0]):
+                found[m] = (prefix, name.strip())
+    return {":".join(m[i:i + 2] for i in range(0, 12, 2)).lower(): v[1] for m, v in found.items()}
+
+
+def lan_network_gear(s):
+    """Leases and neighbours that look like a switch or an access point."""
+    names = {(d.get("mac") or "").lower(): d.get("name") for d in s.get("devices") or []}
+    seen = {}
+    for l in parse_leases():
+        if l["mac"]:
+            seen[l["mac"]] = {"mac": l["mac"], "ip": l["ip"], "network": l["vlan"], "hostname": l["hostname"] or None}
+    for mac, n in neighbors().items():
+        if mac not in seen and n["dev"] in VLANS:
+            seen[mac] = {"mac": mac, "ip": n["ip"], "network": n["dev"], "hostname": None}
+    vendors = oui_vendors(seen)
     res = []
-    if not det:
+    for mac, e in seen.items():
+        e["vendor"] = vendors.get(mac)
+        e["name"] = names.get(mac)
+        text = " ".join(x for x in (e["hostname"], e["name"]) if x)
+        words = re.split(r"[\s.]+", text)
+        if any(AP_HOST_RE.match(w) for w in words):
+            e["kind"] = "ap"
+        elif any(SWITCH_HOST_RE.match(w) for w in words):
+            e["kind"] = "switch"
+        elif e["vendor"] and NET_VENDORS_RE.search(e["vendor"]):
+            e["kind"] = None            # network gear, but which kind isn't known
+        else:
+            continue
+        res.append(e)
+    res.sort(key=lambda e: tuple(int(x) for x in e["ip"].split(".")) if e.get("ip") and e["ip"].count(".") == 3 else (999,))
+    return res
+
+
+def make_suggestions(s, det, lan=None):
+    res = []
+    if not det and not lan:
         return res
+    det = det or {}
     hw = s.get("hardware") or []
     ids = {x["id"] for x in hw}
     for u in det.get("usb") or []:
@@ -3260,6 +3452,24 @@ def make_suggestions(s, det):
             dev["ssids"] = []
         res.append({"kind": kind, "driver": "manual",
                     "reason": f"{name} announced itself on {n.get('localPort')}" + (f" ({n['mgmtIp']})" if n.get("mgmtIp") else "") + ".",
+                    "device": dev})
+    lldp_ips = {n.get("mgmtIp") for n in det.get("lldp") or [] if n.get("mgmtIp")}
+    macs = {(x.get("mac") or "").lower() for x in hw}
+    for e in lan or []:
+        name = e["name"] or e["hostname"] or (f"{e['vendor'].split()[0]} {e['ip']}" if e["vendor"] else e["ip"])
+        if e["mac"] in macs or e["ip"] in lldp_ips or name in labels:
+            continue
+        labels.add(name)
+        what = {"ap": "an access point", "switch": "a switch"}.get(e["kind"], "a switch or an access point")
+        seen_as = ", ".join(x for x in (e["hostname"] and f"named {e['hostname']}", e["vendor"] and f"made by {e['vendor']}") if x)
+        dev = {"id": slug(name, ids), "kind": e["kind"] or "switch", "driver": "manual", "label": name[:40], "mac": e["mac"],
+               "notes": f"Management address {e['ip']} on {net_label(s, e['network'])}"[:200], "ports": []}
+        if e["kind"] == "ap":
+            # It got its address untagged on this network; most home APs can't tag SSIDs onto VLANs
+            dev["ports"] = [{"port": "uplink", "mode": "access", "network": e["network"]}]
+            dev["ssids"] = []
+        res.append({"kind": dev["kind"], "driver": "manual", "guess": e["kind"] is None, "network": e["network"],
+                    "reason": f"{e['ip']} on {net_label(s, e['network'])}" + (f" ({seen_as})" if seen_as else "") + f" looks like {what}.",
                     "device": dev})
     return res
 
@@ -3330,7 +3540,7 @@ def cmd_hardware(a):
          "catalog": {"kinds": HW_KINDS, "modes": PORT_MODES, "upsVendors": DRIVERS.get("upsVendors", {}),
                      "nutDefaults": DRIVERS.get("nutDefaults", {}), "wanVlan": WAN_VLAN},
          "drivers": drivers, "devices": hw, "detected": det,
-         "suggestions": make_suggestions(s, det),
+         "suggestions": make_suggestions(s, det, lan_network_gear(s)),
          "ups": {x["id"]: read_ups(x["id"]) for x in hw if x.get("kind") == "ups"},
          "checklists": {x["id"]: checklist(s, x) for x in hw if x.get("driver") == "manual"},
          "security": public_summary(read_json(VULNIX_SUMMARY)), "dirty": state_dirty()})
@@ -3705,6 +3915,8 @@ def hs_status(hs):
         ips = [x for x in j["Self"].get("TailscaleIPs") or [] if isinstance(x, str) and ":" not in x]
         ts = {"online": bool(j["Self"].get("Online")), "ip": ips[0] if ips else None}
     st["tailscale"] = ts or {"online": None, "ip": None}
+    st["tailscale"]["state"] = j.get("BackendState") if isinstance(j, dict) else None
+    st["tailscale"]["tag"] = _HS.get("tag", "tag:heliosphere")
     # WireGuard
     dump = hs_exec("wg", "show", "wg-in", "dump")
     live, pub = {}, None
@@ -4944,7 +5156,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "counters", "vnstat", "qos", "upnp-clear"}
+NO_GIT = {"gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear"}
 
 
 def main():
@@ -5125,9 +5337,15 @@ def main():
     x = sub.add_parser("vulnix-report")
     x.add_argument("file")
     x.set_defaults(fn=cmd_vulnix_report)
+    x = sub.add_parser("tailscale-login")
+    x.add_argument("--force", action="store_true", help="log out first, then log in with the new key")
+    x.add_argument("--heliosphere", action="store_true", help="log in the Remote access container instead of the router")
+    x.set_defaults(fn=cmd_tailscale_login)
     x = sub.add_parser("uplink-check")
     x.add_argument("--targets", default="1.1.1.1,9.9.9.9,8.8.8.8")
     x.add_argument("--interval", type=int, default=30)
+    x.add_argument("--no-recover", dest="recover", action="store_false",
+                   help="only record outages; don't renew the WAN's DHCP lease")
     x.set_defaults(fn=cmd_uplink_check)
     a = ap.parse_args()
     try:

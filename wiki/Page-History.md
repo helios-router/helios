@@ -34,6 +34,8 @@ Gotchas:
 
 An outage monitor checks every 30 seconds by pinging 1.1.1.1, 9.9.9.9 and 8.8.8.8. If all three fail twice in a row it records an outage, counted from the first missed check. When the internet returns, the outage is saved (start, end, length) and a notification "Internet is back" goes out through [Notifications](Page-Notifications), if that service is on.
 
+The monitor also tries to bring the internet back by itself. The modem sits behind the switch, so when it restarts the router's own link never drops and the router would keep its old address until the lease runs out. When an outage is declared the router renews its internet address (`networkctl renew wan`). A minute later, if the internet is still down, it restarts DHCP on the internet connection from scratch (`networkctl reconfigure wan`), and it repeats that every 10 minutes until the internet is back. The "Internet is back" notification says when this happened. It cannot restart the modem: if the modem only accepts the device it saw first (common with cable modems after you swap routers), restart the modem once and the router picks up the new address on its next try.
+
 | Part | Meaning |
 |---|---|
 | Seven-day strip | One box per day for the last 7 days (local time of your browser), labelled with the day. It shows the total outage time that day, or a dash if there was none. Days with outages are highlighted; hover for the count and total. |

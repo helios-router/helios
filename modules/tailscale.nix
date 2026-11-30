@@ -21,4 +21,7 @@ lib.mkIf ts.enable {
     ++ lib.optional ts.adminExit "--advertise-exit-node"
     ++ lib.optional ts.advertiseRoutes "--advertise-routes=${routes}";
   };
+  # No key yet (log in from Photosphere → Overview → Tailscale): skip instead of
+  # failing at every boot. `helios-ctl tailscale-login` restarts it once the key is there.
+  systemd.services.tailscaled-autoconnect.unitConfig.ConditionPathExists = ts.authKeyFile;
 }
