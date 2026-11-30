@@ -457,6 +457,9 @@ function viewOverview(root) {
   drawReboot();
   const liveDown = h("span"), liveUp = h("span");
   let lastSt = null, upsInfo = null;      // upsInfo: {device, info} once `hardware` reports a UPS
+  let load = () => Promise.resolve();
+  // Built once, so a re-render (UPS tile) doesn't wipe a half-pasted key
+  const tsLogin = tailscaleLoginForm(() => load());
 
   const tile = (label, value, foot, sw) => h("div", { class: "tile" },
     h("div", { class: "label" }, sw ? h("i", { class: "swatch", style: `background:${sw}` }) : null, label),
@@ -513,11 +516,13 @@ function viewOverview(root) {
               onclick: () => systemctl("restart", x.unit).then(() => toast(`Restarted ${x.label}`), e => toast(e.message, true)) }, "Restart"));
         }))),
       card("Tailscale", null, h("dl", { class: "kv" },
-        h("dt", {}, "Admin exit"), h("dd", {}, statusEl(st.tailscale.online ? "ok" : "warn", st.tailscale.online ? `${st.tailscale.name} online` : "offline")),
+        h("dt", {}, "Admin exit"), h("dd", {}, statusEl(st.tailscale.online ? "ok" : "warn",
+          st.tailscale.online ? `${st.tailscale.name} online` : st.tailscale.state === "NeedsLogin" ? "not logged in" : "offline")),
         h("dt", {}, "Address"), h("dd", { class: "mono" }, (st.tailscale.ips || [])[0] || "—"),
         h("dt", {}, "Peers"), h("dd", {}, `${st.tailscale.peers_online} of ${st.tailscale.peers} online`),
         h("dt", {}, "Family exit"), h("dd", {}, (() => { const c = st.services.find(x => x.unit === "container@heliosphere");
-          return statusEl(c && c.active === "active" ? "ok" : "warn", c && c.active === "active" ? "heliosphere running" : "heliosphere stopped"); })()))),
+          return statusEl(c && c.active === "active" ? "ok" : "warn", c && c.active === "active" ? "heliosphere running" : "heliosphere stopped"); })())),
+        st.tailscale.enabled !== false ? tsLogin.show(st.tailscale) : null),
       card("System", null,
         h("dl", { class: "kv" },
           h("dt", {}, "Uptime"), h("dd", {}, fmtDur(st.uptime)),
@@ -537,7 +542,7 @@ function viewOverview(root) {
     const set = (el, v) => { const [n, u] = rateParts(v); el.replaceChildren(n, h("small", {}, u)); };
     set(liveDown, last ? last.down : null); set(liveUp, last ? last.up : null);
   };
-  const load = () => api("status").then(render).catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  load = () => api("status").then(render).catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   root.append(h("div", { class: "loading" }, "Loading…"));
   load().then(() => root.querySelector(".loading")?.remove());
   // One extra call on load: show a UPS tile if a UPS is set up. Failures are ignored.
@@ -1025,6 +1030,45 @@ function viewHistory(root) {
   load();
 }
 
+/* ----------------------------------------------------- Tailscale login */
+// Overview → Tailscale: paste an auth key. Shown open while the router needs a
+// login, behind "Log in with a new key" once it's online. The key goes over stdin.
+function tailscaleLoginForm(reload, heliosphere = false) {
+  const key = h("input", { type: "password", autocomplete: "off", spellcheck: false, placeholder: "tskey-auth-…", class: "login-field" });
+  const err = h("div", { class: "alert alert-bad", hidden: true });
+  const showErr = m => { err.textContent = m; err.hidden = !m; };
+  let ts = {};
+  const login = force => {
+    go.disabled = true; go.textContent = "Logging in…";
+    apiInput(key.value.trim(), "tailscale-login", ...(heliosphere ? ["--heliosphere"] : []), ...(force ? ["--force"] : []))
+      .then(() => { key.value = ""; form.hidden = true; toast("Tailscale is logged in"); reload(); })
+      .catch(e => showErr(e.message))
+      .finally(() => { go.disabled = false; go.textContent = "Log in"; });
+  };
+  const go = h("button", { class: "btn btn-primary btn-sm", onclick: () => {
+    showErr("");
+    if (!key.value.trim()) return showErr("Paste an auth key first");
+    if (!/^[A-Za-z0-9_-]{16,256}$/.test(key.value.trim())) return showErr("That doesn't look like an auth key. Copy the whole key, e.g. tskey-auth-…");
+    if (ts.state !== "Running") return login(false);
+    confirmDialog("Log in again?", "The router logs out of Tailscale and back in with this key. If you're connected over Tailscale, you'll drop for a moment.", "Log in again")
+      .then(ok => ok && login(true));
+  } }, "Log in");
+  const form = h("div", { style: "margin-top:12px" },
+    h("p", { class: "muted small", style: "margin-top:0" }, "In the Tailscale admin console, apply your tailnet policy first, then go to Settings → Keys → Generate auth key and tick the tag ",
+      h("span", { class: "mono", "data-ts-tag": "" }), ". Paste the key here. It's stored on the router for logging in again later."),
+    h("label", { class: "field" }, h("span", {}, "Auth key"), key), err, go);
+  const toggle = h("button", { class: "btn btn-plain btn-sm", style: "margin-top:8px", onclick: () => { form.hidden = !form.hidden; } }, "Log in with a new key");
+  const box = h("div", {}, toggle, form);
+  return { show(t) {
+    ts = t || {};
+    form.querySelector("[data-ts-tag]").textContent = ts.tag || "tag:helios";
+    const needs = ts.state !== "Running";
+    toggle.hidden = needs;
+    if (needs) form.hidden = false; else if (!key.value) form.hidden = true;
+    return box;
+  } };
+}
+
 /* ---------------------------------------------------------- Solar Wind */
 function phoneLoginForm(currentUser, reload) {
   const user = h("input", { type: "text", value: currentUser || "", autocomplete: "off", autocapitalize: "none", spellcheck: false, class: "login-field" });
@@ -1347,7 +1391,12 @@ function viewHardware(root) {
       : `${(sg.device || {}).label || "Device"} (${(HW_KIND[sg.device && sg.device.kind] || "device").toLowerCase()})`;
     const items = hw.suggestions.map(sg => h("li", {},
       h("span", { class: "lhs" }, h("span", { class: "dot warn" }), h("span", {}, h("strong", {}, title(sg)), h("div", { class: "muted small" }, sg.reason))),
-      h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up")));
+      sg.guess
+        // Network gear of unknown kind: let the user say which
+        ? h("span", {}, h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up as switch"), " ",
+            h("button", { class: "btn btn-secondary btn-sm", onclick: () => setUp({ ...sg, device: { ...sg.device, kind: "ap", ssids: [],
+              ports: [{ port: "uplink", mode: "access", network: sg.network }] } }, hw) }, "as access point"))
+        : h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up")));
     return card("Found on your network", scan,
       h("div", { class: "muted small", style: "margin-bottom:8px" }, det && det.time ? `Last scan ${fmtAgo(det.time)} (${fmtTime(det.time)}).` : "The scan hasn't run yet — press “Scan again”."),
       items.length ? h("ul", { class: "list" }, items)
@@ -1546,7 +1595,7 @@ function editManual(d, hw, reload) {
   modal({ title: isNew ? title : `${title}: ${d.label}`, body, wide: true, foot: close => [
     h("button", { class: "btn btn-primary", onclick: () => {
       err.hidden = true;
-      const payload = { ...(isNew ? {} : d), id: model.id || hwSlug(model.label), kind, driver: "manual", label: model.label.trim() || model.id, notes: model.notes,
+      const payload = { ...(isNew ? {} : d), ...(d.mac ? { mac: d.mac } : {}), id: model.id || hwSlug(model.label), kind, driver: "manual", label: model.label.trim() || model.id, notes: model.notes,
         ports: model.ports.map(p => hwCleanPort(p)) };
       if (kind === "ap") payload.ssids = model.ssids.filter(s => s.ssid.trim()).map(s => ({ ssid: s.ssid.trim(), network: s.network }));
       if (model.from && model.from !== payload.id) payload.from = model.from;
@@ -1659,6 +1708,7 @@ function viewRemote(root) {
       h("p", { class: "muted small", style: "margin-top:0" }, "For devices that run Tailscale. Nothing to forward on your router."), tsE,
       h("dl", { class: "kv" }, h("dt", {}, "Status"), h("dd", {}, tss && tss.online !== null ? statusEl(tss.online ? "ok" : "warn", tss.online ? "Online" : "Offline") : "—"),
         h("dt", {}, "Address"), h("dd", { class: "mono" }, (tss && tss.ip) || "—")),
+      ing.tailscale && ing.tailscale.enabled !== false && tss ? tailscaleLoginForm(load, true).show(tss) : null,
       section("Options",
         opt(ts, "exitNode", "Exit node", `Devices can send all their internet traffic through home, with your DNS filtering. In the Tailscale app, pick “${ts.hostname}” as the exit node.`),
         h("label", { class: "field", style: "max-width:22em" }, h("span", {}, "Name on your tailnet"),

@@ -347,10 +347,14 @@ in
         inherit (cfg.heliosphere) publicHost;
         dir = "/var/lib/heliosphere";
         container = "heliosphere";
+        inherit (cfg.heliosphere) authKeyFile tag;
         wgSubnet = "10.61.0";
         ovpnSubnet = "10.62.0";
       };
       reservedNames = [ cfg.hostName "heliosphere" ];
+      tailscale = { inherit (cfg.tailscale) enable authKeyFile tag loginServer; };
+      # MAC maker table: Hardware → "Found on your network" names switches and APs by maker
+      ouiFile = "${pkgs.nmap}/share/nmap/nmap-mac-prefixes";
     };
   };
 }

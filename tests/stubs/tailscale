@@ -1,2 +1,8 @@
 #!/bin/sh
-echo '{"Self":{"HostName":"helios","Online":true,"TailscaleIPs":["100.101.12.7","fd7a:115c:a1e0::5a01:c07"]},"Peer":{"a":{"Online":true},"b":{"Online":true},"c":{"Online":false}}}'
+echo "tailscale $*" >> "${STUB_LOG:-/dev/null}"
+state=Running
+[ -n "$STUB_TS_FILE" ] && [ -f "$STUB_TS_FILE" ] && state=$(cat "$STUB_TS_FILE")
+case "$1" in
+  logout) [ -n "$STUB_TS_FILE" ] && echo NeedsLogin > "$STUB_TS_FILE"; exit 0;;
+esac
+echo '{"BackendState":"'"$state"'","Self":{"HostName":"helios","Online":true,"TailscaleIPs":["100.101.12.7","fd7a:115c:a1e0::5a01:c07"]},"Peer":{"a":{"Online":true},"b":{"Online":true},"c":{"Online":false}}}'

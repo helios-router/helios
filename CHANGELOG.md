@@ -62,6 +62,20 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Hardware → Found on your network also finds switches and access points that
+  don't speak LLDP: by hostname (RT-AX88U, Deco, UAP, TL-SG108E…) or a
+  network-only MAC maker (nmap's prefix table), from DHCP leases and neighbours.
+  LLDP listening also covers CDP, FDP, EDP and SONMP. Switches and APs can store
+  their MAC, so a suggestion goes away once it's set up.
+- Tailscale login from Photosphere: the Overview's Tailscale card takes an auth
+  key (`helios-ctl tailscale-login`, key over stdin, stored 0600) and logs the
+  router in. Remote access → Tailscale does the same for the container
+  (`--heliosphere`). Before, the only way was writing the key files by hand.
+- The outage monitor renews the internet connection's DHCP lease when the internet
+  goes down, then restarts DHCP on it a minute later and every 10 minutes until it
+  is back. A modem that restarts behind the switch no longer leaves the router on a
+  stale lease until someone runs `networkctl renew wan`. `uplink-check --no-recover`
+  turns this off.
 - Passkey sign-in (optional `gate` service): an Authelia gate in front of
   Cockpit. Passkeys are the preferred second factor (a key with a PIN gets past
   the gate alone, so the admin password is typed once); a code is the fallback;
@@ -92,6 +106,21 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- Remote access: without a Tailscale key, the container waited for a login until
+  its start timed out, then failed and restarted over and over. The login is now
+  skipped when there's no key (router and container), and gives up after 30 s
+  in the container.
+- AdGuard sync: helios-ctl reads the web port from `AdGuardHome.yaml` instead
+  of assuming 3000. AdGuard's wizard moves its web interface to port 80, so
+  per-device filtering profiles silently stopped syncing.
+- Turning router ports on or off no longer takes every network down until a
+  reboot. networkd left the VLANs on the old parent (trunk0 or the lan0 bridge), so
+  the apply lost the network and auto-rolled back. `helios-net-layout` now moves
+  them and removes an unused lan0. Router ports can no longer be named after a
+  network or a tunnel.
+- Hardware: the port scan listed every VLAN, bridge and tunnel (family, iot, wan,
+  lan0...) as a switch-chip port, because every interface has a `phys_switch_id`
+  file. It now skips virtual interfaces and only counts ports whose switch ID reads.
 - miniupnpd boot race.
 - CodeQL code-quality alerts: files closed properly, documented ignored errors,
   unused code removed. (#8)

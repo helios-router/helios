@@ -136,6 +136,13 @@ lib.mkIf (cfg.internal.on "remote") {
           ++ lib.optional R.tailscale.exitNode "--advertise-exit-node"
           ++ lib.optional (lanOf "tailscale" != [ ]) "--advertise-routes=${lib.concatStringsSep "," (lanOf "tailscale")}";
       };
+      # No key yet: skip the login instead of holding up the container's boot until
+      # its start times out (the container then fails and restarts over and over).
+      # A bad key gives up after 30 s rather than blocking boot.
+      systemd.services.tailscaled-autoconnect = lib.mkIf R.tailscale.enabled {
+        unitConfig.ConditionPathExists = "/var/lib/tailscale/${builtins.baseNameOf hs.authKeyFile}";
+        serviceConfig.TimeoutStartSec = "30s";
+      };
 
       networking.wireguard.interfaces.wg-in = lib.mkIf R.wireguard.enabled {
         ips = [ "10.61.0.1/24" ];

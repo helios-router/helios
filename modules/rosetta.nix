@@ -55,7 +55,10 @@ in
   # ------------------------------------------------------------- LLDP (listen only)
   services.lldpd = lib.mkIf lldpOn {
     enable = true;
-    extraArgs = [ "-r" ];   # receive-only: learn neighbours, announce nothing
+    # Receive-only: learn neighbours, announce nothing. Also listen for Cisco (CDP),
+    # Foundry (FDP), Extreme (EDP) and Nortel (SONMP) announcements, which some
+    # switches send instead of LLDP.
+    extraArgs = [ "-r" "-c" "-f" "-e" "-s" ];
   };
 
   # ------------------------------------------------------- hardware detection

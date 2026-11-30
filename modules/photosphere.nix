@@ -1,7 +1,7 @@
 # Photosphere — HeliOS's pages in Cockpit, the helios-ctl backend behind them,
 # and the small timers they report on (outage monitor, nightly config backup).
 #
-# One-time: /var/lib/helios/adguard.json = {"url":"http://127.0.0.1:3000","user":"…","password":"…"}
+# One-time: /var/lib/helios/adguard.json = {"user":"…","password":"…"} (the port comes from AdGuardHome.yaml)
 # so Photosphere can set per-device AdGuard profiles.
 { config, lib, pkgs, ... }:
 
