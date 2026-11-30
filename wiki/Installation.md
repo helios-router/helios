@@ -143,7 +143,7 @@ Optional extras:
    {"url":"http://127.0.0.1:3000","user":"<your user>","password":"<your password>"}
    ```
    Without it, Photosphere cannot sync per-device filtering profiles.
-2. **Tailscale.** Put a tagged auth key in `/var/lib/tailscale/authkey`, and merge `templates/tailnet-policy.hujson` into your tailnet policy (replace the example emails). The router advertises `tag:helios`, the Remote access container `tag:heliosphere`.
+2. **Tailscale.** First the policy, then the key. The router treats Tailscale like an admin network, and a new tailnet's default policy lets every device in. In the admin console, open **Access controls → JSON editor** and apply `templates/tailnet-policy.hujson` (also in `/etc/nixos`). Its header walks through it: replace a fresh tailnet's default policy, or merge into an existing one; replace the example emails; and save. Its built-in tests refuse a policy that would let non-admins reach the router. Then put a tagged auth key in `/var/lib/tailscale/authkey`. The router advertises `tag:helios`, the Remote access container `tag:heliosphere`.
 3. **Photosphere.** From a device on an admin network (Trusted or Mgmt by default), open `https://<host>.<domain>:9090` or `https://<admin gateway>:9090`. Log in as your admin user and turn on "Administrative access" in Cockpit's top bar; Photosphere needs it. Choose HeliOS in the menu.
 4. **Name your devices** on the [Devices](Page-Devices) page. Unnamed devices on Trusted, Family and Mgmt are limited to filtered internet once at least one device on an admin network is named.
 5. **Notifications.** Open [Notifications](Page-Notifications) and follow "Subscribe on your phone" in the ntfy app.

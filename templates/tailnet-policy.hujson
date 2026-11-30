@@ -1,5 +1,33 @@
-// Tailnet policy for HeliOS. MERGE into your existing policy (admin console →
-// Access controls) — don't paste over it. Replace the emails.
+// Tailnet policy for HeliOS.
+//
+// Why: the router treats everything on its Tailscale interface as an admin
+// network (every home network, SSH, Photosphere). Tailscale's DEFAULT policy
+// lets every device in your tailnet talk to every other, so until you apply
+// this, any device you (or anyone you share with) add is an admin of your home.
+//
+// How, in the Tailscale admin console (login.tailscale.com), BEFORE you give the
+// router its auth key:
+//   1. Access controls → JSON editor.
+//   2. New tailnet (policy is just the default "allow all"): replace it with this
+//      file. Existing policy: MERGE the sections below into yours (same keys:
+//      add entries to "groups", "tagOwners", "grants", "autoApprovers",
+//      "tests"), and REMOVE any broad rule such as
+//      { "src": ["*"], "dst": ["*"], "ip": ["*"] } or an "acls" entry with
+//      "action": "accept", "src": ["*"]: it would undo all of this.
+//   3. Replace you@example.com with your own login (everywhere, including
+//      "tests"). Add other admins to group:admin only if they should manage
+//      the router and reach every home network.
+//   4. "autoApprovers" → "routes": list your networks' subnets (Photosphere →
+//      Networks; the defaults are below), or approve them by hand under
+//      Machines → the router → Edit route settings.
+//   5. Save. Tailscale runs the "tests" at the bottom first and refuses the
+//      policy if one fails, so a mistake can't open the router.
+//   6. Settings → Keys → Generate auth key: tagged tag:helios (and a second one
+//      tagged tag:heliosphere for Remote access). Put them in the files
+//      README.md / the Installation wiki page names.
+//
+// Headscale: the same policy works (Headscale's policy file); the tests run
+// in Tailscale's admin console only.
 {
   "groups": {
     "group:admin":  ["you@example.com"],
@@ -38,5 +66,13 @@
       "10.40.0.0/24": ["tag:helios"],
       "10.99.0.0/24": ["tag:helios"]
     }
-  }
+  },
+
+  // Checked on every save. An admin reaches the router and home; anyone else
+  // (not-an-admin@example.com stands for any member outside group:admin: leave
+  // it, or use a real one) reaches neither SSH, Photosphere, AdGuard nor home.
+  "tests": [
+    { "src": "you@example.com", "accept": ["tag:helios:22", "tag:helios:9090", "10.20.0.1:22"] },
+    { "src": "not-an-admin@example.com", "deny": ["tag:helios:22", "tag:helios:9090", "tag:helios:3000", "10.20.0.1:22", "10.30.0.10:443"] }
+  ]
 }
