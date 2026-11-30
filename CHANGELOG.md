@@ -106,6 +106,8 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
+  `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps
   its DHCP/IPv6 configuration on stop and doesn't release the lease.
 - `git` and the `nix-command`/`flakes` features are installed, so the documented
