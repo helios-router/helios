@@ -23,6 +23,7 @@ lib.mkIf (cfg.internal.on "printing") {
     browsing = true;
     defaultShared = true;
     webInterface = true;
+    extraConf = "ServerAlias *\n";
     drivers = p.drivers ++ freeDrivers;
   };
   services.ipp-usb.enable = p.ippUsb;
