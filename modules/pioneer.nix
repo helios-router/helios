@@ -6,8 +6,27 @@ let
   p = cfg.printing;
   st = { drivers = [ ]; printers = [ ]; } // (cfg.state.printing or { });
   catalog = (lib.importJSON ../pkgs/printing.json).drivers;
-  freeDrivers = map (id: pkgs.${catalog.${id}.attr}) (builtins.filter (id: catalog ? ${id}) st.drivers);
-  drivers = p.drivers ++ freeDrivers;
+  selected = lib.unique (builtins.filter (id: catalog ? ${id}) st.drivers);
+  canon = {
+    canon-ufr2 = pkgs.callPackage ../pkgs/canon-cups-driver.nix { variant = "ufr2"; };
+    canon-ufr2lt = pkgs.callPackage ../pkgs/canon-cups-driver.nix { variant = "ufr2lt"; };
+  };
+  canonDrivers = map (id: canon.${id}) (builtins.filter (id: canon ? ${id}) selected);
+  hostUdevDrivers = p.drivers ++ map (id: pkgs.${catalog.${id}.attr})
+    (builtins.filter (id: !(canon ? ${id})) selected);
+  drivers = hostUdevDrivers ++ canonDrivers;
+  unfreeDrivers = p.unfreeDrivers ++ map (id: catalog.${id}.attr)
+    (builtins.filter (id: catalog.${id}.unfree or false) selected);
+  # Canon's filters use absolute /usr paths for their bundled helper programs and data.
+  canonRuntime = pkgs.buildEnv {
+    name = "helios-cups-canon-runtime";
+    paths = canonDrivers;
+    pathsToLink = [ "/bin" "/lib" "/share" ];
+  };
+  canonRoot = pkgs.runCommand "helios-cups-canon-root" { } ''
+    mkdir -p "$out"
+    ln -s ${canonRuntime} "$out/usr"
+  '';
   default = lib.findFirst (x: x.default or false) null st.printers;
   cups = pkgs.cups.out;
   additionalBackends = pkgs.runCommand "helios-cups-backends" { } ''
@@ -108,13 +127,17 @@ let
     if [ ! -x "$cupsd" ]; then cupsd=${cups}/sbin/cupsd; fi
     ${pkgs.coreutils}/bin/install -D -m 0644 /etc/cups/cupsd.conf /run/cups-config/cupsd.conf
     ${pkgs.coreutils}/bin/install -D -m 0644 /etc/cups/cups-files.conf /run/cups-config/cups-files.conf
+    ${lib.optionalString (lib.elem "canon-ufr2lt" selected) ''
+      ${pkgs.coreutils}/bin/install -d -o cups -g lp -m 0755 /var/cache/Canon/CUPS_SFPR/PrinterInfo
+    ''}
     exec "$cupsd" -f -c /run/cups-config/cupsd.conf -s /run/cups-config/cups-files.conf
   '';
-  tag = builtins.substring 0 16 (builtins.hashString "sha256" (toString tools + toString printerConfig + toString filesConfig + toString accounts + toString entrypoint));
+  tag = builtins.substring 0 16 (builtins.hashString "sha256" (toString tools + toString printerConfig + toString filesConfig + toString accounts + toString entrypoint
+    + lib.optionalString (canonDrivers != [ ]) (toString canonRoot)));
   imageFile = pkgs.dockerTools.buildLayeredImage {
     name = "localhost/helios-cups";
     inherit tag;
-    contents = [ accounts filesConfig printerConfig pkgs.cacert ];
+    contents = [ accounts filesConfig printerConfig pkgs.cacert ] ++ lib.optional (canonDrivers != [ ]) canonRoot;
     config.Entrypoint = [ entrypoint ];
     config.Env = [ "PATH=${tools}/bin:${pkgs.coreutils}/bin" ];
   };
@@ -182,7 +205,7 @@ lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
   services.printing.enable = false;
   services.ipp-usb.enable = p.ippUsb;
   services.avahi.publish = { enable = true; userServices = true; };
-  services.udev.packages = drivers;
+  services.udev.packages = hostUdevDrivers;
   users.users.cups = {
     isSystemUser = true;
     uid = config.ids.uids.cups;
@@ -207,7 +230,7 @@ lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
     extraOptions = [
       "--network=host" "--uts=host" "--read-only" "--no-hosts" "--passwd=false"
       "--security-opt=no-new-privileges" "--device-cgroup-rule=c 189:* rw"
-    ];
+    ] ++ lib.optional (lib.elem "canon-ufr2lt" selected) "--tmpfs=/var/cache/Canon:mode=0755";
     environment.DBUS_SYSTEM_BUS_ADDRESS = "unix:path=/run/cups-avahi/bus";
     volumes = [
       "/run/cups:/run/cups"
@@ -246,6 +269,6 @@ lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
     partOf = [ "cups.service" ];
     serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = lib.getExe ensurePrinters; };
   };
-}) (lib.mkIf (cfg.internal.on "printing" && p.unfreeDrivers != [ ]) {
-  nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) p.unfreeDrivers;
+}) (lib.mkIf (cfg.internal.on "printing" && unfreeDrivers != [ ]) {
+  nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) unfreeDrivers;
 }) ]

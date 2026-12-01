@@ -2270,8 +2270,18 @@ function viewPrinting(root) {
   const stateEl = x => !x.live ? h("span", { class: "muted small" }, data.running ? "Not set up yet: apply" : "—")
     : statusEl(x.live.state === "paused" ? "warn" : "ok", x.live.state === "paused" ? "Paused" : x.live.state === "printing" ? "Printing" : "Ready");
   const draw = () => {
+    const drvState = Object.fromEntries(data.drivers.map(d => [d.id, d.enabled]));
+    const drivers = card("Drivers", null,
+      h("p", { class: "muted small", style: "margin-top:0" }, "Enable any driver packages your printers need. Apply installs the selected packages in the CUPS container. For printers that support IPP Everywhere, choose “Driverless” when adding the queue."),
+      h("div", {}, ...data.drivers.map(d => h("div", { class: "opt" }, h("label", { class: "switch" }, h("input", { type: "checkbox", checked: d.enabled, onchange: ev => { drvState[d.id] = ev.target.checked; } }), h("strong", {}, d.label)),
+        h("div", { class: "opt-desc" }, d.desc)))),
+      data.siteDrivers.length ? h("div", { class: "muted small", style: "margin:0 0 10px" }, "Also installed from site.nix: ", data.siteDrivers.map(x => h("span", { class: "mono", style: "margin-right:8px" }, x))) : null,
+      h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: () =>
+        api("printing-drivers", JSON.stringify(Object.keys(drvState).filter(k => drvState[k]))).then(() => { toast("Drivers saved"); refreshPending(); load(); }).catch(e => toast(e.message, true)) }, "Save drivers")));
     if (!data.enabled) {
-      root.replaceChildren(serviceOffCard("printing", "Print server", "Share USB and network printers with your networks, including AirPrint for phones and tablets.", load));
+      root.replaceChildren(h("div", { class: "grid" },
+        serviceOffCard("printing", "Print server", "Share USB and network printers with your networks, including AirPrint for phones and tablets.", load),
+        drivers));
       return;
     }
     const a = NETWORKS.find(n => n.access && n.access.admin), cupsUrl = a ? `http://${a.prefix}.1:631/` : null;
@@ -2306,14 +2316,6 @@ function viewPrinting(root) {
       h("tbody", {}, ...data.jobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer), h("td", {}, j.user), h("td", {}, j.size ? fmtBytes(j.size) : "—"), h("td", { class: "muted" }, j.submitted),
         h("td", { class: "actions" }, h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => act(api("print-cancel", j.id), `${j.id} cancelled`) }, "Cancel"))))))
       : h("div", { class: "muted small" }, "Nothing waiting."));
-    const drvState = Object.fromEntries(data.drivers.map(d => [d.id, d.enabled]));
-    const drivers = card("Drivers", null,
-      h("p", { class: "muted small", style: "margin-top:0" }, "Most printers made in the last ten years need none: pick “Driverless” when adding them. Turn a driver on only for an older printer that isn't driverless."),
-      h("div", {}, ...data.drivers.map(d => h("div", { class: "opt" }, h("label", { class: "switch" }, h("input", { type: "checkbox", checked: d.enabled, onchange: ev => { drvState[d.id] = ev.target.checked; } }), h("strong", {}, d.label)),
-        h("div", { class: "opt-desc" }, d.desc)))),
-      data.siteDrivers.length ? h("div", { class: "muted small", style: "margin:0 0 10px" }, "Also installed from site.nix: ", data.siteDrivers.map(x => h("span", { class: "mono", style: "margin-right:8px" }, x))) : null,
-      h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: () =>
-        api("printing-drivers", JSON.stringify(Object.keys(drvState).filter(k => drvState[k]))).then(() => { toast("Drivers saved — apply to install"); refreshPending(); load(); }).catch(e => toast(e.message, true)) }, "Save drivers")));
     root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, drivers));
   };
   function editPrinter(x, found) {
