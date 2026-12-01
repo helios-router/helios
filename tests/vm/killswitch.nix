@@ -245,10 +245,8 @@ in
                            (router, "tcpdump -c 10 -ni any udp port 51820 & sleep 4; kill %1")):
                 print(m.execute(cmd)[1])
             raise
-        # AdGuard only serves DNS once its setup wizard is done (a step of the
-        # install): stand in for it on the router's address the container uses, and
-        # answer everything NXDOMAIN. What's tested is that the phone's DNS is
-        # redirected there and never leaves on the WAN, not AdGuard itself.
+        # Stand in for AdGuard and answer everything NXDOMAIN. The test checks
+        # that the phone's DNS reaches the router and never leaves on the WAN.
         router.succeed("systemctl stop adguardhome.service")
         router.succeed("systemd-run --unit dns-stand-in /run/current-system/sw/bin/python3 -c '"
                        "import socket\n"

@@ -95,12 +95,13 @@ in
         trusted.succeed("curl -fsS --max-time 10 http://192.0.2.1/ | grep -q helios-test-internet")
         blocked.fail("curl -fsS --max-time 10 http://192.0.2.1/")
 
-    with subtest("Log AI: llama-cpp is the llm account, localhost only"):
+    with subtest("Log AI: llama.cpp runs in the AI cgroup as llm, localhost only"):
         router.succeed("id llm")
-        show = router.succeed("systemctl show llama-cpp -p User -p DynamicUser -p IPAddressDeny -p IPAddressAllow")
-        print(show)
-        assert "User=llm" in show, show
-        assert "DynamicUser=no" in show, show
+        show = router.succeed("systemctl show llama-cpp -p ExecStart -p Slice -p IPAddressDeny -p IPAddressAllow")
+        executable = show.split("path=", 1)[1].split()[0]
+        script = router.succeed(f"cat {executable}")
+        assert "Slice=helios-ai.slice" in show, show
+        assert "--cgroups=disabled" in script and "$(id -u llm):$(id -g llm)" in script, script
         assert "0.0.0.0/0" in show and "::/0" in show, "IPAddressDeny is not 'any'"
         assert "127.0.0.0/8" in show, "IPAddressAllow is not localhost"
         # A model folder someone loosened is put back to owner-only
@@ -355,6 +356,9 @@ in
             ("recover", ""),
             ("reboot", ""),
             ("service-set notifications on", ""),
+            ("podman-logs helios-adguardhome", ""),
+            ("podman-restart helios-adguardhome", ""),
+            ("podman-dns-set family strict", ""),
             ("driver-set '{\"nut\": {\"enabled\": true}}'", ""),
             ("hardware-set '{}'", ""),
         ]

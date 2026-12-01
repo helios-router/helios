@@ -80,6 +80,10 @@ it writes. Every command that writes is stopped for non-admins by root-only file
 | restrict-unnamed, service-set, logwatch-reset | PS | on/off/default, catalog id | state.json |
 | discard, restore | PS | restore: a commit id (hex) | state.json |
 | apply-start, confirm, rollback, apply-dismiss | PS | none | starts nixos-rebuild; git; apply state |
+| podman | PS (root) | none | nothing |
+| podman-logs, podman-restart | PS (root) | managed container name | restart schedules a systemd job |
+| podman-tier-set, podman-tier-remove | PS (root) | validated tier ID, label and resolver | state.json |
+| podman-dns-set | PS (root) | existing network, catalog tier or site | state.json |
 | adguard-sync | PS | none | AdGuard clients |
 | upnp-clear, upnp-close | PS | protocol, port | live UPnP mappings |
 | qos-suggest | PS | --measure | nothing |

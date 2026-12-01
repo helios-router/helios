@@ -20,8 +20,18 @@ let
   sw = cfg.solarWind;
   catalog = lib.importJSON ../pkgs/logwatch-models.json;
   st = lib.recursiveUpdate catalog.defaults (cfg.state.logwatch or { });
-  backend = if st.backend == "site" then lw.backend else st.backend;
+  backend = cfg.internal.logwatchBackend;
   local = backend != "remote";
+  # Upstream GHCR manifest indexes for server, server-cuda, server-vulkan and server-rocm.
+  llamaDigest = {
+    cpu = "sha256:11db9939fa0e13f9710791550f6f1b9601ebb9a4c70d63b6aae828d69bb82e6f";
+    cuda = "sha256:4e6f259ed676341a95570fec504ca9d7402ae3fd265c3470afe7f7261112d0bb";
+    vulkan = "sha256:7c03885f657cc7a4bdf0202f57fde8d5419ab3f1ce409a3a2d631cd689778660";
+    rocm = "sha256:065824e1f5f3f8f259d00f58fcac84c4361cdee1453a6a89d198464e8b2fcc97";
+  }.${backend};
+  llamaImage = "ghcr.io/ggml-org/llama.cpp@${llamaDigest}";
+  podman = lib.getExe config.virtualisation.podman.package;
+  nvidiaToolkit = backend == "cuda" && config.hardware.nvidia-container-toolkit.enable;
   preset = catalog.presets.${st.model} or null;
   # Presets live in /var/lib/llm (helios-ctl downloads and verifies them);
   # "custom" uses customPath; "site" keeps site.nix's helios.logwatch.model.
@@ -52,8 +62,89 @@ let
 
   logwatch = pkgs.writeShellApplication {
     name = "logwatch";
-    runtimeInputs = with pkgs; [ jq curl gnugrep gnused gawk coreutils systemd inetutils ];
+    runtimeInputs = with pkgs; [ jq curl gnugrep gnused gawk coreutils inetutils ];
     text = builtins.readFile ../pkgs/logwatch.sh;
+  };
+  logwatchTag = builtins.substring 0 16 (builtins.hashString "sha256" (toString logwatch));
+  logwatchImage = "localhost/helios-logwatch:${logwatchTag}";
+  logwatchImageFile = pkgs.dockerTools.buildLayeredImage {
+    name = "localhost/helios-logwatch";
+    tag = logwatchTag;
+    contents = [ pkgs.cacert ];
+    config.Env = [ "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt" ];
+    config.Entrypoint = [ (lib.getExe logwatch) ];
+  };
+  runLlama = pkgs.writeShellApplication {
+    name = "helios-run-llama";
+    runtimeInputs = [ pkgs.coreutils config.virtualisation.podman.package ];
+    text = ''
+      devices=()
+      ${lib.optionalString (lib.elem backend [ "vulkan" "rocm" ]) ''
+        shopt -s nullglob
+        render_nodes=(/dev/dri/renderD*)
+        if (( ''${#render_nodes[@]} == 0 )); then
+          echo "The ${backend} backend needs a GPU render node at /dev/dri/renderD*." >&2
+          exit 1
+        fi
+        for device in "''${render_nodes[@]}" ${lib.optionalString (backend == "rocm") "/dev/kfd"}; do
+          if [[ ! -c "$device" ]]; then
+            echo "The ${backend} backend needs $device." >&2
+            exit 1
+          fi
+          devices+=(--device "$device" --group-add "$(stat -c %g "$device")")
+        done
+      ''}
+      ${lib.optionalString (backend == "cuda") ''
+        devices+=(--device nvidia.com/gpu=all)
+      ''}
+      exec podman run --rm --replace --name helios-llama --pull=never \
+        --network=host --cgroups=disabled --read-only --cap-drop=all \
+        --security-opt=no-new-privileges --user "$(id -u llm):$(id -g llm)" \
+        "''${devices[@]}" --volume ${lib.escapeShellArg "${modelPath}:/model.gguf:ro"} \
+        ${llamaImage} --model /model.gguf --host 127.0.0.1 --port 8090 \
+        --jinja -c 4096 -t ${toString st.threads} --parallel 1 ${lib.optionalString (backend != "cpu") "-ngl 99"}
+    '';
+  };
+  runLogwatch = pkgs.writeShellApplication {
+    name = "helios-run-logwatch";
+    runtimeInputs = [ pkgs.coreutils pkgs.systemd config.virtualisation.podman.package ];
+    text = ''
+      cursor="$STATE_DIR/journal.cursor"
+      if [[ ! -s "$cursor" ]]; then
+        journalctl -n 0 --cursor-file="$cursor" >/dev/null
+        exit 0
+      fi
+
+      if ! podman image exists ${logwatchImage}; then
+        podman load --input ${logwatchImageFile}
+      fi
+
+      worker="$STATE_DIR/worker"
+      mkdir -p "$worker"
+      if [[ -f "$STATE_DIR/seen.tsv" && ! -e "$worker/seen.tsv" ]]; then
+        cp "$STATE_DIR/seen.tsv" "$worker/seen.tsv"
+      fi
+
+      # Keep the host cursor outside the container. A failed Podman start leaves
+      # the batch available for the next timer run.
+      next_cursor=$(mktemp "$STATE_DIR/cursor.XXXXXX")
+      trap 'rm -f "$next_cursor"' EXIT
+      cp "$cursor" "$next_cursor"
+      # Only pass new warning records, with no host journal mount.
+      credentials=()
+      if [[ -n "''${CREDENTIALS_DIRECTORY:-}" ]]; then
+        credentials=(--volume "$CREDENTIALS_DIRECTORY:/credentials:ro" --env CREDENTIALS_DIRECTORY=/credentials)
+      fi
+      journalctl -p warning --cursor-file="$next_cursor" -o json --no-pager |
+        podman run --rm --interactive --name helios-logwatch --replace --pull=never \
+          --network=host --uts=host --cgroups=disabled --read-only --cap-drop=all \
+          --security-opt=no-new-privileges \
+          --env STATE_DIR=/work --env LLM_URL --env NOISE_FILE --env CRITICAL_FILE \
+          --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES \
+          --volume "$worker:/work" --volume "$NOISE_FILE:$NOISE_FILE:ro" \
+          --volume "$CRITICAL_FILE:$CRITICAL_FILE:ro" "''${credentials[@]}" ${logwatchImage}
+      mv "$next_cursor" "$cursor"
+    '';
   };
 in
 lib.mkMerge [
@@ -77,21 +168,32 @@ lib.mkMerge [
     assertion = st.model != "custom" || st.customPath == null
       || builtins.match "/var/lib/llm/[A-Za-z0-9_-][A-Za-z0-9._-]*[.]gguf" st.customPath != null;
     message = "state.json logwatch: customPath must be a .gguf file directly in /var/lib/llm";
+  } {
+    assertion = !local || !config.services.llama-cpp.enable;
+    message = "HeliOS Log AI runs llama.cpp in Podman. Remove the native services.llama-cpp.enable setting.";
   }];
-  hardware.graphics.enable = lib.mkIf (lw.backend == "vulkan") true;
-
-  services.llama-cpp = lib.mkIf local {
-    enable = true;
-    package = if backend == "vulkan" then pkgs.llama-cpp-vulkan else pkgs.llama-cpp;
-    model = modelPath;
-    host = "127.0.0.1";
-    port = 8090;
-    extraFlags = [
-      "--jinja"            # needed for chat_template_kwargs (disables Qwen3 "thinking")
-      "-c" "4096"          # small context = small memory
-      "-t" (toString st.threads)   # leave CPU cores for routing
-      "--parallel" "1"
-    ] ++ lib.optionals (backend == "vulkan") [ "-ngl" "99" ];
+  hardware.graphics.enable = lib.mkIf (lib.elem backend [ "vulkan" "rocm" ]) true;
+  hardware.nvidia-container-toolkit.enable = lib.mkIf (backend == "cuda"
+    && (config.hardware.nvidia.datacenter.enable || lib.elem "nvidia" config.services.xserver.videoDrivers))
+    (lib.mkDefault true);
+  # Pull outside the inference unit, whose cgroup allows only loopback.
+  systemd.services.llama-cpp-image = lib.mkIf local {
+    description = "Cache the llama.cpp ${backend} image";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    unitConfig.ConditionPathExists = modelPath;
+    serviceConfig = {
+      Type = "oneshot";
+      Slice = "helios-ai.slice";
+      Nice = 19;
+      ExecCondition = "${ctl} logwatch-guard --check";
+      TimeoutStartSec = "15min";
+    };
+    script = ''
+      if ! ${podman} image exists ${llamaImage}; then
+        ${podman} pull ${llamaImage}
+      fi
+    '';
   };
   # Everything AI shares one low-priority slice with a memory ceiling
   systemd.slices.helios-ai = {
@@ -107,20 +209,23 @@ lib.mkMerge [
   };
   systemd.services.llama-cpp = lib.mkIf local {
     # On demand: started by each logwatch run, stopped after it (unless keepLoaded)
-    wantedBy = lib.mkIf (!st.keepLoaded) (lib.mkForce [ ]);
+    wantedBy = lib.optional st.keepLoaded "multi-user.target";
+    requires = [ "llama-cpp-image.service" ];
+    after = [ "llama-cpp-image.service" ] ++ lib.optional nvidiaToolkit "nvidia-container-toolkit-cdi-generator.service";
+    wants = lib.optional nvidiaToolkit "nvidia-container-toolkit-cdi-generator.service";
     serviceConfig = {
       Slice = "helios-ai.slice";
-      DynamicUser = lib.mkForce false;              # the fixed llm account owns the models
-      # It only answers logwatch on 127.0.0.1:8090: even a hostile model file can't reach out
+      # Podman leaves the container in this cgroup. The model process runs as llm.
       IPAddressDeny = "any";
       IPAddressAllow = "localhost";
-      User = "llm";
-      Group = "llm";
-      SupplementaryGroups = [ "render" "video" ];   # /dev/dri/renderD128
       CPUQuota = "${toString st.cpuPercent}%";
       Nice = 19;
       OOMScoreAdjust = 900;
-      ExecCondition = "+${ctl} logwatch-guard --check";    # not while paused
+      Restart = lib.mkIf st.keepLoaded "on-failure";
+      RestartSec = lib.mkIf st.keepLoaded "10s";
+      ExecCondition = "${ctl} logwatch-guard --check";
+      ExecStart = lib.getExe runLlama;
+      ExecStopPost = "${podman} rm --force --ignore helios-llama";
     };
     unitConfig.ConditionPathExists = modelPath;          # no model yet: don't crash-loop
   };
@@ -150,17 +255,12 @@ lib.mkMerge [
       ExecCondition = "+${ctl} logwatch-guard --check";
       # Wait (up to 3 min) for the model to load when it's started on demand
       ExecStartPre = lib.mkIf local "${pkgs.bash}/bin/bash -c 'for i in $(seq 90); do ${pkgs.curl}/bin/curl -fsS -m 2 ${llmUrl}/health >/dev/null 2>&1 && exit 0; sleep 2; done; echo model did not load; exit 1'";
-      ExecStart = lib.getExe logwatch;
+      ExecStart = lib.getExe runLogwatch;
       ExecStopPost = lib.mkIf (local && !st.keepLoaded) "+${pkgs.systemd}/bin/systemctl stop llama-cpp.service";
       StateDirectory = "logwatch";
-      SupplementaryGroups = [ "systemd-journal" ];
-      DynamicUser = true;
-      # Solar Wind publish token, handed in without making it readable to the dynamic user's files
+      StateDirectoryMode = "0700";
+      # Pass the publish token via a read-only systemd credential mount.
       LoadCredential = lib.mkIf (cfg.internal.on "notifications") [ "ntfy-token:${cfg.internal.solarWindTokenFile}" ];
-      ProtectSystem = "strict";
-      ProtectHome = true;
-      PrivateTmp = true;
-      NoNewPrivileges = true;
       Nice = 10;
     };
   };

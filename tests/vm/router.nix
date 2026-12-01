@@ -8,10 +8,26 @@ let common = import ./common.nix; in
 
   nodes = {
     isp = common.isp;
-    trusted = common.client 20;
-    iot = common.client 40;
-    router = {
+    trusted = { pkgs, ... }: {
+      imports = [ (common.client 20) ];
+      environment.systemPackages = [ pkgs.dig ];
+    };
+    iot = { pkgs, ... }: {
+      imports = [ (common.client 40) ];
+      environment.systemPackages = [ pkgs.dig ];
+    };
+    router = { lib, pkgs, ... }: {
       imports = [ (common.router self) ];
+      helios.dns.networkTiers = { iot = "lab"; trusted = "public"; };
+      helios.state = lib.mkOverride 40 ((builtins.fromJSON (builtins.readFile ../../templates/state.json)) // {
+        dnsTiers = {
+          lab = { label = "Lab"; resolver = "adguard"; slot = 1; };
+          public = { label = "Public"; resolver = "quad9"; slot = 2; };
+        };
+      });
+      helios.printing.enable = lib.mkOverride 40 true;
+      helios.solarWind.enable = lib.mkOverride 40 true;
+      environment.systemPackages = [ pkgs.curl ];
       # A virtual hardware watchdog, so the test sees the "driver loads by itself" path
       virtualisation.qemu.options = [ "-device i6300esb" ];
     };
@@ -41,6 +57,16 @@ let common = import ./common.nix; in
         router.wait_until_succeeds("grep -qx active /sys/class/watchdog/watchdog0/state", timeout=60)
         router.fail("lsmod | grep -q '^softdog'")
 
+    with subtest("ntfy starts offline and preserves credentials and cached messages across restart"):
+        router.wait_for_unit("ntfy-sh.service")
+        router.wait_for_open_port(2586)
+        router.succeed("podman container inspect helios-ntfy")
+        router.fail("curl -fsS -m 10 -d unauthorized http://127.0.0.1:2586/flare")
+        router.succeed("helios-ctl notify-test flare")
+        router.succeed("systemctl restart ntfy-sh.service")
+        router.wait_for_open_port(2586)
+        router.succeed("helios-ctl notify-recent | grep -F 'This is a test flare notification from HeliOS.'")
+
     with subtest("miniupnpd starts first time (waits for the LAN VLANs)"):
         router.wait_for_unit("miniupnpd.service")
         restarts = router.succeed("systemctl show -p NRestarts --value miniupnpd.service").strip()
@@ -59,6 +85,43 @@ let common = import ./common.nix; in
         iot_ip = lease(iot, "vlan40", "10.40.0")
         iot.succeed("ip route show default | grep -q 'via 10.40.0.1 dev vlan40'")
         print(f"trusted={trusted_ip} iot={iot_ip}")
+
+    with subtest("Only the requested AdGuard containers start and the provider tier resolves local names"):
+        for tier in ("", "-lab"):
+            router.wait_for_unit(f"adguardhome{tier}.service")
+            router.succeed(f"podman container inspect helios-adguardhome{tier}")
+        for tier in ("family", "kids", "strict", "public"):
+            router.fail(f"podman container exists helios-adguardhome-{tier}")
+        router.wait_for_unit("helios-dns-quad9.service")
+        query = "dig +time=2 +tries=1 +short router.home.arpa"
+        trusted.wait_until_succeeds(f"{query} @10.20.0.1 | grep -qx 10.20.0.1", timeout=30)
+        iot.wait_until_succeeds(f"{query} @192.0.2.1 | grep -qx 10.20.0.1", timeout=30)
+        iot.succeed(f"{query} +tcp @10.40.0.1 | grep -qx 10.20.0.1")
+        iot.fail(f"{query} -p 15301 @10.40.0.1")
+        iot.succeed(f"{query} -p 5340 @10.40.0.1 | grep -qx 10.20.0.1")
+        trusted.succeed(f"{query} -p 5320 +tcp @10.20.0.1 | grep -qx 10.20.0.1")
+        iot.fail(f"{query} -p 5320 @10.40.0.1")
+        iot.fail("nc -z -w 2 10.40.0.1 15401")
+        iot.fail("nc -z -w 2 10.40.0.1 3040")
+        trusted.succeed("curl -fsS --max-time 5 http://10.20.0.1:3040/ >/dev/null")
+        router.succeed("systemctl stop adguardhome-lab.service")
+        iot.fail(f"{query} @10.40.0.1")
+        trusted.succeed(f"{query} @10.20.0.1 | grep -qx 10.20.0.1")
+        router.succeed("systemctl start adguardhome-lab.service")
+        router.succeed("systemctl stop helios-dns-quad9.service")
+        trusted.fail(f"{query} @10.20.0.1")
+        router.succeed("systemctl start helios-dns-quad9.service")
+
+    with subtest("CUPS runs in Podman and accepts host queue administration"):
+        router.wait_for_unit("cups.service")
+        router.succeed("podman container inspect helios-cups")
+        router.wait_until_succeeds("CUPS_SERVER=/run/cups/cups.sock lpstat -r | grep -qx 'scheduler is running'")
+        router.succeed("CUPS_SERVER=/run/cups/cups.sock lpadmin -p smoke -E -v socket://192.0.2.1:9100 -m raw")
+        router.succeed("CUPS_SERVER=/run/cups/cups.sock lpstat -p smoke")
+        trusted.succeed("curl -fsS http://10.20.0.1:631/")
+        router.fail("curl -kfsS https://127.0.0.1:631/admin/")
+        router.succeed('curl -kfsS -u "print-admin:$(cat /var/lib/helios/cups-password)" https://127.0.0.1:631/admin/')
+        iot.fail("nc -z -w 2 10.40.0.1 631")
 
     with subtest("internet through the router (NAT)"):
         isp.wait_for_unit("internet.service")

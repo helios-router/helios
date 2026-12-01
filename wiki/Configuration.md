@@ -68,6 +68,7 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 
 | Option | Default | Meaning |
 |---|---|---|
+| `helios.dns.networkTiers` | `{ }` | Map network names to a saved DNS tier ID or the Family, Kids, or Strict preset. The assigned instance applies its DNS policy to the entire VLAN. Choose a DNS tier in the Networks editor to override the site default. |
 | `helios.printing.enable` | `false` | Default for the Print server service (CUPS, shared to networks with `printing`). |
 | `helios.printing.drivers` | `[ ]` | CUPS driver packages from nixpkgs; empty for driverless printers. |
 | `helios.printing.unfreeDrivers` | `[ ]` | Package names of proprietary drivers to allow, for example `[ "canon-cups-ufr2" ]`. |
@@ -83,7 +84,7 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | `helios.gate.acme.email` | `null` | Optional Let's Encrypt account e-mail. |
 | `helios.gate.enable` | `false` | Default for the Passkey sign-in service: an Authelia sign-in gate (behind Caddy) in front of Cockpit. Passkeys are the preferred second factor, a code the fallback. Set it up in Photosphere → Advanced → Admin account; see [Advanced](Page-Advanced#passkey-sign-in-card). |
 | `helios.logwatch.model` | `"/var/lib/llm/model.gguf"` | Model file used when Photosphere's model is "site". |
-| `helios.logwatch.backend` | `"vulkan"` | `vulkan` (iGPU), `cpu`, or `remote` (an existing llama.cpp server). Used when Photosphere's backend is "site". |
+| `helios.logwatch.backend` | `"vulkan"` | `vulkan`, `cpu`, `cuda` (NVIDIA), or `rocm` (AMD) selects a local llama.cpp container. `remote` connects to an existing server. Used when Photosphere's backend is "site". |
 | `helios.logwatch.remoteUrl` | `null` | llama.cpp server URL; required when the backend is `remote`. |
 
 ### Removed options
@@ -218,7 +219,7 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | Field | Default | Allowed |
 |---|---|---|
 | `model` | `small` | a preset id, `custom` (needs `customPath`, a `.gguf` file directly in `/var/lib/llm`, so only root can replace it) or `site` |
-| `backend` | `site` | `site`, `vulkan`, `cpu`, `remote` |
+| `backend` | `site` | `site`, `vulkan`, `cpu`, `cuda`, `rocm`, `remote` |
 | `interval` | `10` | minutes, 5 to 240 |
 | `keepLoaded` | `false` | keep the model in memory between runs |
 | `threads` | `2` | 1 to 64 |
@@ -308,7 +309,9 @@ Photosphere recommends the largest preset whose RAM need fits in half of (RAM mi
 | Path | Holds |
 |---|---|
 | `/etc/helios/config.json` | Generated from your options; read by `helios-ctl`. |
-| `/var/lib/helios/adguard.json` | AdGuard URL and login, for profile sync. You create it after AdGuard's setup wizard. |
+| `/var/lib/helios/adguard-<tier>.json` | Automatically provisioned AdGuard URL and login for each tier. |
+| `/var/lib/helios-adguard/<tier>/` | Persistent AdGuard Home configuration, filters and query data for each instance. |
+| `/var/lib/helios/cups-password` | Password for the CUPS web administrator account `print-admin`. |
 | `/var/lib/helios/solarwind-token`, `solarwind.env` | Generated on first boot; never in the Nix store. |
 | `/var/lib/helios/apply.json`, `apply.log` | State and log of the current apply. |
 | `/var/lib/heliosphere/` | Remote access secrets and PKI. |

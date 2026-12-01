@@ -2,7 +2,21 @@
 
 This tab is shown only in Advanced mode (gear button), under the Traffic tab. It manages **filtering profiles**: named sets of DNS-filtering rules (ads and trackers, malware, adult content, Safe Search, blocked services). Each named device uses one profile, and each network can have a default profile for devices that are not named yet.
 
-The filtering itself is done by AdGuard Home, which runs on the router and answers DNS for every network. HeliOS keeps AdGuard's "clients" in step with your profiles. Block lists, upstream DNS servers and the query log are managed in AdGuard Home itself, not here.
+The default AdGuard Home instance starts on every router and uses HeliOS filtering profiles. In **Networks → DNS tiers**, use **Add DNS tier** to choose a resolver for a VLAN. Apply starts a dedicated AdGuard container for a saved AdGuard tier. It gets its own block lists, query history, and login, stored in `/var/lib/helios/adguard-<tier-id>.json`. Quad9 and Cloudflare use shared host forwarders over DNS-over-HTTPS. Local HeliOS hostnames resolve in all tiers.
+
+Family, Kids, and Strict are available as presets. Existing assignments keep the same instance, port, and data. An unsaved preset starts when a network uses it.
+
+To set site defaults by network name, edit `site.nix` and rebuild. For example, the standard Family and Strict networks can be assigned like this:
+
+```nix
+helios.dns.networkTiers = {
+  family = "family";
+  strict = "strict";
+  # Add kids = "kids"; if you have a network called kids.
+};
+```
+
+On assigned VLANs, the tier resolver serves every device and Heliopause redirects plain DNS to it. The public provider supplies its own filtering policy. Other networks continue using the default instance and their existing profiles. Keep the DNS ports and DHCP settings in the AdGuard instances as provisioned so they match Heliopause and Kea. The default instance imports any existing AdGuard settings and data on the first start. The original data stays in `/var/lib/AdGuardHome` for rollback.
 
 Related pages: [Devices](Page-Devices) (choose a profile per device), [Networks](Page-Networks) (the "Filtered DNS" switch and the default profile per network).
 
@@ -13,8 +27,8 @@ Related pages: [Devices](Page-Devices) (choose a profile per device), [Networks]
 | Item | Meaning |
 | --- | --- |
 | Status | "Running" (with AdGuard's version, and "protection paused" if protection is switched off inside AdGuard), "Not reachable", or "HeliOS has no AdGuard login yet". |
-| Warning box | Shown when there is no login: create `/var/lib/helios/adguard.json` with AdGuard's URL, user and password so HeliOS can sync profiles. |
-| Open AdGuard Home | Opens AdGuard's own web page in a new tab, at `http://<gateway of your first admin network>:3000`. It works only from admin networks. |
+| Warning box | Shown when provisioning has yet to create `/var/lib/helios/adguard-default.json`. |
+| Open AdGuard Home | Opens the default instance on the admin gateway. Separate links open each active dedicated AdGuard instance. |
 | Sync profiles now | Runs `helios-ctl adguard-sync` immediately. The result ("N added, N updated, N removed") appears as a message. |
 
 "Sync profiles now" reads your current settings, including edits you have not applied yet, so it can push a pending change to AdGuard early. A sync also runs automatically after every Apply and every rollback.
@@ -43,7 +57,7 @@ Once you edit anything, your list replaces these defaults.
 
 ### Defaults for unnamed devices
 
-One row per network, each with a drop-down: **AdGuard's global settings** or any of your profiles. Changing it saves immediately (a pending change) with `network-set`. Devices you have not named yet get their network's default. Named devices always use their own profile.
+One row per network shows its assigned tier or a drop-down for the default instance: **AdGuard's global settings** or any of your profiles. Changing it saves immediately (a pending change) with `network-set`. Devices you have not named yet get their network's default. Named devices using the default instance use their own profile.
 
 ## The profile editor
 
@@ -68,7 +82,7 @@ Saving runs `helios-ctl profile-set` and is a pending change until you apply.
 
 ## What the router does after Apply
 
-1. The rebuild finishes, then HeliOS signs in to AdGuard Home with the login in `adguard.json`.
+1. The rebuild finishes, then HeliOS signs in to AdGuard Home with the login in `adguard-default.json`.
 2. For every named device it creates or updates an AdGuard client named after the device, identified by its fixed IP and MAC address, carrying the profile's settings.
 3. For every network with a default profile it creates a client called `net-<network>` identified by the whole subnet. AdGuard prefers the exact device match, so named devices keep their own profile.
 4. Clients that HeliOS created earlier but no longer wants are deleted. Clients you made by hand in AdGuard are left alone.
@@ -86,5 +100,5 @@ Saving runs `helios-ctl profile-set` and is a pending change until you apply.
 - Page: `viewFiltering` (`pkgs/photosphere/photosphere.js:1868`), editor `editProfile` (inside it), summary badges `PROFILE_UI` (`:1858`).
 - Backend: `cmd_profiles` (`pkgs/helios-ctl.py:1810`), `cmd_profile_set` (`:1823`), `cmd_profile_remove` (`:1872`), `adguard_status` (`:1791`), `adguard_sync` (`:1010`), `profile_settings` (`:983`, the mapping to AdGuard per-client settings), `cmd_adguard_sync` (`:1899`).
 - State keys: `profiles[]` (`name`, `label`, `desc`, `global`, `filtering`, `safeBrowsing`, `parental`, `safeSearch`, `youtubeRestricted`, `blockedServices`), each device's `profile`, and each network's `defaultProfile`.
-- Defaults and switch descriptions: `pkgs/profiles.json`. The AdGuard login file is `/var/lib/helios/adguard.json`; the list of clients HeliOS manages is `adguard-managed.json` in the same folder.
+- Defaults and switch descriptions: `pkgs/profiles.json`. The default AdGuard login file is `/var/lib/helios/adguard-default.json`; the list of clients HeliOS manages is `adguard-managed.json` in the same folder.
 - Router side: `modules/magnetosphere.nix` (AdGuard Home), DNS redirect and bypass blocks in `modules/heliopause.nix`, bypass address lists in `pkgs/blocklists.json`.

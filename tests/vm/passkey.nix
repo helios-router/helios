@@ -27,9 +27,7 @@ in
       imports = [ (common.client 20) ];
       virtualisation.memorySize = 2048;
       environment.systemPackages = [ pkgs.nss.tools ];
-      # The router's DNS (AdGuard) only answers once its setup wizard is done
-      # (wiki/Installation.md, first boot), so the name comes from here: the
-      # router's trusted-network address, where the gate's own /etc/hosts entry points
+      # Keep the browser test independent of the DNS service startup.
       networking.hosts."10.20.0.1" = [ "helios.example.test" ];
       # passkey.py; the test starts it once the router is ready
       systemd.services.passkey-browser = {

@@ -1,8 +1,5 @@
 # Photosphere — HeliOS's pages in Cockpit, the helios-ctl backend behind them,
 # and the small timers they report on (outage monitor, nightly config backup).
-#
-# One-time: /var/lib/helios/adguard.json = {"user":"…","password":"…"} (the port comes from AdGuardHome.yaml)
-# so Photosphere can set per-device AdGuard profiles.
 { config, lib, pkgs, ... }:
 
 let
@@ -14,11 +11,13 @@ let
     openssl wireguard-tools qrencode openvpn
     # Admin account: chpasswd (only on the system path with mutable users)
     shadow
-  ] ++ lib.optional cfg.tailscale.enable config.services.tailscale.package)
+  ] ++ lib.optional cfg.tailscale.enable config.services.tailscale.package
+    ++ lib.optional config.virtualisation.podman.enable config.virtualisation.podman.package)
     + ":/run/current-system/sw/bin";
 
   helios-ctl = pkgs.writeShellScriptBin "helios-ctl" ''
     export PATH=${runtimePath}:$PATH
+    ${lib.optionalString (cfg.internal.on "printing") "export CUPS_SERVER=/run/cups/cups.sock"}
     export HELIOS_SELF=/run/current-system/sw/bin/helios-ctl
     # Admin account: checks the current password against its shadow hash
     export HELIOS_LIBCRYPT=${lib.getLib pkgs.libxcrypt}/lib/libcrypt.so.2

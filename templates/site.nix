@@ -54,6 +54,9 @@
       iosRelay = false;               # true if you use iPhones (only message IDs go through ntfy.sh)
     };
 
+    # Optional VLAN-wide DNS policies. Keys are network names in state.json.
+    # dns.networkTiers = { family = "family"; strict = "strict"; };
+
     printing = {
       enable = false;
       drivers = [ ];                  # e.g. [ pkgs.canon-cups-ufr2 ] (add `pkgs` to the args above)
@@ -62,7 +65,7 @@
 
     logwatch = {
       enable = false;                 # needs a GGUF model at /var/lib/llm/model.gguf
-      backend = "vulkan";             # vulkan (iGPU) | cpu | remote
+      backend = "vulkan";             # vulkan | cpu | cuda (NVIDIA) | rocm (AMD) | remote
       remoteUrl = null;               # llama.cpp server when backend = "remote"
     };
   };

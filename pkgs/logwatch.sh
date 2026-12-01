@@ -2,19 +2,11 @@
 # Env (set by the unit): STATE_DIR LLM_URL NOISE_FILE CRITICAL_FILE NTFY_BASE TOPIC_FLARE TOPIC_AURORA MAX_LINES
 # Publish token: $CREDENTIALS_DIRECTORY/ntfy-token (systemd LoadCredential)
 
-cursor="$STATE_DIR/journal.cursor"
 seen="$STATE_DIR/seen.tsv"          # <epoch>\t<pattern-hash>, pruned after 7 days
 touch "$seen"
 
-# First run: start from "now" instead of dumping the whole journal
-if [[ ! -s "$cursor" ]]; then
-  journalctl -n 0 --cursor-file="$cursor" >/dev/null || true
-  exit 0
-fi
-
-# 1. Collect warning-and-worse entries since last run: "unit: message"
-raw="$(journalctl -p warning --cursor-file="$cursor" -o json --no-pager 2>/dev/null \
-  | jq -r '((._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "kernel") + ": " + (.MESSAGE | tostring))' \
+# 1. Parse the warning-and-worse entries from stdin: "unit: message"
+raw="$(jq -r '((._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "kernel") + ": " + (.MESSAGE | tostring))' \
   | grep -v -E -f "$NOISE_FILE" || true)"
 [[ -z "$raw" ]] && exit 0
 

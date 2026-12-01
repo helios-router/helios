@@ -1,9 +1,4 @@
-# Pioneer: the print server (after the Pioneer plaque, the one printed page sent into space).
-# CUPS print server for USB and network printers, shared to networks with
-# "printing" access and announced over mDNS.
-#  - Printers and free drivers: state.json "printing" (Photosphere → Printing).
-#  - Proprietary drivers: site.nix (helios.printing.drivers + unfreeDrivers).
-#  - Anything else: CUPS's own web interface, http://<admin gateway>:631.
+# Pioneer: CUPS in Podman, with host-side IPP-over-USB and Avahi discovery.
 { config, lib, pkgs, ... }:
 
 let
@@ -11,35 +6,243 @@ let
   p = cfg.printing;
   st = { drivers = [ ]; printers = [ ]; } // (cfg.state.printing or { });
   catalog = (lib.importJSON ../pkgs/printing.json).drivers;
-  nets = map cfg.internal.net (cfg.internal.where (a: a.printing || a.admin));
   freeDrivers = map (id: pkgs.${catalog.${id}.attr}) (builtins.filter (id: catalog ? ${id}) st.drivers);
+  drivers = p.drivers ++ freeDrivers;
   default = lib.findFirst (x: x.default or false) null st.printers;
-in
-lib.mkIf (cfg.internal.on "printing") {
-  services.printing = {
-    enable = true;
-    listenAddresses = [ "*:631" ];        # Heliopause limits 631 to networks with "printing" access
-    allowFrom = [ "localhost" ] ++ nets;
-    browsing = true;
-    defaultShared = true;
-    webInterface = true;
-    drivers = p.drivers ++ freeDrivers;
+  cups = pkgs.cups.out;
+  additionalBackends = pkgs.runCommand "helios-cups-backends" { } ''
+    mkdir -p "$out/lib/cups/backend"
+    ln -s ${pkgs.samba}/bin/smbspool "$out/lib/cups/backend/smb"
+    if [ ! -e ${cups}/lib/cups/backend/https ]; then
+      ln -s ${cups}/lib/cups/backend/ipp "$out/lib/cups/backend/https"
+    fi
+  '';
+  tools = pkgs.buildEnv {
+    name = "helios-cups-programs";
+    paths = [ cups pkgs.libcupsfilters pkgs.cups-filters pkgs.ghostscript additionalBackends ] ++ drivers;
+    pathsToLink = [ "/lib" "/bin" "/share/cups" ];
+    ignoreCollisions = true;
   };
+  printerConfig = pkgs.writeTextDir "etc/cups/cupsd.conf" ''
+    Listen *:631
+    Listen /run/cups/cups.sock
+    ServerAlias *
+    Browsing Yes
+    BrowseLocalProtocols dnssd
+    DefaultShared Yes
+    WebInterface Yes
+    DefaultAuthType Basic
+
+    # Heliopause checks the ingress network, including for IPv6.
+    <Location />
+      Order deny,allow
+      Allow all
+    </Location>
+    <Location /admin>
+      AuthType Default
+      Require user @SYSTEM
+    </Location>
+    <Location /admin/conf>
+      AuthType Default
+      Require user @SYSTEM
+    </Location>
+    <Policy default>
+      JobPrivateAccess default
+      JobPrivateValues default
+      SubscriptionPrivateAccess default
+      SubscriptionPrivateValues default
+      <Limit Cancel-Jobs CUPS-Add-Modify-Printer CUPS-Delete-Printer CUPS-Add-Modify-Class CUPS-Delete-Class CUPS-Set-Default CUPS-Accept-Jobs CUPS-Reject-Jobs Pause-Printer Resume-Printer Enable-Printer Disable-Printer Pause-Printer-After-Current-Job Hold-New-Jobs Release-Held-New-Jobs Deactivate-Printer Activate-Printer Restart-Printer Shutdown-Printer Startup-Printer Set-Printer-Attributes Promote-Job Schedule-Job-After>
+        AuthType Default
+        Require user @SYSTEM
+      </Limit>
+      <Limit Create-Job Print-Job Print-URI Validate-Job>
+        Order deny,allow
+      </Limit>
+      <Limit Send-Document Send-URI Hold-Job Release-Job Restart-Job Purge-Jobs Set-Job-Attributes Cancel-Job Cancel-My-Jobs Close-Job CUPS-Get-Document Cancel-Current-Job Suspend-Current-Job Resume-Job Reprocess-Job CUPS-Authenticate-Job CUPS-Move-Job>
+        Require user @OWNER @SYSTEM
+      </Limit>
+      <Limit All>
+        Order deny,allow
+      </Limit>
+    </Policy>
+  '';
+  filesConfig = pkgs.writeTextDir "etc/cups/cups-files.conf" ''
+    SystemGroup root print-admin
+    User cups
+    Group lp
+    ServerRoot /var/lib/cups
+    StateDir /run/cups
+    CacheDir /var/cache/cups
+    Printcap /run/cups/printcap
+    PeerCred root-only
+    SetEnv DBUS_SYSTEM_BUS_ADDRESS unix:path=/run/cups-avahi-worker/bus
+    RequestRoot /var/spool/cups
+    ServerBin ${tools}/lib/cups
+    DataDir ${tools}/share/cups
+    DocumentRoot ${cups}/share/doc/cups
+    SetEnv PATH ${tools}/lib/cups/filter:${tools}/bin:${pkgs.coreutils}/bin
+    AccessLog stderr
+    ErrorLog stderr
+    PageLog stderr
+  '';
+  accounts = pkgs.runCommand "helios-cups-accounts" { } ''
+    mkdir -p $out/etc/pam.d
+    cat > "$out/etc/passwd" <<'PASSWD'
+    root:x:0:0:root:/root:/sbin/nologin
+    cups:x:${toString config.ids.uids.cups}:${toString config.ids.gids.lp}:CUPS:/var/lib/cups:/sbin/nologin
+    print-admin:x:1000:1000:CUPS administrator:/var/lib/cups:/sbin/nologin
+    PASSWD
+    cat > "$out/etc/group" <<'GROUP'
+    root:x:0:
+    lp:x:${toString config.ids.gids.lp}:cups
+    print-admin:x:1000:
+    GROUP
+    cat > "$out/etc/pam.d/cups" <<'PAM'
+    auth required ${pkgs.pam}/lib/security/pam_unix.so
+    account required ${pkgs.pam}/lib/security/pam_unix.so
+    PAM
+  '';
+  entrypoint = pkgs.writeShellScript "helios-cupsd" ''
+    set -eu
+    cupsd=${cups}/bin/cupsd
+    if [ ! -x "$cupsd" ]; then cupsd=${cups}/sbin/cupsd; fi
+    ${pkgs.coreutils}/bin/install -D -m 0644 /etc/cups/cupsd.conf /run/cups-config/cupsd.conf
+    ${pkgs.coreutils}/bin/install -D -m 0644 /etc/cups/cups-files.conf /run/cups-config/cups-files.conf
+    exec "$cupsd" -f -c /run/cups-config/cupsd.conf -s /run/cups-config/cups-files.conf
+  '';
+  tag = builtins.substring 0 16 (builtins.hashString "sha256" (toString tools + toString printerConfig + toString filesConfig + toString accounts + toString entrypoint));
+  imageFile = pkgs.dockerTools.buildLayeredImage {
+    name = "localhost/helios-cups";
+    inherit tag;
+    contents = [ accounts filesConfig printerConfig pkgs.cacert ];
+    config.Entrypoint = [ entrypoint ];
+    config.Env = [ "PATH=${tools}/bin:${pkgs.coreutils}/bin" ];
+  };
+  prepare = pkgs.writeShellApplication {
+    name = "helios-cups-prepare";
+    runtimeInputs = [ pkgs.coreutils pkgs.openssl ];
+    text = ''
+      umask 077
+      password=/var/lib/helios/cups-password
+      if [ ! -s "$password" ]; then
+        openssl rand -hex 24 > "$password.tmp"
+        mv "$password.tmp" "$password"
+      fi
+      hash=$(openssl passwd -6 -stdin < "$password")
+      day=$(( $(date +%s) / 86400 ))
+      printf 'root:!:1:0:99999:7:::\nprint-admin:%s:%s:0:99999:7:::\n' "$hash" "$day" > /run/helios-cups/shadow
+    '';
+  };
+  avahiProxy = user: directory: {
+    description = "CUPS Avahi D-Bus proxy for ${user}";
+    wants = [ "avahi-daemon.service" ];
+    after = [ "dbus.service" "avahi-daemon.service" ];
+    serviceConfig = {
+      User = user;
+      RuntimeDirectory = directory;
+      UMask = "0077";
+      ExecStart = "${lib.getExe pkgs.xdg-dbus-proxy} unix:path=/run/dbus/system_bus_socket /run/${directory}/bus --filter --talk=org.freedesktop.Avahi";
+      ExecStartPost = "${pkgs.bash}/bin/bash -c 'for _ in {1..50}; do test -S /run/${directory}/bus && exit 0; sleep 0.1; done; exit 1'";
+      Restart = "on-failure";
+    };
+  };
+  avahiUnits = [ "helios-cups-avahi.service" "helios-cups-avahi-worker.service" ];
+  argsFor = x: [
+    "-p" x.name "-E" "-v" x.deviceUri "-m" x.model
+    "-D" (x.description or x.name) "-L" (x.location or "") "-o" "printer-is-shared=true"
+  ] ++ lib.concatLists (lib.mapAttrsToList (key: value: [ "-o" "${key}=${value}" ]) (x.options or { }));
+  ensurePrinters = pkgs.writeShellApplication {
+    name = "helios-ensure-printers";
+    runtimeInputs = [ cups pkgs.coreutils ];
+    text = ''
+      export CUPS_SERVER=/run/cups/cups.sock LC_ALL=C
+      for attempt in $(seq 20); do
+        if [[ "$(timeout 2 lpstat -r)" == "scheduler is running" ]]; then
+          break
+        fi
+        if [[ "$attempt" == 20 ]]; then
+          echo "CUPS scheduler did not become ready" >&2
+          exit 1
+        fi
+        sleep 1
+      done
+      result=0
+      ${lib.concatMapStringsSep "\n" (x: "timeout 30 lpadmin " + lib.escapeShellArgs (argsFor x) + " || result=1") st.printers}
+      ${lib.optionalString (default != null) "timeout 30 lpadmin -d ${lib.escapeShellArg default.name} || result=1"}
+      exit "$result"
+    '';
+  };
+in
+lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
+  assertions = [{
+    assertion = !config.services.printing.enable;
+    message = "HeliOS runs CUPS in Podman. Remove the native services.printing.enable setting.";
+  }];
+  # The ipp-usb module also enables the native scheduler by default.
+  services.printing.enable = false;
   services.ipp-usb.enable = p.ippUsb;
   services.avahi.publish = { enable = true; userServices = true; };
-
-  # Printers added in Photosphere. NixOS creates/updates them; helios-ctl removes
-  # the ones taken out of state.json after an apply (it remembers what it made).
-  hardware.printers = {
-    ensurePrinters = map (x: {
-      inherit (x) name deviceUri model;
-      description = x.description or x.name;
-      location = x.location or "";
-      ppdOptions = x.options or { };
-    }) st.printers;
-    ensureDefaultPrinter = lib.mkIf (default != null) default.name;
+  services.udev.packages = drivers;
+  users.users.cups = {
+    isSystemUser = true;
+    uid = config.ids.uids.cups;
+    group = "lp";
   };
+  boot.blacklistedKernelModules = [ "usblp" ];
+  environment.systemPackages = [ cups pkgs.cups-filters ];
+  environment.sessionVariables.CUPS_SERVER = "/run/cups/cups.sock";
+  systemd.tmpfiles.rules = [
+    "d /var/lib/cups 0755 root root -"
+    "d /var/lib/cups/ssl 0700 root root -"
+    "d /var/spool/cups 0700 root root -"
+    "d /var/cache/cups 0700 root root -"
+    "d /dev/bus/usb 0755 root root -"
+  ];
 
-  nixpkgs.config.allowUnfreePredicate = lib.mkIf (p.unfreeDrivers != [ ])
-    (pkg: builtins.elem (lib.getName pkg) p.unfreeDrivers);
-}
+  virtualisation.oci-containers.containers.helios-cups = {
+    inherit imageFile;
+    image = "localhost/helios-cups:${tag}";
+    serviceName = "cups";
+    pull = "never";
+    extraOptions = [
+      "--network=host" "--uts=host" "--read-only" "--no-hosts" "--no-passwd"
+      "--security-opt=no-new-privileges" "--device-cgroup-rule=c 189:* rw"
+    ];
+    environment.DBUS_SYSTEM_BUS_ADDRESS = "unix:path=/run/cups-avahi/bus";
+    volumes = [
+      "/run/cups:/run/cups"
+      "/run/helios-cups/shadow:/etc/shadow:ro"
+      "/run/cups-avahi:/run/cups-avahi:ro"
+      "/run/cups-avahi-worker:/run/cups-avahi-worker:ro"
+      "/var/lib/cups:/var/lib/cups"
+      "/var/spool/cups:/var/spool/cups"
+      "/var/cache/cups:/var/cache/cups"
+      "/dev/bus/usb:/dev/bus/usb"
+      "/etc/hosts:/etc/hosts:ro"
+    ];
+  };
+  systemd.services.cups = {
+    requires = [ "nftables.service" ] ++ avahiUnits;
+    partOf = [ "nftables.service" ];
+    after = [ "nftables.service" "systemd-tmpfiles-setup.service" ] ++ avahiUnits;
+    serviceConfig = {
+      RuntimeDirectory = lib.mkForce "helios-cups cups";
+      ExecStartPre = lib.mkBefore [ (lib.getExe prepare) ];
+      Restart = lib.mkForce "on-failure";
+    };
+  };
+  # D-Bus EXTERNAL authenticates the peer UID. CUPS advertises as root and
+  # its discovery backends use the cups account.
+  systemd.services.helios-cups-avahi = avahiProxy "root" "cups-avahi";
+  systemd.services.helios-cups-avahi-worker = avahiProxy "cups" "cups-avahi-worker";
+  systemd.services.helios-ensure-printers = lib.mkIf (st.printers != [ ]) {
+    description = "Apply HeliOS printer queues";
+    wantedBy = [ "multi-user.target" ];
+    requires = [ "cups.service" ];
+    after = [ "cups.service" ];
+    partOf = [ "cups.service" ];
+    serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = lib.getExe ensurePrinters; };
+  };
+}) (lib.mkIf (cfg.internal.on "printing" && p.unfreeDrivers != [ ]) {
+  nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) p.unfreeDrivers;
+}) ]

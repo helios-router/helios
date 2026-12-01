@@ -1,6 +1,6 @@
 # Advanced tab
 
-Administration and settings most people never need. This tab is only visible in advanced mode (gear button, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Maintenance, AI log triage (only while that service is on), System, Backups, Drivers, Security scan.
+Administration and settings most people never need. This tab is only visible in advanced mode (gear button, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Podman, Maintenance, AI log triage (only while that service is on), System, Backups, Drivers, Security scan.
 
 ## Admin account card
 
@@ -86,6 +86,14 @@ Each row shows "site.nix default" when you have not touched it, or "set here" wi
 
 Gotcha: the tab of a service that is switched on but not applied yet shows (for Remote access and Printing) a "Not started yet" card.
 
+## Podman card
+
+See the status, image, CPU and memory of the HeliOS-managed Podman containers, including ntfy and the selected local llama.cpp backend. The table refreshes while the card is open. Log watcher and the on-demand llama.cpp instance can be idle between runs. **Logs** opens the recent systemd journal for that service, including errors that occurred before its container started.
+
+**Restart** requests an immediate systemd restart for CUPS or an AdGuard instance. Restarting an AdGuard instance briefly interrupts DNS for networks using it.
+
+Under **Optional containers**, choose On, Off, or Follow site.nix for CUPS and log-watcher. Use the [Networks tab](Page-Networks) to create DNS tiers, assign them to VLANs, and open the active AdGuard instances.
+
 ## Maintenance card
 
 Header: **Reboot needed** (yellow) or **Up to date**.
@@ -126,10 +134,14 @@ If paused: a warning with the reason and when it resumes, and **Resume now**.
 
 | Choice | Notes |
 |---|---|
-| site.nix default (default) | Shows the current value (the `site.nix` default backend is the GPU). |
-| Built-in GPU | Vulkan, fastest when the router has an iGPU. |
-| CPU | Works everywhere; slower, competes with routing. |
+| site.nix default (default) | Uses the backend configured in `site.nix`, which defaults to Vulkan. |
+| Vulkan | `server-vulkan`. Requires a supported GPU with a render device under `/dev/dri`. |
+| CUDA (NVIDIA) | `server-cuda`. Requires a CUDA 12-compatible NVIDIA host driver and the Podman CDI device `nvidia.com/gpu=all`. |
+| ROCm (AMD) | `server-rocm`. Requires x86-64, a supported AMD GPU, a render device, and `/dev/kfd`. |
+| CPU | `server`. Runs inference on the router CPU. |
 | Another machine | A llama.cpp server set by `helios.logwatch.remoteUrl` in `site.nix`. |
+
+Apply the change in Photosphere to switch images. The first run with a downloaded model pulls the selected image from GHCR. Later runs reuse that pinned image and the existing model file.
 
 ### Schedule and limits
 

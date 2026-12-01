@@ -102,8 +102,9 @@ until you type the disk's name.
 fill in the `CHANGE-ME` values in `site.nix`, keep the configuration name equal to
 `helios.hostName`, and `nixos-rebuild switch`.
 
-Then set up the switch, finish the AdGuard Home wizard, add a Tailscale auth key and
-open Photosphere at `https://<router>:9090`. The
+Then set up the switch, add a Tailscale auth key and open Photosphere at
+`https://<router>:9090`. The default AdGuard Home instance starts automatically. Create or assign a DNS tier when editing a network in Photosphere. CUPS and
+log-watcher also use Podman when enabled. The
 [Installation](https://github.com/helios-router/helios/wiki/Installation) page walks
 through each step.
 
