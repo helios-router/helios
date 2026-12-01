@@ -9,6 +9,12 @@ let
   catalog = lib.importJSON ../pkgs/networks.json;
   drvCatalog = lib.importJSON ../pkgs/drivers.json;
   svcCatalog = lib.importJSON ../pkgs/services.json;
+  dnsPresets = lib.importJSON ../pkgs/adguard-tiers.json;
+  dnsResolvers = lib.importJSON ../pkgs/dns-resolvers.json;
+  customDnsSlots = lib.range 1 32;
+  dnsBackendPorts = lib.concatMap (tier: [ tier.dns tier.web ]) (builtins.attrValues dnsPresets)
+    ++ map (name: dnsResolvers.${name}.dns) (builtins.attrNames (removeAttrs dnsResolvers [ "adguard" ]))
+    ++ map (slot: 15300 + slot) customDnsSlots ++ map (slot: 15400 + slot) customDnsSlots;
   # Switchable services: site.nix gives the default, Photosphere (state.json
   # "services") can override it. Modules ask `cfg.internal.on "<id>"`.
   serviceDefaults = {
@@ -33,6 +39,50 @@ let
   };
   networks = map resolve (state.networks or catalog.defaults);
   names = map (n: n.name) networks;
+  configuredDnsTiers = state.dnsTiers or { };
+  validTier = id: tier: id != "default" && id != "site"
+    && builtins.match "[a-z][a-z0-9-]{0,23}" id != null
+    && builtins.isAttrs tier && builtins.isString (tier.label or null) && tier.label != ""
+    && builtins.stringLength tier.label <= 96
+    && builtins.isString (tier.resolver or null) && builtins.hasAttr tier.resolver dnsResolvers
+    && (builtins.hasAttr id dnsPresets || (builtins.isInt (tier.slot or null) && lib.elem tier.slot customDnsSlots));
+  validDnsTiers = lib.filterAttrs validTier configuredDnsTiers;
+  dnsAssignments = cfg.dns.networkTiers // builtins.listToAttrs (map
+    (n: lib.nameValuePair n.name n.dnsTier)
+    (builtins.filter (n: n ? dnsTier) networks));
+  knownDnsTier = id: builtins.isString id && (dnsPresets ? ${id} || validDnsTiers ? ${id});
+  dnsNetworkTiers = lib.filterAttrs (_: id: knownDnsTier id && id != "default") dnsAssignments;
+  usedDnsTiers = builtins.attrValues dnsNetworkTiers;
+  implicitDnsTiers = lib.filterAttrs (id: _: id == "default" || lib.elem id usedDnsTiers) dnsPresets;
+  dnsTiers = lib.mapAttrs (_: preset: preset // { resolver = "adguard"; }) implicitDnsTiers
+    // lib.mapAttrs (id: tier:
+      let ports = dnsPresets.${id} or { dns = 15300 + tier.slot; web = 15400 + tier.slot; };
+      in { inherit (tier) label resolver; } // (if tier.resolver == "adguard" then
+        { inherit (ports) dns web; } else { inherit (dnsResolvers.${tier.resolver}) dns; })
+    ) validDnsTiers;
+  # Keep service listeners and published VLAN ports separate. Multiple VLANs
+  # can use the same tier, with its original settings and client addresses.
+  occupiedDnsPorts = dnsBackendPorts ++ [ 3493 5000 5351 5353 8080 8090 9089 9090 ]
+    ++ hsPorts ++ lib.optional (on "notifications") cfg.solarWind.port;
+  vlanPort = n: base: fallback:
+    let preferred = base + n.vlan; in
+    if n.vlan <= 999 && !(lib.elem preferred occupiedDnsPorts) then preferred else fallback + n.vlan;
+  dnsNetworkPorts = builtins.listToAttrs (map (n:
+    let tier = dnsTiers.${dnsNetworkTiers.${n.name} or "default"};
+    in lib.nameValuePair n.name ({
+      inherit (n) vlan;
+      dns = vlanPort n 5300 16000;
+    } // lib.optionalAttrs (tier ? web) { web = vlanPort n 3000 21000; })
+  ) networks);
+  dnsPublishedPorts = lib.concatMap (entry: [ entry.dns ] ++ lib.optional (entry ? web) entry.web)
+    (builtins.attrValues dnsNetworkPorts);
+  dnsPorts = dnsBackendPorts ++ dnsPublishedPorts;
+  adguardTiers = lib.filterAttrs (_: tier: tier.resolver == "adguard") dnsTiers;
+  activeProviders = lib.unique (builtins.filter (name: name != "adguard")
+    (map (id: dnsTiers.${id}.resolver) usedDnsTiers));
+  dnsUnits = map (name: [ "adguardhome${lib.optionalString (name != "default") "-${name}"}" "AdGuard Home (${adguardTiers.${name}.label})" ])
+    (builtins.attrNames adguardTiers)
+    ++ map (name: [ "helios-dns-${name}" "${dnsResolvers.${name}.label} DNS" ]) activeProviders;
   byName = lib.listToAttrs (map (n: lib.nameValuePair n.name n) networks);
   where = pred: map (n: n.name) (builtins.filter (n: pred n.access) networks);
   admins = where (a: a.admin);
@@ -196,7 +246,7 @@ in
     logwatch = {
       enable = mkEnableOption "AI triage of journal warnings with a small local model";
       model = mkOption { type = types.str; default = "/var/lib/llm/model.gguf"; };
-      backend = mkOption { type = types.enum [ "vulkan" "cpu" "remote" ]; default = "vulkan"; description = "vulkan = local iGPU, cpu = local CPU, remote = an existing llama.cpp server (remoteUrl)."; };
+      backend = mkOption { type = types.enum [ "vulkan" "cpu" "cuda" "rocm" "remote" ]; default = "vulkan"; description = "Local llama.cpp container backend (Vulkan, CPU, NVIDIA CUDA, or AMD ROCm), or an existing remote server (remoteUrl)."; };
       remoteUrl = mkOption { type = types.nullOr types.str; default = null; description = "llama.cpp server URL when backend = remote."; };
     };
 
@@ -213,11 +263,21 @@ in
     documentation.nixos.enable = lib.mkDefault false;
 
     assertions = [
+      { assertion = builtins.all knownDnsTier (builtins.attrValues dnsAssignments);
+        message = "DNS tier assignments must name Default, a legacy preset or a defined tier"; }
+      { assertion = configuredDnsTiers == validDnsTiers
+          && unique (lib.mapAttrsToList (_: tier: tier.slot)
+            (lib.filterAttrs (id: _: !(dnsPresets ? ${id})) validDnsTiers));
+        message = "state.json dnsTiers: invalid tier definition or duplicate custom listener slot"; }
+      { assertion = unique dnsPublishedPorts && !(builtins.any (port: lib.elem port occupiedDnsPorts) dnsPublishedPorts);
+        message = "A VLAN DNS or AdGuard web port conflicts with another router service"; }
+      { assertion = !(on "notifications") || !(lib.elem cfg.solarWind.port dnsPorts);
+        message = "The notifications port conflicts with a reserved DNS or AdGuard web port"; }
       { assertion = cfg.tailscale.loginServer == null || cfg.solarWind.exposure != "funnel";
         message = "helios.solarWind.exposure = \"funnel\" needs Tailscale's own servers; with tailscale.loginServer (Headscale) use \"local\" or \"proxy\""; }
       { assertion = !(builtins.any (n: lib.elem n.prefix [ "10.60.0" "10.61.0" "10.62.0" ]) networks);
         message = "state.json networks: 10.60.0, 10.61.0 and 10.62.0 are reserved for Remote access (Heliosphere)"; }
-      { assertion = unique hsPorts && !(builtins.any (p: lib.elem p [ 22 53 67 123 443 2586 3493 5353 9090 41641 ]) hsPorts);
+      { assertion = unique hsPorts && !(builtins.any (p: lib.elem p ([ 22 67 123 443 2586 3493 5353 9090 41641 ] ++ dnsPorts)) hsPorts);
         message = "state.json heliosphere: ports must be distinct and not one the router itself uses"; }
       { assertion = builtins.all (m: builtins.all (n: lib.elem n names) remote.${m}.lan) [ "tailscale" "wireguard" "openvpn" ];
         message = "state.json heliosphere: a way in's \"lan\" names a network that doesn't exist"; }
@@ -252,11 +312,15 @@ in
         message = "helios.solarWind.publicUrl is required when exposure is \"${cfg.solarWind.exposure}\""; }
       { assertion = cfg.solarWind.exposure != "funnel" || cfg.tailscale.enable;
         message = "helios.solarWind.exposure = \"funnel\" needs helios.tailscale.enable"; }
-      { assertion = cfg.logwatch.backend != "remote" || cfg.logwatch.remoteUrl != null;
+      { assertion = !(on "logwatch") || cfg.internal.logwatchBackend != "remote" || cfg.logwatch.remoteUrl != null;
         message = "helios.logwatch.remoteUrl is required when backend = \"remote\""; }
+      { assertion = !(on "logwatch") || cfg.internal.logwatchBackend != "rocm" || pkgs.stdenv.hostPlatform.isx86_64;
+        message = "The upstream llama.cpp ROCm container requires x86_64."; }
     ];
 
     helios.internal = rec {
+      logwatchBackend = let saved = state.logwatch.backend or "site";
+        in if saved == "site" then cfg.logwatch.backend else saved;
       inherit devices withIp;
       # Devices that serve media (state.json "mediaServer": { tcp, udp, networks })
       mediaServers = builtins.filter (d: (d.mediaServer or null) != null) withIp;
@@ -267,6 +331,7 @@ in
       inherit drvCatalog hardware driverOn driverSettings routerPorts portNets remote on;
       upsDevices = builtins.filter (h: h.kind == "ups") hardware;
       # Interface name for a router port: switch-chip ports keep theirs, NICs get p<mac>
+      inherit dnsNetworkTiers dnsNetworkPorts dnsTiers adguardTiers dnsResolvers activeProviders dnsUnits;
       portIface = p: if p.mode == "wan" then "wan"
         else if p.match ? name then p.match.name else "p" + lib.replaceStrings [ ":" ] [ "" ] (macOf p);
       vlanOf = name: byName.${name}.vlan;
@@ -298,15 +363,18 @@ in
       serviceCatalog = svcCatalog;
       inherit serviceDefaults;
       profileCatalog = lib.importJSON ../pkgs/profiles.json;
+      dns = { networkTiers = dnsNetworkTiers; networkPorts = dnsNetworkPorts; siteNetworkTiers = cfg.dns.networkTiers; tiers = dnsTiers;
+        presets = dnsPresets; resolvers = dnsResolvers; slots = customDnsSlots; reservedPorts = dnsPorts; };
       printing = {
         enabled = on "printing";
         catalog = (lib.importJSON ../pkgs/printing.json).drivers;
         # site.nix drivers (often proprietary), by package name, so Photosphere can list them
         siteDrivers = map lib.getName cfg.printing.drivers;
-        testPage = "${pkgs.cups}/share/cups/data/testprint";
+        testPage = "${pkgs.libcupsfilters}/share/cups/data/testprint";
       };
       logwatch = {
         enabled = on "logwatch";
+        backend = cfg.internal.logwatchBackend;
         catalog = lib.importJSON ../pkgs/logwatch-models.json;
         site = { inherit (cfg.logwatch) backend model remoteUrl; };
       };
@@ -317,7 +385,6 @@ in
       firewallTable = "heliopause";
       services = lib.filter (s: s != null) [
         [ "kea-dhcp4-server" "DHCP" ]
-        [ "adguardhome" "Magnetosphere (DNS filter)" ]
         [ "nftables" "Heliopause (firewall)" ]
         (if (state.qos.enabled or false) then [ "helios-sqm" "QoS" ] else null)
         (if (state.upnp.enabled or true) then [ "miniupnpd" "UPnP" ] else null)
@@ -326,7 +393,7 @@ in
         (if on "remote" then [ "container@heliosphere" "Remote access" ] else null)
         (if on "notifications" then [ "ntfy-sh" "Notifications (ntfy)" ] else null)
         (if on "printing" then [ "cups" "Printing" ] else null)
-        (if on "logwatch" && cfg.logwatch.backend != "remote" then [ "llama-cpp" "Log AI" ] else null)
+        (if on "logwatch" && cfg.internal.logwatchBackend != "remote" then [ "llama-cpp" "Log AI" ] else null)
         (if on "logwatch" then [ "logwatch.timer" "Log watcher" ] else null)
         [ "helios-uplink.timer" "Outage monitor" ]
         [ "helios-backup.timer" "Config backup" ]
@@ -334,7 +401,7 @@ in
         [ "helios-vulnix.timer" "Vulnerability scan" ]
         (if driverOn "lldp" then [ "lldpd" "Neighbour discovery (LLDP)" ] else null)
         (if driverOn "nut" && builtins.any (h: h.kind == "ups") hardware then [ "upsmon" "UPS monitor" ] else null)
-      ];
+      ] ++ dnsUnits;
       solarWind = {
         inherit (cfg.solarWind) exposure publicUrl topics;
         enable = on "notifications";

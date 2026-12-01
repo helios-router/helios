@@ -1,6 +1,6 @@
 # Printing tab
 
-An optional print server (CUPS) on the router. It shares USB and network printers with the networks you choose, and announces them so phones, tablets and computers find them on their own (AirPrint / IPP). This is an **advanced** tab (see [Header and navigation](Page-Header-and-Navigation)), and it only appears when the Print server service is on.
+An optional print server (CUPS) running in Podman on the router. It shares USB and network printers with the networks you choose, and announces them so phones, tablets and computers find them on their own (AirPrint / IPP). This is an **advanced** tab (see [Header and navigation](Page-Header-and-Navigation)), and it only appears when the Print server service is on.
 
 ## If the print server is off
 
@@ -14,7 +14,7 @@ Whether it starts on is set in `site.nix` (`helios.printing.enable`); the Advanc
 |---|---|
 | Status | **Running** (green) or **Not running** (red). Based on whether CUPS answers. |
 | Text | "Shared with *Family, Guests*. Phones, tablets and computers there find the printers on their own." If no network has the Printing access option: "No network has printing access yet (Networks, access)." Set that per network on [Networks](Page-Networks). |
-| **Open CUPS** | Opens CUPS's own web page at `http://<admin network gateway>:631/` in a new tab. It has every advanced option (paper, trays, quality, access lists) and asks for a router login. Only shown if an admin network exists. |
+| **Open CUPS** | Opens CUPS's own web page at `http://<admin network gateway>:631/` in a new tab. It has every advanced option (paper, trays, quality, access lists) and uses the `print-admin` login and the root-only password in `/var/lib/helios/cups-password`. Only shown if an admin network exists. |
 
 ## Printers card
 
@@ -107,7 +107,7 @@ Printing is shared only with networks that have the Printing access option. The 
 - `pkgs/helios-ctl.py:1634-1772`: `printing`, `printer-models` (`lpinfo -m`), `printer-set`, `printer-remove`, `printing-drivers`, `printer-test` (`lp`), `printer-pause` (`cupsdisable/cupsenable`), `print-cancel`, `printers_cleanup()` (`lpadmin -x`).
 - `pkgs/helios-ctl.py:1774-1783`: `describe_printing()` (pending bar text).
 - `pkgs/printing.json`: driver catalog (`attr` is the nixpkgs package).
-- `modules/pioneer.nix`: CUPS, `ipp-usb`, Avahi publishing, `hardware.printers.ensurePrinters`.
+- `modules/pioneer.nix`: Podman CUPS, host-side `ipp-usb` and Avahi, and the printer queue setup service.
 - `modules/heliopause.nix:128`: TCP 631 for networks with printing access. `modules/lagrange.nix:177-190`: mDNS reflection.
 - `modules/options.nix:154-159, 189-191`: `helios.printing.*` options and the printer name / single-default assertion.
 - `pkgs/services.json`: the "Print server" switch (`printing`, unit `cups`).

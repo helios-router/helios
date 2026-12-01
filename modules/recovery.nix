@@ -23,12 +23,12 @@ let
   # modules' own, so no stub units appear for services that are off.
   watched = {
     kea-dhcp4-server = true;
-    adguardhome = true;
     chronyd = true;
     sshd = true;
     nftables = false;            # one-shot: alert only (a broken ruleset needs a human)
     systemd-networkd = false;    # has its own restart policy
   }
+  // lib.listToAttrs (map (entry: lib.nameValuePair (builtins.head entry) true) I.dnsUnits)
   // lib.optionalAttrs ((cfg.state.qos.enabled or false) && (cfg.state.qos.down or null) != null) { helios-sqm = false; }
   // lib.optionalAttrs (config.services.miniupnpd.enable) { miniupnpd = true; }
   // lib.optionalAttrs (I.on "notifications") { ntfy-sh = true; }

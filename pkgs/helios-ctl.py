@@ -182,8 +182,8 @@ def run(cmd, check=False, timeout=30, **kw):
     return r
 
 
-def run_json(cmd, default=None):
-    r = run(cmd)
+def run_json(cmd, default=None, timeout=30):
+    r = run(cmd, timeout=timeout)
     if r.returncode != 0 or not r.stdout.strip():
         return default
     try:
@@ -351,7 +351,7 @@ def describe_change(old, new):
         if name not in on:
             msgs.append(f"Add network {name} (VLAN {n['vlan']}, {n['role']})")
         elif on[name] != n:
-            parts = [k for k in ("label", "vlan", "prefix", "ipv6", "role", "color", "access", "defaultProfile") if on[name].get(k) != n.get(k)]
+            parts = [k for k in ("label", "vlan", "prefix", "ipv6", "role", "color", "access", "defaultProfile", "dnsTier") if on[name].get(k) != n.get(k)]
             msgs.append(f"Edit network {name}: {', '.join(parts)}")
     for name in on:
         if name not in nn:
@@ -386,6 +386,14 @@ def describe_change(old, new):
     msgs += describe_remote(old, new)
     msgs += describe_profiles(old, new)
     msgs += describe_printing(old, new)
+    before, after = old.get("dnsTiers", {}), new.get("dnsTiers", {})
+    for tier in sorted(set(before) | set(after)):
+        if tier not in before:
+            msgs.append(f"Add DNS tier {tier}")
+        elif tier not in after:
+            msgs.append(f"Remove DNS tier {tier}")
+        elif before[tier] != after[tier]:
+            msgs.append(f"Edit DNS tier {tier}")
     msgs += describe_services(old, new)
     return msgs
 
@@ -640,7 +648,7 @@ def network_view(n, devices):
             "ipv6": n.get("ipv6"), "role": n.get("role"), "color": n.get("color") or role.get("color", "#888888"),
             "desc": role.get("desc", ""), "access": resolve_access(n), "overrides": sorted((n.get("access") or {}).keys()),
             "devices": sum(1 for d in devices if d.get("vlan") == n["name"]),
-            "defaultProfile": n.get("defaultProfile")}
+            "defaultProfile": n.get("defaultProfile"), "dnsTier": n.get("dnsTier")}
 
 
 def network_default_profile(s, name):
@@ -652,7 +660,8 @@ def cmd_networks(a):
     s = load_state()
     nets = s.get("networks") or CATALOG.get("defaults", [])
     out({"ok": True, "networks": [network_view(n, s["devices"]) for n in nets], "roles": ROLES,
-         "access": CATALOG.get("access", {}), "wanVlan": WAN_VLAN, "dirty": state_dirty()})
+         "access": CATALOG.get("access", {}), "wanVlan": WAN_VLAN,
+         "dns": dns_tier_settings(s), "dirty": state_dirty()})
 
 
 HS_PREFIXES = ("10.60.0", "10.61.0", "10.62.0")      # Heliosphere's: container, WireGuard and OpenVPN clients
@@ -746,6 +755,15 @@ def cmd_network_set(a):
             if dp not in profile_names(s):
                 fail(f"unknown profile {dp!r}")
             new["defaultProfile"] = dp
+        dns_tier = d.get("dnsTier", (old or {}).get("dnsTier"))
+        if "newDnsTier" in d:
+            if not isinstance(d["newDnsTier"], dict):
+                fail("expected a DNS tier object")
+            dns_tier = save_dns_tier(s, {**d["newDnsTier"], "create": True})
+        if dns_tier is not None:
+            if not isinstance(dns_tier, str) or ("dnsTier" in d and dns_tier not in configured_dns_tiers(s)):
+                fail("unknown DNS tier")
+            new["dnsTier"] = dns_tier
         if color:
             new["color"] = color
         if access:
@@ -1041,19 +1059,28 @@ def profile_settings(p):
 
 
 ADGUARD_YAML = "/var/lib/AdGuardHome/AdGuardHome.yaml"
+ADGUARD_TIER_ROOT = "/var/lib/helios-adguard"
+DNS_CONFIG = CFG.get("dns") or {}
+
+
+def adguard_config():
+    if DNS_CONFIG:
+        return read_json(os.path.join(DATA_DIR, "adguard-default.json"))
+    return read_json(ADGUARD_CONF)
 
 
 def adguard_url(conf):
     """Where AdGuard's API answers on this router.
 
-    Its setup wizard offers port 80 for the web interface, the HeliOS docs said
-    3000, and adguard.json may say either. For a local URL, trust the port in
-    AdGuard's own config (http.address); a remote URL is used as written."""
+    Use the managed port for Podman. Legacy installations may have a
+    wizard-selected web port in AdGuardHome.yaml."""
     url = (conf.get("url") or "").rstrip("/")
     host = urllib.parse.urlsplit(url).hostname if url else None
     if url and host not in ("127.0.0.1", "localhost", "::1"):
         return url
     in_http = False
+    if DNS_CONFIG:
+        return f"http://127.0.0.1:{DNS_CONFIG['tiers']['default']['web']}"
     for line in read(ADGUARD_YAML).splitlines():
         if line and not line[0].isspace():
             in_http = line.startswith("http:")
@@ -1080,9 +1107,9 @@ def adguard_api(conf, path, body=None):
 
 
 def adguard_sync():
-    conf = read_json(ADGUARD_CONF)
+    conf = adguard_config()
     if not conf:
-        return f"no {ADGUARD_CONF} (url/user/password) — skipping"
+        return "AdGuard credentials are unavailable — skipping"
     s = read_json(STATE, {}) or {}
     managed = set(read_json(ADGUARD_MANAGED, []) or [])
     existing = {c["name"]: c for c in (adguard_api(conf, "/control/clients").get("clients") or [])}
@@ -1333,7 +1360,7 @@ LLM_DIR = os.environ.get("HELIOS_LLM_DIR", "/var/lib/llm")
 LLM_USER = "llm"                   # llama-cpp runs as this account (read-only view of the system)
 LW_PAUSE = os.path.join(DATA_DIR, "logwatch-pause.json")
 LW_DOWNLOAD = os.path.join(DATA_DIR, "logwatch-download.json")
-LW_BACKENDS = ("site", "vulkan", "cpu", "remote")
+LW_BACKENDS = ("site", "vulkan", "cpu", "cuda", "rocm", "remote")
 
 
 def lw_settings(s):
@@ -1642,6 +1669,196 @@ def cmd_service_set(a):
     out({"ok": True, "service": {"id": a.id, **service_states(s)[a.id]}, "dirty": True})
 
 
+def podman_services():
+    tiers = DNS_CONFIG.get("tiers") or {}
+    if not tiers:
+        return {}
+    services = {
+        "helios-adguardhome" + ("" if tier == "default" else f"-{tier}"): {
+            "label": f"AdGuard Home · {tiers[tier]['label']}",
+            "unit": "adguardhome" + ("" if tier == "default" else f"-{tier}") + ".service",
+            "applied": True,
+        }
+        for tier in sorted(tiers, key=lambda tier: (tier != "default", tier))
+        if tiers[tier].get("resolver", "adguard") == "adguard"
+    }
+    for name, label, unit, service in (
+        ("helios-cups", "CUPS", "cups.service", "printing"),
+        ("helios-logwatch", "Log watcher", "logwatch.service", "logwatch"),
+    ):
+        services[name] = {"label": label, "unit": unit, "service": service,
+                          "applied": bool((CFG.get(service) or {}).get("enabled"))}
+    services["helios-ntfy"] = {"label": "Notifications (ntfy)", "unit": "ntfy-sh.service",
+                             "service": "notifications", "applied": bool((CFG.get("solarWind") or {}).get("enable"))}
+    logwatch = CFG.get("logwatch") or {}
+    if logwatch.get("enabled") and logwatch.get("backend") not in (None, "remote"):
+        services["helios-llama"] = {"label": f"llama.cpp ({logwatch['backend']})", "unit": "llama-cpp.service",
+                                   "applied": True}
+    return services
+
+
+def configured_dns_tiers(state):
+    presets = DNS_CONFIG.get("presets", DNS_CONFIG.get("tiers", {}))
+    return {**{id: {**preset, "resolver": "adguard"} for id, preset in presets.items()},
+            **state.get("dnsTiers", {})}
+
+
+def dns_tier_settings(state):
+    applied_networks = CFG.get("networks", CATALOG.get("defaults", []))
+    admin_gateway = next((f"{n['prefix']}.1" for n in applied_networks if resolve_access(n).get("admin")), None)
+    return {"tiers": configured_dns_tiers(state), "appliedTiers": DNS_CONFIG.get("tiers", {}),
+            "savedTiers": sorted(state.get("dnsTiers", {})), "resolvers": DNS_CONFIG.get("resolvers", {}),
+            "siteNetworkTiers": DNS_CONFIG.get("siteNetworkTiers", DNS_CONFIG.get("networkTiers", {})),
+            "networkTiers": DNS_CONFIG.get("networkTiers", {}),
+            "networkPorts": DNS_CONFIG.get("networkPorts", {}), "adminGateway": admin_gateway}
+
+
+def save_dns_tier(state, data):
+    tier, resolver = data.get("id"), data.get("resolver")
+    label = data.get("label")
+    if not isinstance(tier, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", tier) or tier in ("default", "site"):
+        fail("DNS tier ID must be 1–24 lowercase letters, digits or hyphens, starting with a letter")
+    if not isinstance(label, str) or not label.strip() or len(label.strip().encode()) > 96:
+        fail("enter a DNS tier label up to 96 bytes")
+    if not isinstance(resolver, str) or resolver not in DNS_CONFIG.get("resolvers", {}):
+        fail("unknown DNS resolver")
+    tiers = state.setdefault("dnsTiers", {})
+    if data.get("create") is True and tier in tiers:
+        fail("a DNS tier with this ID already exists")
+    slot = (tiers.get(tier) or {}).get("slot")
+    entry = {"label": label.strip(), "resolver": resolver}
+    if tier not in DNS_CONFIG.get("presets", {}):
+        occupied = {item.get("slot") for item in tiers.values()}
+        if slot is None:
+            slot = next((n for n in DNS_CONFIG.get("slots", []) if n not in occupied), None)
+        if slot is None:
+            fail("all custom DNS tier slots are in use")
+        entry["slot"] = slot
+    tiers[tier] = entry
+    return tier
+
+
+def cmd_podman_tier_set(a):
+    with Lock():
+        state = load_state()
+        before = dict(state.get("dnsTiers", {}))
+        save_dns_tier(state, parse_json_arg(a.json))
+        if before != state["dnsTiers"]:
+            save_state(state)
+    out({"ok": True, "dirty": state_dirty()})
+
+
+def cmd_podman_tier_remove(a):
+    with Lock():
+        state = load_state()
+        tiers = state.get("dnsTiers", {})
+        if a.id not in tiers:
+            fail("unknown saved DNS tier")
+        site = DNS_CONFIG.get("siteNetworkTiers", {})
+        networks = state.get("networks") or CATALOG.get("defaults", [])
+        used = [n["name"] for n in networks if n.get("dnsTier") == a.id]
+        used += [name for name, tier in site.items() if tier == a.id]
+        if used:
+            fail(f"reassign this DNS tier first ({', '.join(sorted(set(used)))})")
+        del tiers[a.id]
+        if not tiers:
+            state.pop("dnsTiers", None)
+        save_state(state)
+    out({"ok": True, "dirty": state_dirty()})
+
+
+def cmd_podman(a):
+    services = podman_services()
+    state = load_state()
+    used_tiers = set((DNS_CONFIG.get("networkTiers") or {}).values())
+    applied_tiers = DNS_CONFIG.get("tiers", {})
+    resolvers = DNS_CONFIG.get("resolvers", {})
+    providers = sorted({applied_tiers[tier]["resolver"] for tier in used_tiers
+                        if (applied_tiers.get(tier) or {}).get("resolver") in resolvers.keys() - {"adguard"}})
+    units = unit_states([item["unit"] for item in services.values()]
+                        + [f"helios-dns-{name}.service" for name in providers]) if services else {}
+    live = run_json(["podman", "--remote=false", "ps", "--all", "--format=json", "--filter",
+                     "name=^helios-"], timeout=5) if services else None
+    containers = {}
+    if isinstance(live, list):
+        for container in live:
+            for name in container.get("Names") or []:
+                if name in services:
+                    containers[name] = container
+    # The AI containers share the host AI cgroup and have no per-container counters.
+    running = [name for name, c in containers.items()
+               if c.get("State", "").lower() == "running" and name not in ("helios-logwatch", "helios-llama")]
+    stats = run_json(["podman", "--remote=false", "stats", "--no-stream", "--format=json", *running],
+                     default=[], timeout=8) if running else []
+    usage = {item["name"]: item for item in (stats or []) if item.get("name") in services}
+    configured = service_states(state)
+    rows = []
+    for name, spec in services.items():
+        observed = containers.get(name, {})
+        unit = units.get(spec["unit"], {})
+        measurement = usage.get(name, {})
+        rows.append({"name": name, **spec, "state": observed.get("State"),
+                     "configuration": configured.get(spec.get("service")),
+                     "unitState": unit.get("ActiveState"), "image": observed.get("Image"),
+                     "cpu": measurement.get("cpu_percent"), "memory": measurement.get("mem_usage")})
+    dns = dns_tier_settings(state)
+    site = dns["siteNetworkTiers"]
+    active_assignments = dns["networkTiers"]
+    active_networks = {n["name"] for n in CFG.get("networks", CATALOG.get("defaults", []))}
+    pending = [{"name": n["name"], "label": n.get("label") or n["name"], "override": n.get("dnsTier"),
+                "site": site.get(n["name"], "default"),
+                "applied": active_assignments.get(n["name"], "default") if n["name"] in active_networks else None}
+               for n in state.get("networks") or CATALOG.get("defaults", [])]
+    out({"ok": True, "available": isinstance(live, list), "containers": rows,
+         **dns, "networks": pending,
+         "providers": [{"label": resolvers[name]["label"],
+                        "state": units.get(f"helios-dns-{name}.service", {}).get("ActiveState")} for name in providers]})
+
+
+def cmd_podman_logs(a):
+    container = podman_services().get(a.name)
+    if container is None:
+        fail("unknown managed container")
+    units = ["-u", container["unit"]]
+    if a.name == "helios-llama":
+        units += ["-u", "llama-cpp-image.service"]
+    r = run(["journalctl", *units, "--no-pager", "-n", "80", "-o", "short-iso"], timeout=10)
+    if r.returncode != 0:
+        fail("could not read the container journal")
+    out({"ok": True, "text": r.stdout.strip()[-12000:]})
+
+
+def cmd_podman_restart(a):
+    container = podman_services().get(a.name)
+    if not container or not container["applied"] or container.get("service") == "logwatch":
+        fail("this container cannot be restarted from Photosphere")
+    if _apply_busy():
+        fail("confirm or roll back the pending apply before restarting a container")
+    r = run(["systemctl", "restart", "--no-block", container["unit"]], timeout=10)
+    if r.returncode != 0:
+        fail((r.stderr or "systemctl could not schedule the restart").strip()[:200])
+    out({"ok": True})
+
+
+def cmd_podman_dns_set(a):
+    with Lock():
+        s = load_state()
+        if not DNS_CONFIG or (a.tier != "site" and a.tier not in configured_dns_tiers(s)):
+            fail("unknown DNS tier")
+        selected = next((n for n in (s.get("networks") or CATALOG.get("defaults", []))
+                         if n["name"] == a.network), None)
+        if selected is None:
+            fail("unknown network")
+        if selected.get("dnsTier") != (None if a.tier == "site" else a.tier):
+            network = next(n for n in state_networks(s) if n["name"] == a.network)
+            if a.tier == "site":
+                network.pop("dnsTier", None)
+            else:
+                network["dnsTier"] = a.tier
+            save_state(s)
+    out({"ok": True, "dirty": state_dirty()})
+
+
 def describe_services(old, new):
     o, n = service_states(old), service_states(new)
     msgs = []
@@ -1680,11 +1897,9 @@ def _lines(cmd):
 
 
 def cups_running():
-    """True when cups.service is active or cups.socket is listening (socket-activated)."""
-    r = run(["systemctl", "show", "--no-pager", "-p", "Id,ActiveState", "cups.service", "cups.socket"], timeout=10)
-    if r.returncode != 0:
-        return False
-    return any(line.strip() == "ActiveState=active" for line in r.stdout.splitlines())
+    """Probe the scheduler, including an empty server or a socket-activated one."""
+    r = run(["lpstat", "-r"], timeout=5, env=dict(os.environ, LC_ALL="C"))
+    return r.returncode == 0 and r.stdout.strip() == "scheduler is running"
 
 
 def cups_status():
@@ -1885,7 +2100,7 @@ SERVICE_RE = re.compile(r"^[a-z0-9_]{1,64}\Z")
 
 def adguard_status():
     """{reachable, version, services: [{id, name}] | None}; never raises."""
-    conf = read_json(ADGUARD_CONF)
+    conf = adguard_config()
     if not conf:
         return {"reachable": None, "configured": False, "version": None, "services": None}
     try:
@@ -1912,7 +2127,8 @@ def cmd_profiles(a):
         if n.get("defaultProfile"):
             nets.setdefault(n["defaultProfile"], []).append(n["name"])
     out({"ok": True, "profiles": [{**p, "devices": use.get(p["name"], []), "networks": nets.get(p["name"], [])} for p in state_profiles(s)],
-         "settings": PROFILE_CATALOG.get("settings", {}), "adguard": adguard_status(), "dirty": state_dirty()})
+         "settings": PROFILE_CATALOG.get("settings", {}), "adguard": adguard_status(), "dns": DNS_CONFIG,
+         "dirty": state_dirty()})
 
 
 def cmd_profile_set(a):
@@ -2531,13 +2747,20 @@ def cmd_backup(a):
     dest = os.path.join(CONFIG_DIR, "backups", "adguard")
     os.makedirs(dest, exist_ok=True)
     copied = []
-    src = "/var/lib/AdGuardHome/AdGuardHome.yaml"
-    if os.path.exists(p(src)):
-        with open(p(src)) as fh:
-            text = redact_adguard(fh.read())
-        with open(os.path.join(dest, os.path.basename(src)), "w") as fh:
-            fh.write(text)
-        copied.append(src)
+    sources = {"AdGuardHome.yaml": ADGUARD_YAML}
+    if DNS_CONFIG:
+        sources.update({
+            "AdGuardHome.yaml" if tier == "default" else f"{tier}.yaml":
+                f"{ADGUARD_TIER_ROOT}/{tier}/AdGuardHome.yaml"
+            for tier, config in DNS_CONFIG["tiers"].items() if config.get("resolver", "adguard") == "adguard"
+        })
+    for filename, src in sources.items():
+        if os.path.exists(p(src)):
+            with open(p(src)) as fh:
+                text = redact_adguard(fh.read())
+            with open(os.path.join(dest, filename), "w") as fh:
+                fh.write(text)
+            copied.append(src)
     git("add", "-A", "--", "backups")
     changed = bool(git("diff", "--cached", "--quiet", "--", "backups", check=False).returncode)
     if changed:
@@ -3673,6 +3896,7 @@ HS_CONTAINER = _HS.get("container") or "heliosphere"
 HS_WG_SUBNET = _HS.get("wgSubnet") or "10.61.0"
 HS_OVPN_SUBNET = _HS.get("ovpnSubnet") or "10.62.0"
 HS_RESERVED_PORTS = {22, 53, 67, 123, 443, 2586, 3493, 5353, 9090, 41641}
+HS_RESERVED_PORTS.update(DNS_CONFIG.get("reservedPorts", []))
 HS_SERVER_CN = "heliosphere"
 HS_OVPN_USER = "heliosphere-ovpn"      # OpenVPN drops to this account and re-reads crl.pem as it
 HS_PROXY_USER = "heliosphere-proxy"    # 3proxy runs as this account and reads proxy/users at start
@@ -5164,7 +5388,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear"}
+NO_GIT = {"podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear"}
 
 
 def main():
@@ -5291,6 +5515,21 @@ def main():
     x.add_argument("id")
     x.add_argument("state", choices=["on", "off", "default"])
     x.set_defaults(fn=cmd_service_set)
+    sub.add_parser("podman").set_defaults(fn=cmd_podman)
+    for name, fn in (("podman-logs", cmd_podman_logs), ("podman-restart", cmd_podman_restart)):
+        x = sub.add_parser(name)
+        x.add_argument("name")
+        x.set_defaults(fn=fn)
+    x = sub.add_parser("podman-dns-set")
+    x.add_argument("network")
+    x.add_argument("tier")
+    x.set_defaults(fn=cmd_podman_dns_set)
+    x = sub.add_parser("podman-tier-set")
+    x.add_argument("json")
+    x.set_defaults(fn=cmd_podman_tier_set)
+    x = sub.add_parser("podman-tier-remove")
+    x.add_argument("id")
+    x.set_defaults(fn=cmd_podman_tier_remove)
     sub.add_parser("printing").set_defaults(fn=cmd_printing)
     x = sub.add_parser("printer-models")
     x.add_argument("query", nargs="?", default="")
@@ -5357,6 +5596,8 @@ def main():
     x.set_defaults(fn=cmd_uplink_check)
     a = ap.parse_args()
     try:
+        if a.cmd in {"podman", "podman-dns-set", "podman-logs", "podman-restart", "podman-tier-set", "podman-tier-remove"} and os.geteuid() != 0:
+            fail("Podman management requires administrative access")
         if a.cmd not in NO_GIT:
             git_ready()   # first run: snapshot configDir so every later change is a diff
         a.fn(a)

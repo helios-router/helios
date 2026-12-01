@@ -55,7 +55,7 @@ Config backup runs automatically every night at about 03:17 (with up to 10 minut
 | Off-site copy | "Pushed to git remote" (green), "Push failed" (red), or "No git remote set" (yellow). |
 | Includes | Says "/etc/nixos and AdGuard's settings". |
 
-What a backup does: it copies AdGuard Home's settings file (which you change in AdGuard's own web interface, so Nix does not know about it) into `backups/adguard` in the configuration repository and commits it. If the repository has a git remote, it then pushes the current branch there, which also sends all your earlier change entries.
+What a backup does: it copies the settings for each AdGuard Home instance into `backups/adguard` in the configuration repository and commits it. If the repository has a git remote, it then pushes the current branch there, which also sends all your earlier change entries.
 
 The same backup button exists on [Advanced](Page-Advanced).
 

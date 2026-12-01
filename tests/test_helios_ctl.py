@@ -1,5 +1,8 @@
 """End-to-end tests for helios-ctl with stubbed system tools, a mock AdGuard API and a mock ntfy."""
 import base64
+import contextlib
+import io
+import runpy
 import hashlib
 import hmac
 import struct
@@ -13,7 +16,9 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CTL = os.path.join(HERE, "..", "pkgs", "helios-ctl.py")
@@ -465,6 +470,9 @@ class HeliosCtl(unittest.TestCase):
         r = self.helios("logwatch-set", json.dumps({"model": "medium", "interval": 30, "guard": {"pauseHours": 2}}))
         self.assertEqual((r["settings"]["model"], r["settings"]["interval"], r["settings"]["guard"]["pauseHours"], r["settings"]["guard"]["cpuPressure"]), ("medium", 30, 2, 40))
         self.assertIn("Change AI log triage settings", self.helios("pending")["changes"])
+        for backend in ("cpu", "cuda", "vulkan", "rocm", "remote", "site"):
+            r = self.helios("logwatch-set", json.dumps({"backend": backend}))
+            self.assertEqual(r["settings"]["backend"], backend)
         for bad, msg in (({"model": "huge"}, "model must be"), ({"interval": 1}, "interval"), ({"backend": "tpu"}, "backend"),
                          ({"customPath": "../x.gguf"}, "/var/lib/llm"), ({"customPath": "/tmp/x.gguf"}, "/var/lib/llm"), ({"customPath": "/var/lib/llm/../x.gguf"}, "/var/lib/llm"), ({"customPath": "/var/lib/llm/sub/x.gguf"}, "/var/lib/llm"), ({"customPath": "/var/lib/llm/.x.gguf"}, "/var/lib/llm"), ({"model": "custom"}, "needs customPath"), ({"guard": {"cpuPressure": 0}}, "cpuPressure"),
                          ({"nope": 1}, "unknown setting")):
@@ -739,6 +747,130 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("certificate_chain: \"\"", saved)
         self.assertFalse(self.helios("backup")["changed"])   # idempotent
         self.assertEqual(self.helios("history")["commits"][0]["subject"], "Backup: AdGuard settings")
+
+    def test_podman_adguard_uses_primary_login_and_backs_up_all_tiers(self):
+        conf = load_json(self.conf_path)
+        tiers = load_json(os.path.join(HERE, "../pkgs/adguard-tiers.json"))
+        tiers["default"]["web"] = self.srv.server_port
+        conf["dns"] = {"tiers": tiers, "networkTiers": {"family": "kids"}}
+        write_json(self.conf_path, conf)
+        write_json(os.path.join(self.data, "adguard-default.json"), {"user": "podman", "password": "test"})
+        for tier in tiers:
+            path = os.path.join(self.fake, "var/lib/helios-adguard", tier)
+            os.makedirs(path)
+            write_file(os.path.join(path, "AdGuardHome.yaml"), "users:\n  - name: local\n    password: test-hash\n")
+
+        profiles = self.helios("profiles")
+        self.assertTrue(profiles["adguard"]["reachable"])
+        self.assertEqual(profiles["dns"]["networkTiers"], {"family": "kids"})
+        self.assertEqual(ADGUARD["calls"][0][2], "Basic cG9kbWFuOnRlc3Q=")
+        result = self.helios("backup")
+        files = os.path.join(self.cfg, "backups/adguard")
+        self.assertEqual(set(os.listdir(files)), {"AdGuardHome.yaml", "family.yaml", "kids.yaml", "strict.yaml"})
+        self.assertEqual(len(result["copied"]), 4)
+        for filename in os.listdir(files):
+            with open(os.path.join(files, filename)) as backup:
+                self.assertNotIn("test-hash", backup.read())
+        self.assertFalse(self.helios("backup")["changed"])
+
+    def test_podman_inventory_and_staged_dns_tier(self):
+        conf = load_json(self.conf_path)
+        tiers = load_json(os.path.join(HERE, "../pkgs/adguard-tiers.json"))
+        conf["dns"] = {"tiers": tiers, "networkTiers": {"family": "family"}, "siteNetworkTiers": {"family": "family"}}
+        conf["logwatch"] = {"enabled": True, "backend": "cuda"}
+        conf["solarWind"] = {**conf.get("solarWind", {}), "enable": True}
+        write_json(self.conf_path, conf)
+        with mock.patch.dict(os.environ, self.env):
+            ctl = runpy.run_path(CTL)
+
+        def command(handler, **args):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                ctl[handler](SimpleNamespace(**args))
+            return json.loads(output.getvalue())
+
+        actual = [{"Names": ["helios-adguardhome"], "Image": "localhost/helios-adguard:1", "State": "running"},
+                  {"Names": ["helios-llama"], "Image": "ghcr.io/ggml-org/llama.cpp:test", "State": "running"},
+                  {"Names": ["helios-ntfy"], "Image": "docker.io/binwiederhier/ntfy:test", "State": "running"},
+                  {"Names": ["helios-unmanaged"], "Image": "unmanaged:1", "State": "running"}]
+        usage = [{"name": "helios-adguardhome", "cpu_percent": "1%", "mem_usage": "8MB"}]
+        with mock.patch.dict(ctl["cmd_podman"].__globals__, {
+            "run_json": mock.Mock(side_effect=[actual, usage]), "unit_states": mock.Mock(return_value={}),
+        }):
+            report = command("cmd_podman")
+        self.assertTrue(report["available"])
+        self.assertEqual(report["containers"][0]["cpu"], "1%")
+        containers = {c["name"]: c for c in report["containers"]}
+        self.assertNotIn("helios-unmanaged", containers)
+        self.assertEqual(containers["helios-llama"]["label"], "llama.cpp (cuda)")
+        self.assertEqual(containers["helios-ntfy"]["unit"], "ntfy-sh.service")
+
+        self.helios("pending")  # initialize the baseline snapshot like the CLI
+        command("cmd_podman_dns_set", network="family", tier="default")
+        saved = load_json(os.path.join(self.cfg, "state.json"))
+        self.assertEqual(next(n for n in saved["networks"] if n["name"] == "family")["dnsTier"], "default")
+        self.assertIn("Edit network family: dnsTier", self.helios("pending")["changes"])
+        command("cmd_podman_dns_set", network="family", tier="site")
+        saved = load_json(os.path.join(self.cfg, "state.json"))
+        self.assertNotIn("dnsTier", next(n for n in saved["networks"] if n["name"] == "family"))
+
+        run = mock.Mock(return_value=subprocess.CompletedProcess([], 0))
+        with mock.patch.dict(ctl["cmd_podman_restart"].__globals__, {"run": run}):
+            command("cmd_podman_restart", name="helios-adguardhome-family")
+            run.assert_called_once_with(
+                ["systemctl", "restart", "--no-block", "adguardhome-family.service"], timeout=10)
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+                command("cmd_podman_restart", name="helios-unmanaged")
+
+    def test_custom_dns_tier_lifecycle(self):
+        conf = load_json(self.conf_path)
+        presets = load_json(os.path.join(HERE, "../pkgs/adguard-tiers.json"))
+        resolvers = load_json(os.path.join(HERE, "../pkgs/dns-resolvers.json"))
+        conf["dns"] = {"presets": presets, "resolvers": resolvers, "slots": [1, 2],
+                       "tiers": {"default": presets["default"]}, "siteNetworkTiers": {},
+                       "networkPorts": {"trusted": {"vlan": 20, "dns": 5320, "web": 3020}}}
+        write_json(self.conf_path, conf)
+        self.helios("pending")
+        with mock.patch.dict(os.environ, self.env):
+            ctl = runpy.run_path(CTL)
+
+        def command(handler, **args):
+            result = io.StringIO()
+            with contextlib.redirect_stdout(result):
+                ctl[handler](SimpleNamespace(**args))
+            return json.loads(result.getvalue())
+
+        def save(id, resolver):
+            return command("cmd_podman_tier_set", json=json.dumps({"id": id, "label": id.title(), "resolver": resolver}))
+
+        save("work", "quad9")
+        save("lab", "adguard")
+        self.assertEqual(set(self.helios("pending")["changes"]), {"Add DNS tier work", "Add DNS tier lab"})
+        command("cmd_podman_dns_set", network="family", tier="work")
+        save("work", "cloudflare")
+        state = load_json(os.path.join(self.cfg, "state.json"))
+        self.assertEqual(state["dnsTiers"]["work"], {"label": "Work", "resolver": "cloudflare", "slot": 1})
+        self.assertEqual(state["dnsTiers"]["lab"]["slot"], 2)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            command("cmd_podman_tier_remove", id="work")
+        command("cmd_podman_dns_set", network="family", tier="site")
+        command("cmd_podman_tier_remove", id="work")
+        report = self.helios("networks")
+        family = next(n for n in report["networks"] if n["name"] == "family")
+        self.assertIn("quad9", report["dns"]["resolvers"])
+        self.assertEqual(report["dns"]["networkPorts"]["trusted"], {"vlan": 20, "dns": 5320, "web": 3020})
+        payload = {**family, "from": "family",
+                   "newDnsTier": {"id": "replacement", "label": "Replacement", "resolver": "adguard"}}
+        result = self.helios("network-set", json.dumps(payload))
+        self.assertEqual(result["network"]["dnsTier"], "replacement")
+        state = load_json(os.path.join(self.cfg, "state.json"))
+        self.assertEqual(state["dnsTiers"]["replacement"]["slot"], 1)
+        # Invalid tier creation leaves the network and the tier catalog untouched.
+        payload["newDnsTier"] = {"id": "invalid", "label": "Invalid", "resolver": "unknown"}
+        self.helios("network-set", json.dumps(payload), ok=False)
+        self.assertEqual(load_json(os.path.join(self.cfg, "state.json")), state)
+        reset = {**family, "from": "family", "dnsTier": None}
+        self.assertIsNone(self.helios("network-set", json.dumps(reset))["network"]["dnsTier"])
 
     def test_solar_wind_setup_send_and_read(self):
         import bcrypt

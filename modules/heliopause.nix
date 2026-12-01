@@ -26,8 +26,21 @@ let
   hsLan = lib.unique (lib.concatMap (m: lib.optionals R.${m}.enabled (builtins.filter (n: lib.elem n I.names) R.${m}.lan)) [ "tailscale" "wireguard" "openvpn" ]);
   ts = cfg.tailscale.enable;
   nonAdmin = where (a: !a.admin);
-  filtered = where (a: a.filtered) ++ lib.optional hs "ve-heliosphere";
+  filtered = lib.unique (where (a: a.filtered) ++ builtins.attrNames tierNetworks ++ lib.optional hs "ve-heliosphere");
   adminIfs = I.admins ++ [ "rescue0" ] ++ lib.optional ts "tailscale0";
+  dnsTiers = I.dnsTiers;
+  tierNetworks = I.dnsNetworkTiers;
+  dnsNetworkPorts = I.dnsNetworkPorts;
+  dnsProto = "meta l4proto { tcp, udp } th dport";
+  dnsMatch = "${dnsProto} 53";
+  networkTier = network: dnsTiers.${tierNetworks.${network} or "default"};
+  tierPort = network: toString (networkTier network).dns;
+  tierMatch = network: "${dnsProto} ${tierPort network} ct status dnat ct original proto-dst { 53, ${toString dnsNetworkPorts.${network}.dns} }";
+  dnsAlias = network: ports: "fib daddr type local ${dnsProto} ${toString ports.dns} redirect to :${tierPort network}";
+  webAlias = network: ports: lib.optionalString (ports ? web)
+    "fib daddr type local tcp dport ${toString ports.web} redirect to :${toString (networkTier network).web}";
+  aliases = renderAlias: lines (lib.mapAttrsToList renderAlias dnsNetworkPorts);
+  tierRedirect = network: _: on [ network ] "${dnsMatch} redirect to :${tierPort network}";
   internet = where (a: a.internet) ++ lib.optional hs "ve-heliosphere";
 
   # ------------------------------------------------------------ revocation
@@ -112,7 +125,8 @@ let
   # Networks whose devices may open ports with UPnP / NAT-PMP (voyager.nix)
   upnpNets = lib.optionals ((cfg.state.upnp or { }).enabled or true) (where (a: a.upnp));
   sw = cfg.solarWind;
-  trapPorts = lib.concatMapStringsSep ", " toString ([ 22 23 80 443 2222 3000 8080 8090 9090 ] ++ lib.optional (I.on "notifications") sw.port);
+  trapPorts = lib.concatMapStringsSep ", " toString ([ 22 23 80 443 2222 8080 8090 9090 ] ++ map (tier: tier.web) (builtins.attrValues I.adguardTiers)
+    ++ lib.mapAttrsToList (_: ports: ports.web) (lib.filterAttrs (_: ports: ports ? web) dnsNetworkPorts) ++ lib.optional (I.on "notifications") sw.port);
 
   # Every accepting rule, in chain order
   quarantineFwd = map (n: fwd n "wan" "" "unnamed device: internet") (builtins.filter (n: I.byName.${n}.access.internet) qNets);
@@ -140,10 +154,12 @@ let
     (builtins.filter (r: r.oif != null) allFwd));
 
   quarantineIn = lib.concatMap (n: inp [ n ] "meta l4proto { tcp, udp } th dport 53" "unnamed device: DNS"
+    ++ lib.optionals (tierNetworks ? ${n}) (inp [ n ] (tierMatch n) "unnamed device: tier DNS")
     ++ inp [ n ] "udp dport { 67, 123, 547 }" "unnamed device: DHCP, NTP") qNets;
   inputRules = inp [ "wan" ] "udp dport 546" "DHCPv6-PD"
     ++ inp adminIfs "" "admin"
     ++ inp (nonAdmin ++ lib.optional hs "ve-heliosphere") "meta l4proto { tcp, udp } th dport 53" "DNS"
+    ++ lib.concatMap (n: inp [ n ] (tierMatch n) "tier DNS") (builtins.attrNames tierNetworks)
     ++ inp nonAdmin "udp dport { 67, 123 }" "DHCP, NTP"
     ++ inp (where (a: !a.admin && a.printing)) "tcp dport 631" "printing"
     ++ inp (where (a: !a.admin && a.upnp)) "udp dport { 1900, 5351 }" "UPnP SSDP, NAT-PMP"
@@ -300,14 +316,23 @@ in
         set known_macs { type ether_addr; ${macElems} }
         chain prerouting {
           type nat hook prerouting priority dstnat;
+          # Published VLAN ports preserve client addresses and reuse tier listeners.
+          ${aliases (network: ports: on [ network ] (dnsAlias network ports))}
+          ${aliases (network: ports: lib.optionalString (ports ? web) (on adminIfs (webAlias network ports)))}
           # Magnetosphere: hijack hard-coded DNS on filtered networks (and from unnamed devices) back to AdGuard
-          ${unknown "meta l4proto { tcp, udp } th dport 53 redirect to :53"}
-          ${on filtered "meta l4proto { tcp, udp } th dport 53 redirect to :53"}
+          ${lib.concatStringsSep "\n" (lib.mapAttrsToList tierRedirect tierNetworks)}
+          ${unknown "${dnsMatch} redirect to :53"}
+          ${on filtered "${dnsMatch} redirect to :53"}
           # Remote access: WireGuard / OpenVPN ports on the WAN go to Heliosphere (the proxy is LAN-only)
           ${lib.optionalString (hs && R.wireguard.enabled) ''iifname "wan" udp dport ${toString R.wireguard.port} dnat ip to ${hsIp}   # WireGuard''}
           ${lib.optionalString (hs && R.openvpn.enabled) ''iifname "wan" ${R.openvpn.proto} dport ${toString R.openvpn.port} dnat ip to ${hsIp}   # OpenVPN''}
           # Gadgets get their time from the router, whatever server they hard-code
           ${on (where (a: a.forceNtp)) "udp dport 123 redirect to :123"}
+        }
+        chain output {
+          type nat hook output priority dstnat;
+          ${aliases dnsAlias}
+          ${aliases webAlias}
         }
         chain postrouting {
           type nat hook postrouting priority srcnat;

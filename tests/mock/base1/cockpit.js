@@ -62,6 +62,31 @@
   // Roles + default networks: the real pkgs/networks.json (demo.sh serves it next to the page)
   const CAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../networks.json", false); x.send(); return JSON.parse(x.responseText); })();
   let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
+  const dnsPresets = { default: { label: "Default", resolver: "adguard", web: 3000 },
+    family: { label: "Family", resolver: "adguard", web: 3001 },
+    kids: { label: "Kids", resolver: "adguard", web: 3002 },
+    strict: { label: "Strict", resolver: "adguard", web: 3003 } };
+  const dnsResolvers = { adguard: { label: "Dedicated AdGuard Home" }, quad9: { label: "Quad9" }, cloudflare: { label: "Cloudflare" } };
+  const dnsSite = { family: "family", strict: "strict" };
+  let dnsTiers = {}, dnsTiers0 = {};
+  const dnsSettings = () => {
+    const networkTiers = Object.fromEntries(networks0.map(n => [n.name, n.dnsTier || dnsSite[n.name] || "default"]));
+    const used = new Set(Object.values(networkTiers));
+    const appliedTiers = { ...Object.fromEntries(Object.entries(dnsPresets).filter(([id]) => used.has(id))), ...dnsTiers0 };
+    const networkPorts = Object.fromEntries(networks0.map(n => [n.name, {
+      vlan: n.vlan, dns: 5300 + n.vlan,
+      ...(appliedTiers[networkTiers[n.name]].web ? { web: 3000 + n.vlan } : {})
+    }]));
+    return { tiers: { ...dnsPresets, ...dnsTiers }, resolvers: dnsResolvers, savedTiers: Object.keys(dnsTiers),
+      appliedTiers, siteNetworkTiers: dnsSite, networkTiers, networkPorts, adminGateway: "10.20.0.1" };
+  };
+  function saveDemoTier({ id, label, resolver, create }) {
+    if (!/^[a-z][a-z0-9-]{0,23}$/.test(id) || ["default", "site"].includes(id) || !label || !Object.hasOwn(dnsResolvers, resolver))
+      return { ok: false, error: "Enter a valid tier ID, label and resolver" };
+    if (create && Object.hasOwn(dnsTiers, id)) return { ok: false, error: "A DNS tier with this ID already exists" };
+    dnsTiers[id] = { label, resolver, ...(resolver === "adguard" ? { web: dnsPresets[id]?.web || 15401 } : {}) };
+    return { ok: true, dirty: true };
+  }
   const access = n => ({ ...CAT.roles[n.role].access, ...(n.access || {}) });
   // Filtering profiles: the real pkgs/profiles.json (demo.sh serves it next to the page)
   const PCAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../profiles.json", false); x.send(); return JSON.parse(x.responseText); })();
@@ -294,9 +319,13 @@
     const on = Object.fromEntries(networks0.map(n => [n.name, n])), nn = Object.fromEntries(networks.map(n => [n.name, n]));
     for (const [k, n] of Object.entries(nn)) {
       if (!on[k]) msgs.push(`Add network ${k} (VLAN ${n.vlan}, ${n.role})`);
-      else if (JSON.stringify(on[k]) !== JSON.stringify(n)) msgs.push(`Edit network ${k}: ${["label", "vlan", "prefix", "ipv6", "role", "color", "access", "defaultProfile"].filter(f => JSON.stringify(on[k][f]) !== JSON.stringify(n[f])).join(", ")}`);
+      else if (JSON.stringify(on[k]) !== JSON.stringify(n)) msgs.push(`Edit network ${k}: ${["label", "vlan", "prefix", "ipv6", "role", "color", "access", "defaultProfile", "dnsTier"].filter(f => JSON.stringify(on[k][f]) !== JSON.stringify(n[f])).join(", ")}`);
     }
     for (const k of Object.keys(on)) if (!nn[k]) msgs.push(`Remove network ${k}`);
+    for (const key of new Set([...Object.keys(dnsTiers0), ...Object.keys(dnsTiers)])) {
+      if (JSON.stringify(dnsTiers[key]) !== JSON.stringify(dnsTiers0[key])) msgs.push(
+        `${!dnsTiers[key] ? "Remove" : !dnsTiers0[key] ? "Add" : "Edit"} DNS tier ${key}`);
+    }
     if (JSON.stringify(qos) !== JSON.stringify(qos0)) msgs.push("Change qos settings");
     if (JSON.stringify(upnp) !== JSON.stringify(upnp0)) msgs.push("Change upnp settings");
     for (const n of Object.keys({ ...drivers0, ...drivers })) {
@@ -349,7 +378,7 @@
           qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
           pending: changes().length > 0, apply };
       }
-      case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10 };
+      case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10, dns: dnsSettings() };
       case "network-set": {
         const d = JSON.parse(rest[0]), from = d.from || d.name, old = networks.find(n => n.name === from);
         if (!/^[a-z][a-z0-9]{0,11}$/.test(d.name)) return { ok: false, error: "network name: 1-12 lowercase letters/digits, starting with a letter (it becomes the interface name)" };
@@ -369,6 +398,13 @@
         if (d.color) nn.color = d.color;
         if (Object.keys(acc).length) nn.access = acc;
         if (![...others, nn].some(n => access(n).admin)) return { ok: false, error: "at least one network must keep admin access, or you'd lock yourself out" };
+        let selectedTier = "dnsTier" in d ? d.dnsTier : old?.dnsTier;
+        if (d.newDnsTier) {
+          const saved = saveDemoTier({ ...d.newDnsTier, create: true });
+          if (!saved.ok) return saved;
+          selectedTier = d.newDnsTier.id;
+        }
+        if (selectedTier) nn.dnsTier = selectedTier;
         if (old) {
           devices.forEach(x => { if (x.vlan === from) { x.vlan = d.name; if (old.prefix !== d.prefix) x.ip = `${d.prefix}.${x.ip.split(".")[3]}`; } });
           networks[networks.indexOf(old)] = nn;
@@ -571,14 +607,14 @@
         return { ok: true };
       }
       case "pending": { const c = changes(); return { ok: true, dirty: c.length > 0, changes: c, apply }; }
-      case "discard": restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
+      case "discard": dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
       case "apply-start": apply = { state: "running", started: t, changes: changes() }; setTimeout(() => { apply = { ...apply, state: "confirm", deadline: T() + 120 }; }, 2500); return { ok: true };
       case "apply-status": return { ok: true, apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined }, log: [
         "[10:41:02] nixos-rebuild switch …", "building the system configuration...", "these 4 derivations will be built:",
         "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
         "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
         ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] };
-      case "confirm": restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
+      case "confirm": dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
       case "rollback": apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
       case "apply-dismiss": apply = {}; return { ok: true };
       case "counters": {
@@ -624,6 +660,50 @@
         if (d.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(d.time)) return { ok: false, error: "time must look like 04:00" };
         maint = { rebootWindow: { ...maint.rebootWindow, ...d } }; return { ok: true, dirty: true }; }
       case "reboot": return { ok: true };
+      case "podman": {
+        const tiers = { ...dnsPresets, ...dnsTiers };
+        const used = new Set(networks0.map(n => n.dnsTier || dnsSite[n.name] || "default"));
+        const appliedTiers = { ...Object.fromEntries(Object.entries(dnsPresets).filter(([id]) => used.has(id))), ...dnsTiers0 };
+        const backend = !lwState0.backend || lwState0.backend === "site" ? "vulkan" : lwState0.backend;
+        const containers = [
+          ...Object.entries(appliedTiers).filter(([, tier]) => tier.resolver === "adguard").map(([key, tier]) => ({
+            name: key === "default" ? "helios-adguardhome" : `helios-adguardhome-${key}`,
+            label: `AdGuard Home · ${tier.label}`, applied: true, unitState: "active", state: "running",
+            image: "localhost/helios-adguard:0.107.73", cpu: "0.21%", memory: "38 MB"
+          })),
+          ...[["printing", "cups", "CUPS"], ["logwatch", "logwatch", "Log watcher"],
+            ["notifications", "ntfy", "Notifications (ntfy)"]].map(([service, name, label]) => {
+            const applied = svcOn(service, svcOver0);
+            const running = applied && service !== "logwatch";
+            return { name: `helios-${name}`, label, service, applied,
+              configuration: { override: svcOver[service] ?? null, enabled: svcOn(service) },
+              unitState: running ? "active" : "inactive", state: running ? "running" : null };
+          }),
+          ...(svcOn("logwatch", svcOver0) && backend !== "remote" ? [{
+            name: "helios-llama", label: `llama.cpp (${backend})`, applied: true, unitState: "inactive"
+          }] : [])
+        ];
+        return { ok: true, available: true, tiers, appliedTiers, resolvers: dnsResolvers, savedTiers: Object.keys(dnsTiers),
+          adminGateway: "10.20.0.1", containers, networks: networks.map(n => ({
+          name: n.name, label: n.label, override: n.dnsTier, site: dnsSite[n.name] || "default",
+          applied: networks0.find(x => x.name === n.name)?.dnsTier || dnsSite[n.name] || "default"
+        })) };
+      }
+      case "podman-logs": return { ok: true, text: `Container ${rest[0]} started successfully.` };
+      case "podman-restart": return { ok: true };
+      case "podman-tier-set": return saveDemoTier(JSON.parse(rest[0]));
+      case "podman-tier-remove": {
+        const [id] = rest;
+        if (networks.some(n => n.dnsTier === id || dnsSite[n.name] === id)) return { ok: false, error: "Reassign this DNS tier first" };
+        delete dnsTiers[id];
+        return { ok: true, dirty: true };
+      }
+      case "podman-dns-set": {
+        const network = networks.find(n => n.name === rest[0]);
+        if (!network) return { ok: false, error: "unknown network" };
+        if (rest[1] === "site") delete network.dnsTier; else network.dnsTier = rest[1];
+        return { ok: true, dirty: changes().length > 0 };
+      }
       case "services": {
         const active = id => svcOn(id, svcOver0) ? "active" : "inactive";
         return { ok: true, dirty: changes().length > 0,

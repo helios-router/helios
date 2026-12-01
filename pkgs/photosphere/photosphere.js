@@ -1152,10 +1152,84 @@ const ACCESS_UI = [
 const reachText = n => n.access.reach === "all" ? "Every network"
   : n.access.reach.length ? n.access.reach.map(r => netInfo(r).label).join(", ") : "No other network";
 
+function dnsTierFields(dns, key = null) {
+  const tier = dns.tiers[key];
+  const id = h("input", { value: key || "", disabled: !!key, maxlength: 24, pattern: "[a-z][a-z0-9-]{0,23}" });
+  const label = h("input", { value: tier?.label || "", maxlength: 96 });
+  const resolver = hwSelect(Object.entries(dns.resolvers).map(([id, item]) => [id, item.label]),
+    tier?.resolver || "adguard", () => {});
+  return {
+    body: [
+      h("label", { class: "field" }, h("span", {}, "Tier ID"), id),
+      h("label", { class: "field" }, h("span", {}, "Tier label"), label),
+      h("label", { class: "field" }, h("span", {}, "Resolver"), resolver),
+    ],
+    value: () => ({ id: id.value.trim(), label: label.value.trim(), resolver: resolver.value }),
+  };
+}
+
+function editDnsTier(dns, reload, key = null) {
+  const fields = dnsTierFields(dns, key), error = hwErr();
+  modal({ title: key ? "Edit DNS tier" : "Add DNS tier", body: [error, ...fields.body],
+    foot: close => [
+      h("button", { class: "btn btn-primary", onclick: ev => {
+        const button = ev.currentTarget;
+        button.disabled = true;
+        api("podman-tier-set", JSON.stringify({ ...fields.value(), create: !key }))
+          .then(() => { close(); hwSaved("DNS tier saved", reload); })
+          .catch(e => hwShowErr(error, e)).finally(() => { button.disabled = false; });
+      } }, "Save"),
+      h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
+}
+
+function networkAdguardLink(dns, id, text = "Open AdGuard ↗", network = null) {
+  const port = network ? dns.networkPorts?.[network]?.web : dns.appliedTiers?.[id]?.web;
+  return port && dns.adminGateway ? h("a", { href: `http://${dns.adminGateway}:${port}/`,
+    target: "_blank", rel: "noopener noreferrer", title: `Login file /var/lib/helios/adguard-${id}.json` }, text) : null;
+}
+
+function dnsTierManager(r, reload) {
+  if (!Object.keys(r.resolvers || {}).length) return null;
+  return card("DNS tiers", h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload) }, "Add DNS tier"),
+    h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Tier", "Resolver", "Actions"].map(label => h("th", {}, label)))),
+    h("tbody", {}, Object.entries(r.tiers).filter(([id]) => id !== "default").map(([id, tier]) => {
+      const active = r.appliedTiers[id], saved = r.savedTiers.includes(id);
+      const status = active ? (active.resolver !== tier.resolver || active.label !== tier.label ? "Pending apply" : "")
+        : saved ? "Pending apply" : "Starts when assigned";
+      return h("tr", {}, h("td", {}, h("strong", {}, tier.label),
+        status ? h("div", { class: "muted small" }, status) : null),
+        h("td", {}, r.resolvers[tier.resolver]?.label || tier.resolver),
+        h("td", { class: "actions" },
+          networkAdguardLink(r, id),
+          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload, id) }, "Edit"),
+          saved ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog(
+            `Remove ${tier.label}?`, "Apply removes the tier from service. Saved AdGuard data stays on disk.", "Remove tier")
+            .then(ok => ok && api("podman-tier-remove", id).then(() => hwSaved("DNS tier removed", reload)))
+            .catch(e => toast(e.message, true)) }, "Remove") : null));
+    })))));
+}
+
 function viewNetworks(root) {
-  const load = () => Promise.all([loadNetworks(), api("profiles").then(r => setProfiles(r.profiles)).catch(() => {})]).then(draw)
+  const load = () => Promise.all([loadNetworks(), api("profiles").then(r => setProfiles(r.profiles)).catch(() => {})])
+    .then(([data]) => draw(data.dns || {}))
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
-  const draw = () => {
+  const draw = dns => {
+    const tiers = dns.tiers || {};
+    const hasVlanPorts = Object.keys(dns.networkPorts || {}).length > 0;
+    const dnsCell = n => {
+      const chosen = n.dnsTier || dns.siteNetworkTiers?.[n.name] || "default";
+      const active = dns.networkTiers?.[n.name] || "default";
+      const ports = dns.networkPorts?.[n.name];
+      const changed = (hasVlanPorts && ports?.vlan !== n.vlan) || active !== chosen ||
+        (dns.appliedTiers?.[active]?.resolver != null && dns.appliedTiers[active].resolver !== tiers[chosen]?.resolver);
+      const webLabel = changed ? "Open active AdGuard" : "Open AdGuard";
+      return h("td", {}, tiers[chosen]?.label || chosen,
+        changed ? h("div", { class: "secondary small" }, "Pending apply") : null,
+        ports ? h("div", { class: "small mono" }, `DNS :${ports.dns}`) : null,
+        networkAdguardLink(dns, active, ports?.web ? `${webLabel} :${ports.web} ↗` : `${webLabel} ↗`,
+          hasVlanPorts ? n.name : null));
+    };
     const rows = NETWORKS.map(n => h("tr", {},
       h("td", {}, vlanPill(n.name), h("div", { class: "secondary mono small" }, n.name)),
       h("td", { class: "mono" }, String(n.vlan)),
@@ -1163,8 +1237,9 @@ function viewNetworks(root) {
       h("td", {}, (ROLES[n.role] || {}).label || n.role, n.overrides.length ? h("div", { class: "secondary small", title: n.overrides.join(", ") }, "customised") : null),
       h("td", {}, h("div", { class: "chips" }, ...ACCESS_UI.filter(([k]) => n.access[k]).map(([k, l]) => h("span", { class: "badge", title: ACCESS_HELP[k] || "" }, l))),
         h("div", { class: "secondary small" }, "Reaches: " + reachText(n))),
+      dnsCell(n),
       h("td", { class: "num" }, String(n.devices)),
-      h("td", { class: "actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: () => editNetwork(n, load) }, "Edit"))));
+      h("td", { class: "actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: () => editNetwork(n, load, dns) }, "Edit"))));
     // Who may open connections to whom (internet and casting shown separately)
     const cell = (from, to) => {
       if (from.name === to.name) return h("td", { class: "muted", style: "text-align:center" }, "·");
@@ -1173,10 +1248,11 @@ function viewNetworks(root) {
         ok ? h("span", { style: "color:var(--ok)" }, "✓") : from.access.cast ? h("span", { class: "muted small", title: "Only devices marked “Media device”" }, "TVs") : h("span", { class: "muted" }, "—"));
     };
     root.replaceChildren(h("div", { class: "grid" },
-      card("Networks", h("button", { class: "btn btn-primary btn-sm", onclick: () => editNetwork(null, load) }, "Add network"),
+      card("Networks", h("button", { class: "btn btn-primary btn-sm", onclick: () => editNetwork(null, load, dns) }, "Add network"),
         h("div", { class: "alert alert-info small" }, "Each network is a VLAN on the trunk. HeliOS sets up the router side; your switch ports and Wi-Fi SSIDs must carry the same VLAN ids."),
-        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "VLAN"), h("th", {}, "Subnet"), h("th", {}, "Role"),
-          h("th", {}, "Access"), h("th", { class: "num" }, "Devices"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows))),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "VLAN"), h("th", {}, "Subnet"), h("th", {}, "Role"),
+          h("th", {}, "Access"), h("th", {}, "DNS tier"), h("th", { class: "num" }, "Devices"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows)))),
+      dnsTierManager(dns, load),
       card("Who can reach whom", h("span", { class: "muted small" }, "rows open connections to columns"),
         h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "From ↓  To →"), ...NETWORKS.map(n => h("th", { style: "text-align:center" }, vlanPill(n.name))),
           h("th", { style: "text-align:center" }, "Internet"))),
@@ -1187,7 +1263,7 @@ function viewNetworks(root) {
   load();
 }
 
-function editNetwork(n, reload) {
+function editNetwork(n, reload, dns) {
   const isNew = !n;
   const freeVlan = () => { for (let v = 60; v < 4094; v += 10) if (v !== 60 && !NETWORKS.some(x => x.vlan === v)) return v; return 2; };
   const firstRole = Object.keys(ROLES).includes("guest") ? "guest" : Object.keys(ROLES)[0];
@@ -1232,6 +1308,27 @@ function editNetwork(n, reload) {
     model.ipv6 ? h("label", { class: "field" }, h("span", {}, "IPv6 subnet id"), text("ipv6", { class: "mono", style: "width:8em" }),
       h("span", { class: "help" }, "Which /64 of the ISP's delegated /56 (0x0–0xff).")) : "");
   drawRoles(); drawAccess(); drawV6();
+  const profilesBox = h("div");
+  const tiers = Object.entries(dns.tiers || {}).map(([key, tier]) => [key, tier.label]);
+  const newTier = Object.keys(dns.resolvers || {}).length ? dnsTierFields(dns) : null;
+  const createBox = newTier ? h("div", { class: "card-section", hidden: true }, ...newTier.body) : null;
+  const siteTier = dns.siteNetworkTiers?.[n?.name] || "default";
+  let chosenTier = n?.dnsTier || "";
+  const showDnsOptions = () => {
+    if (createBox) createBox.hidden = chosenTier !== "__new";
+    profilesBox.hidden = (chosenTier || siteTier) !== "default";
+  };
+  const tierSelect = hwSelect([["", `Follow site.nix (${dns.tiers?.[siteTier]?.label || siteTier})`], ...tiers,
+    ...(newTier ? [["__new", "Create a DNS tier…"]] : [])], chosenTier, value => {
+    chosenTier = value;
+    showDnsOptions();
+  });
+  if (Object.keys(PROFILES).length) profilesBox.append(h("label", { class: "field" },
+    h("span", {}, "Filtering for unnamed devices"),
+    hwSelect([["", "AdGuard's global settings"], ...Object.values(PROFILES).map(pr => [pr.name, pr.label])],
+      model.defaultProfile || "", value => { model.defaultProfile = value || null; }),
+    h("span", { class: "help" }, "Named devices use their own profile. Edit profiles on the Filtering tab.")));
+  showDnsOptions();
   const body = [
     err,
     h("div", { style: "display:grid;grid-template-columns:2fr 1fr auto;gap:0 16px" },
@@ -1244,9 +1341,10 @@ function editNetwork(n, reload) {
         text("prefix", { class: "mono", placeholder: "10.70.0", style: "width:10em" }), h("span", { class: "mono muted" }, ".0/24")),
         h("span", { class: "help" }, "Router is .1, fixed IPs .20–.99, DHCP .100–.250. Changing it moves this network's fixed IPs."))),
     v6Box,
-    Object.keys(PROFILES).length ? h("label", { class: "field", style: "max-width:24em" }, h("span", {}, "Filtering for unnamed devices"),
-      hwSelect([["", "AdGuard's global settings"], ...Object.values(PROFILES).map(pr => [pr.name, pr.label])], model.defaultProfile || "", v => { model.defaultProfile = v || null; }),
-      h("span", { class: "help" }, "Named devices use their own profile. Edit profiles on the Filtering tab.")) : null,
+    tiers.length ? h("label", { class: "field" }, h("span", {}, "DNS tier"), tierSelect,
+      h("span", { class: "help" }, "A dedicated AdGuard tier starts its container when you apply.")) : null,
+    createBox,
+    profilesBox,
     h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Role"), roleBox,
       h("span", { class: "help" }, "Picking a role resets the switches below to its defaults; anything you change afterwards is kept even if the role's defaults change later.")),
     accessBox,
@@ -1256,6 +1354,8 @@ function editNetwork(n, reload) {
     foot: close => [
       h("button", { class: "btn btn-primary", onclick: () => {
         const payload = { ...model, label: model.label || model.name }; delete payload.colorTouched; if (isNew) delete payload.from;
+        if (chosenTier === "__new") payload.newDnsTier = newTier.value();
+        else if (tiers.length) payload.dnsTier = chosenTier || null;
         api("network-set", JSON.stringify(payload)).then(r => {
           close(); toast(`${r.network.label} saved — apply to activate`); reload(); refreshPending();
         }).catch(e => { err.hidden = false; err.textContent = e.message; err.scrollIntoView({ block: "nearest" }); });
@@ -1906,7 +2006,7 @@ function viewRemote(root) {
 // Magnetosphere (AdGuard Home) as people see it: profiles, network defaults, AdGuard itself
 const PROFILE_UI = [["filtering", "Ads and trackers"], ["safeBrowsing", "Malware and phishing"], ["parental", "Adult content"],
   ["safeSearch", "Safe Search"], ["youtubeRestricted", "YouTube Restricted"]];
-const adguardUrl = () => { const a = NETWORKS.find(n => n.access && n.access.admin); return a ? `http://${a.prefix}.1:3000` : null; };
+const adguardUrl = (port = 3000) => { const a = NETWORKS.find(n => n.access && n.access.admin); return a ? `http://${a.prefix}.1:${port}` : null; };
 const netPayload = (n, extra) => ({ from: n.name, name: n.name, label: n.label, vlan: n.vlan, prefix: n.prefix, ipv6: n.ipv6, role: n.role,
   ...(n.color && ROLES[n.role] && n.color !== ROLES[n.role].color ? { color: n.color } : {}), access: n.access, defaultProfile: n.defaultProfile ?? null, ...extra });
 const profileSummary = p => p.global ? [h("span", { class: "badge" }, "AdGuard's global settings")]
@@ -1920,15 +2020,22 @@ function viewFiltering(root) {
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   const draw = () => {
     const ag = data.adguard || {}, url = adguardUrl();
+    const { tiers = {}, networkTiers = {} } = data.dns || {};
+    const tierLinks = Object.entries(tiers).filter(([id, tier]) => id !== "default" && tier.web).map(([id, tier]) => {
+      const networks = Object.entries(networkTiers).filter(([, selected]) => selected === id).map(([name]) => netInfo(name).label);
+      return h("li", {}, h("a", { href: adguardUrl(tier.web), target: "_blank", rel: "noopener noreferrer" }, tier.label),
+        h("span", { class: "muted small" }, networks.join(", ") || "No networks assigned"));
+    });
     const agStatus = ag.configured === false ? statusEl("warn", "HeliOS has no AdGuard login yet")
       : ag.reachable ? statusEl("ok", `Running${ag.version ? ` · ${ag.version}` : ""}${ag.protection === false ? " · protection paused" : ""}`) : statusEl("bad", "Not reachable");
     const agCard = card("AdGuard Home", agStatus,
-      h("p", { class: "muted small", style: "margin-top:0" }, "Every network's DNS goes through AdGuard Home on the router. HeliOS keeps one AdGuard client per named device (its profile) and one per network default below. Block lists, upstream DNS servers and the query log live in AdGuard itself."),
-      ag.configured === false ? h("div", { class: "alert alert-warn small" }, "Create /var/lib/helios/adguard.json with AdGuard's URL, user and password so HeliOS can sync profiles (see the README).") : null,
+      h("p", { class: "muted small", style: "margin-top:0" }, "AdGuard Home filters DNS on the router. The default instance uses device and network profiles. A network with an assigned DNS tier uses that tier’s resolver for every device."),
+      ag.configured === false ? h("div", { class: "alert alert-warn small" }, "Check adguardhome.service and /var/lib/helios/adguard-default.json on the router.") : null,
       h("div", { class: "card-actions", style: "margin-top:6px" },
-        url ? h("a", { class: "btn btn-primary btn-sm", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open AdGuard Home ↗") : null,
+        url ? h("a", { class: "btn btn-primary btn-sm", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open default AdGuard Home ↗") : null,
         h("button", { class: "btn btn-secondary btn-sm", onclick: ev => { ev.target.disabled = true; api("adguard-sync").then(r => toast(r.message || "Synced")).catch(e => toast(e.message, true)).finally(() => { ev.target.disabled = false; }); } }, "Sync profiles now"),
-        url ? h("span", { class: "muted small mono" }, url) : null));
+        url ? h("span", { class: "muted small mono" }, url) : null),
+      url && tierLinks.length ? h("ul", { class: "list" }, ...tierLinks) : null);
     const rows = data.profiles.map(p => h("tr", {},
       h("td", {}, h("strong", {}, p.label), h("div", { class: "secondary small" }, p.desc || ""), h("div", { class: "secondary mono small" }, p.name)),
       h("td", {}, h("div", { class: "chips" }, ...profileSummary(p))),
@@ -1936,13 +2043,13 @@ function viewFiltering(root) {
         ...p.networks.map(n => `${netInfo(n).label} default`)].filter(Boolean).join(" · ") || h("span", { class: "muted" }, "unused")),
       h("td", { class: "actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: () => editProfile(p) }, "Edit"))));
     const profCard = card("Filtering profiles", h("button", { class: "btn btn-primary btn-sm", onclick: () => editProfile(null) }, "Add profile"),
-      h("p", { class: "muted small", style: "margin-top:0" }, "Each named device uses one profile (Devices → edit). Rename, change or remove these to fit your household or business; a profile in use can't be removed."),
+      h("p", { class: "muted small", style: "margin-top:0" }, "On the default AdGuard instance, named devices use their own profile (Devices → edit)."),
       h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Blocks"), h("th", {}, "Used by"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows)));
     const defRows = NETWORKS.map(n => h("tr", {}, h("td", {}, vlanPill(n.name)),
-      h("td", {}, hwSelect([["", "AdGuard's global settings"], ...data.profiles.map(p => [p.name, p.label])], n.defaultProfile || "", v =>
+      h("td", {}, networkTiers[n.name] ? `${tiers[networkTiers[n.name]]?.label || networkTiers[n.name]} (VLAN tier)` : hwSelect([["", "AdGuard's global settings"], ...data.profiles.map(p => [p.name, p.label])], n.defaultProfile || "", v =>
         api("network-set", JSON.stringify(netPayload(n, { defaultProfile: v || null }))).then(() => hwSaved(`${n.label}: default filtering saved`, load)).catch(e => toast(e.message, true))))));
     const defCard = card("Defaults for unnamed devices", null,
-      h("p", { class: "muted small", style: "margin-top:0" }, "Devices you haven't named yet get their network's default. Named devices always use their own profile. New devices start with it too."),
+      h("p", { class: "muted small", style: "margin-top:0" }, "These defaults apply to unnamed devices using the default DNS instance. Manage VLAN-wide resolver assignments on the Networks tab."),
       h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "Default profile"))), h("tbody", {}, ...defRows)));
     root.replaceChildren(h("div", { class: "grid" }, agCard, profCard, defCard));
   };
@@ -2065,8 +2172,11 @@ function logwatchCard(r, reload) {
     h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => confirmDialog(`Delete ${f}?`, "Frees the disk space. You can download it again later.", "Delete", true)
       .then(ok => ok && api("logwatch-model-remove", f).then(() => { toast(`${f} deleted`); reload(); }).catch(e => toast(e.message, true))) }, "Delete"))))) : null;
   // Where it runs
-  const bk = [["site", "site.nix default", `Currently: ${(r.site && r.site.backend) || "?"}`], ["vulkan", "Built-in GPU", "Fastest on this router when it has an iGPU (Vulkan)."],
-    ["cpu", "CPU", "Works everywhere; slower, and it competes with routing for CPU (the limits below keep that in check)."],
+  const bk = [["site", "site.nix default", `Currently: ${(r.site && r.site.backend) || "?"}`],
+    ["vulkan", "Vulkan", "llama.cpp container for Vulkan-capable GPUs (including Intel and AMD)."],
+    ["cuda", "CUDA (NVIDIA)", "llama.cpp CUDA container. Requires NVIDIA drivers and a Podman CDI device."],
+    ["rocm", "ROCm (AMD)", "llama.cpp ROCm container for supported AMD GPUs on x86-64."],
+    ["cpu", "CPU", "llama.cpp container that runs without a GPU."],
     ["remote", "Another machine", "A llama.cpp server elsewhere (set helios.logwatch.remoteUrl in site.nix). Lets you run big models on a PC with a GPU."]];
   const bkBox = h("div"); const drawBk = () => bkBox.replaceChildren(h("div", { class: "radio-cards auto" }, ...bk.map(([k, l, d]) => h("label", { class: "radio-card" + (S.backend === k ? " on" : "") },
     h("input", { type: "radio", name: "lw-backend", checked: S.backend === k, onchange: () => { S.backend = k; drawBk(); } }), h("div", {}, h("strong", {}, l), h("span", {}, d)))))); drawBk();
@@ -2171,7 +2281,7 @@ function viewPrinting(root) {
         : "No network has printing access yet (Networks → access)."),
       h("div", { class: "card-actions", style: "margin-top:4px" },
         cupsUrl ? h("a", { class: "btn btn-secondary btn-sm", href: cupsUrl, target: "_blank", rel: "noopener noreferrer" }, "Open CUPS ↗") : null,
-        h("span", { class: "muted small" }, "CUPS has every advanced option (paper, trays, quality, access lists). Its admin pages ask for a router login.")));
+        h("span", { class: "muted small" }, "CUPS has every advanced option (paper, trays, quality, access lists). Sign in as print-admin with the password in /var/lib/helios/cups-password.")));
     const prow = x => h("tr", {},
       h("td", {}, h("strong", {}, x.description || x.name), x.default ? h("span", { class: "badge", style: "margin-left:6px" }, "default") : null,
         h("div", { class: "secondary mono small" }, x.name), x.location ? h("div", { class: "secondary small" }, x.location) : null),
@@ -2555,13 +2665,105 @@ function recoveryDialog(codes) {
     h("button", { class: "btn btn-link", onclick: close }, "I've saved them")] });
 }
 
+function mountPodman(host, reloadServices) {
+  const live = h("div"), settings = h("div"), notice = h("div", { role: "status", class: "small muted" });
+  const refresh = h("button", { class: "btn btn-secondary btn-sm", onclick: () => load(true) }, "Refresh");
+  let loading = false, request = 0;
+  host.replaceChildren(card("Podman", refresh, notice, live, settings));
+
+  const logs = x => {
+    const output = h("pre", { class: "log", tabindex: 0 }, "Loading…");
+    const loadLogs = () => api("podman-logs", x.name).then(r => {
+      output.textContent = r.text || "No journal entries.";
+      output.scrollTop = output.scrollHeight;
+    }).catch(e => { output.textContent = e.message; });
+    modal({ title: `${x.label} logs`, wide: true, body: [output], foot: close => [
+      h("button", { class: "btn btn-secondary", onclick: loadLogs }, "Refresh"),
+      h("button", { class: "btn btn-link", onclick: close }, "Close")] });
+    loadLogs();
+  };
+  const restart = (button, x) => {
+    button.disabled = true;
+    api("podman-restart", x.name).then(() => {
+      toast(`Restart requested for ${x.label}`);
+      load();
+    }).catch(e => toast(e.message, true)).finally(() => { button.disabled = false; });
+  };
+  const select = (options, value, label, change) => {
+    const input = hwSelect(options, value, next => {
+      input.disabled = true;
+      change(next).then(() => {
+        refreshPending();
+        return load(true);
+      }).catch(e => { input.value = value; toast(e.message, true); }).finally(() => { input.disabled = false; });
+    });
+    input.setAttribute("aria-label", label);
+    return input;
+  };
+  const table = (headers, rows) => h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, headers.map(label => h("th", {}, label)))), h("tbody", {}, rows)));
+
+  const render = (r, includeSettings) => {
+    notice.textContent = r.available ? "" : "Podman status is unavailable.";
+    const rows = r.containers.map(x => {
+      const active = x.state?.toLowerCase() === "running";
+      const failed = x.unitState === "failed" || x.state?.toLowerCase() === "exited";
+      const status = x.state || (!x.applied ? "Off" : x.unitState === "failed" ? "Failed"
+        : (x.service === "logwatch" || x.name === "helios-llama") && x.unitState === "inactive" ? "Idle between runs" : "Waiting for container");
+      return h("tr", {}, h("td", {}, h("strong", {}, x.label), h("div", { class: "small muted mono" }, x.image || x.name)),
+        h("td", {}, statusEl(failed ? "bad" : active ? "ok" : "warn", status)),
+        h("td", { class: "mono" }, x.cpu || "—"), h("td", { class: "mono" }, x.memory || "—"),
+        h("td", { class: "actions" },
+          h("button", { class: "btn btn-secondary btn-sm", onclick: () => logs(x) }, "Logs"),
+          x.applied && x.service !== "logwatch" ? h("button", { class: "btn btn-secondary btn-sm",
+            onclick: ev => restart(ev.currentTarget, x) }, "Restart") : null));
+    });
+    live.replaceChildren(rows.length ? table(["Container", "Status", "CPU", "Memory", "Actions"], rows) : "",
+      r.providers?.length ? h("ul", { class: "list" }, r.providers.map(p =>
+        h("li", {}, `${p.label} DNS forwarder`, statusEl(p.state === "active" ? "ok" : p.state === "failed" ? "bad" : "warn", p.state || "Unknown")))) : null);
+    if (!includeSettings || !rows.length) return;
+    const overrides = r.containers.filter(x => x.configuration).map(x => {
+      const service = x.configuration;
+      return h("li", {}, h("label", {}, x.label, x.applied !== service.enabled ? h("span", { class: "muted small" }, " · Pending apply") : null),
+        select([["default", "Follow site.nix"], ["on", "On"], ["off", "Off"]],
+          service.override == null ? "default" : service.override ? "on" : "off", x.label,
+          next => api("service-set", x.service, next).then(reloadServices)));
+    });
+    settings.replaceChildren(
+      h("div", { class: "card-section" }, h("h3", {}, "Optional containers"), h("ul", { class: "list" }, overrides)),
+      h("a", { href: "#networks" }, "Set up DNS tiers in Networks"));
+  };
+  async function load(includeSettings = false) {
+    if (loading && !includeSettings) return;
+    loading = true;
+    const current = ++request;
+    refresh.disabled = true;
+    try {
+      const data = await api("podman");
+      if (current === request) render(data, includeSettings);
+    } catch (e) {
+      if (current === request) notice.textContent = e.message;
+    } finally {
+      if (current === request) {
+        loading = false;
+        refresh.disabled = false;
+      }
+    }
+  }
+  load(true);
+  every(15000, () => {
+    if (!loading && !host.contains(document.activeElement) && !document.querySelector(".modal")) load(true);
+  });
+}
+
 function viewAdvanced(root) {
   const grid = h("div", { class: "grid" });
   root.append(h("div", { class: "alert alert-info small" }, "Administration and settings most people never need. Hide this page again with the gear button at the top right."), grid);
   const link = (href, label, ext) => h("a", { href, target: ext ? "_blank" : null, rel: ext ? "noopener noreferrer" : null,
     onclick: ev => { if (!ext && window.cockpit && cockpit.jump) { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } } }, label);
   const svc = h("div"), lw = h("div"), mt = h("div"), sys = h("div"), bk = h("div"), drv = h("div"), sec = h("div"), acct = h("div", { class: "acct-stack" });
-  grid.append(acct, svc, mt, lw, sys, bk, drv, sec);
+  const containers = h("div");
+  grid.append(acct, svc, containers, mt, lw, sys, bk, drv, sec);
   const loadAcct = () => Promise.all([api("account"), api("gate").catch(() => null)])
     .then(([r, g]) => acct.replaceChildren(accountCard(r, loadAcct, g), g ? passkeyCard(g, loadAcct, r.user) : ""))
     .catch(e => acct.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
@@ -2581,6 +2783,7 @@ function viewAdvanced(root) {
     : lw.replaceChildren();
   const loadSvc = () => loadServices().then(r => { svc.replaceChildren(servicesCard(r, loadSvc)); loadLw(); }).catch(e => svc.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   loadSvc();
+  mountPodman(containers, loadSvc);
   api("status").then(st => {
     const admin = NETWORKS.find(n => n.access && n.access.admin);
     sys.replaceChildren(card("System", null,

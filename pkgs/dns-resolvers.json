@@ -1,0 +1,15 @@
+{
+  "adguard": { "label": "Dedicated AdGuard Home" },
+  "quad9": {
+    "label": "Quad9",
+    "dns": 15501,
+    "upstream": "https://dns.quad9.net/dns-query",
+    "bootstrap": ["9.9.9.9", "149.112.112.112"]
+  },
+  "cloudflare": {
+    "label": "Cloudflare",
+    "dns": 15502,
+    "upstream": "https://cloudflare-dns.com/dns-query",
+    "bootstrap": ["1.1.1.1", "1.0.0.1"]
+  }
+}

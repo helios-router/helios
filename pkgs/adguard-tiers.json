@@ -1,0 +1,6 @@
+{
+  "default": { "dns": 53, "web": 3000, "label": "Default" },
+  "family": { "dns": 5354, "web": 3001, "label": "Family" },
+  "kids": { "dns": 5355, "web": 3002, "label": "Kids" },
+  "strict": { "dns": 5356, "web": 3003, "label": "Strict" }
+}

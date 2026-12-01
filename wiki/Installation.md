@@ -138,11 +138,7 @@ Optional extras:
 
 ## First boot
 
-1. **AdGuard Home.** Open its setup wizard (port 3000 on an admin network, for example `http://10.20.0.1:3000` with the default networks) and create the admin login. Let DNS listen on all interfaces; Heliopause restricts who can reach it. The wizard suggests port 80 for its web interface afterwards; either port works, and HeliOS reads the one AdGuard uses from its own config. Then create `/var/lib/helios/adguard.json`:
-   ```
-   {"user":"<your user>","password":"<your password>"}
-   ```
-   Without it, Photosphere cannot sync per-device filtering profiles.
+1. **AdGuard Home.** The default instance starts automatically on port 3000. Its login is in the root-only file `/var/lib/helios/adguard-default.json`. In **Networks → DNS tiers**, create a tier using its own AdGuard container or a public DNS provider, assign it to a network, then apply. The Family, Kids, and Strict presets start dedicated instances when assigned. See [Filtering](Page-Filtering).
 2. **Tailscale.** First the policy, then the key. The router treats Tailscale like an admin network, and a new tailnet's default policy lets every device in. In the admin console, open **Access controls → JSON editor** and apply `templates/tailnet-policy.hujson` (also in `/etc/nixos`). Its header walks through it: replace a fresh tailnet's default policy, or merge into an existing one; replace the example emails; and save. Its built-in tests refuse a policy that would let non-admins reach the router. Then make a tagged auth key and paste it into the Tailscale card on Photosphere's Overview (or put it in `/var/lib/tailscale/authkey` yourself). The router advertises `tag:helios`, the Remote access container `tag:heliosphere`.
 3. **Photosphere.** From a device on an admin network (Trusted or Mgmt by default), open `https://<host>.<domain>:9090` or `https://<admin gateway>:9090`. Log in as your admin user and turn on "Administrative access" in Cockpit's top bar; Photosphere needs it. Choose HeliOS in the menu.
 4. **Name your devices** on the [Devices](Page-Devices) page. Unnamed devices on Trusted, Family and Mgmt are limited to filtered internet once at least one device on an admin network is named.
@@ -150,6 +146,8 @@ Optional extras:
 6. Optional: set QoS speeds ([QoS](Page-QoS)), review [UPnP](Page-UPnP).
 
 If you use the `funnel` or `proxy` exposure for notifications, or Remote access, see [Configuration](Configuration) for the options and the tailnet policy template for the matching rules.
+
+On an existing installation, remove any explicit native `services.adguardhome.enable` or `services.printing.enable` settings from your site configuration before upgrading. HeliOS starts those daemons through Podman.
 
 ## Headscale
 

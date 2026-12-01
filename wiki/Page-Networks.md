@@ -58,6 +58,7 @@ Saving runs `helios-ctl network-set` and is a pending change until you apply. Er
 | VLAN id | 2 to 4094. Must not be the WAN VLAN (10 unless your site changed it) and must be unique. A new network suggests 70, then 80, 90 and so on, whichever is free. |
 | Subnet | The first three octets of a private `/24`, for example `10.70.0`. Must be unique, and must not overlap `10.60.0`, `10.61.0` or `10.62.0`, which the remote access container uses. A new network suggests `10.<vlan>.0`. Changing it moves the fixed IPs of devices on this network, keeping the last number. |
 | IPv6 | Off by default. When on, you choose a subnet id from `0x0` to `0xff`. The router takes that `/64` from the `/56` your ISP delegates, advertises it and acts as the IPv6 DNS server. Must be unique. |
+| DNS tier | Follow site.nix, choose an existing tier, or create one in the same form. Dedicated AdGuard starts on Apply. Quad9 and Cloudflare use a shared DNS forwarder. |
 | Filtering for unnamed devices | Only shown when profiles exist. Picks the profile that devices you have not named get, or "AdGuard's global settings". See [Filtering](Page-Filtering). Named devices always use their own profile. |
 | Role | Radio cards: Trusted, Family, IoT, Guest, Strict, Mgmt. Picking a role resets the access switches below to that role's defaults. |
 | Access switches | See below. A "changed" badge marks any switch that differs from the role. Only the differences are saved, so later improvements to a role's defaults still reach your network. |
@@ -72,6 +73,14 @@ Rules enforced when saving:
 - Renaming a network (changing the interface name) follows through to devices, other networks' reach lists, switch port and SSID settings, UPS sharing and the remote access proxy list. It does not update the "home networks" lists of the Tailscale, WireGuard and OpenVPN entry points on the Remote access tab (see Gotchas).
 
 **Remove network** is disabled while the network has named devices ("Move or forget its devices first"). You cannot remove the last admin network or the last network. Removing a network also turns port modes that used it to "unused" and drops SSIDs and other references to it. The confirmation says VLAN and subnet go away when you apply.
+
+## DNS tiers
+
+The **DNS tiers** card manages resolvers shared across networks. Use **Open AdGuard** in the network list or tier card to configure an active instance. Saving a network with a new tier stages both changes together. Apply activates them.
+
+Each network has a DNS port based on its VLAN ID. For example, VLAN 20 uses DNS port 5320, and its AdGuard admin URL uses port 3020. VLAN 40 uses 5340 and 3040. VLAN clients can query their own port over TCP or UDP. DHCP and IPv6 router advertisements continue to use standard DNS port 53. The AdGuard URL is restricted to router admins. Public-provider tiers have a DNS port.
+
+For VLAN IDs of 1000 and above, or when a preferred port is reserved by another router service, the affected port uses its fallback range. Add the VLAN ID to 16000 for DNS or 21000 for AdGuard. The Networks table shows the active ports. Several VLANs assigned to the same tier share its resolver and AdGuard configuration.
 
 ## The roles
 
@@ -95,7 +104,7 @@ Each switch is turned into firewall, DNS or discovery settings at the next Apply
 | Admin | Devices here may manage the router (SSH, Cockpit on port 9090, AdGuard Home) and skip the "trap". On every non-admin network, connections to the router's admin ports (22, 23, 80, 443, 2222, 3000, 8080, 8090, 9090, and the notification port) are dropped and logged once per hour per device. DHCP and DNS still work. |
 | Internet | May reach the internet. Without it, the network is cut off from the WAN. |
 | Reach (Can open connections to) | Which other networks it may start connections to. Replies always return. |
-| Filtered DNS | All DNS is forced through AdGuard Home (hard-coded DNS servers are redirected), and DNS-over-TLS, well-known DNS-over-HTTPS addresses and Cloudflare WARP are blocked so filtering cannot be bypassed. |
+| Filtered DNS | Plain DNS is forced through the network’s configured resolver (hard-coded DNS servers are redirected), and DNS-over-TLS, well-known DNS-over-HTTPS addresses and Cloudflare WARP are blocked so filtering cannot be bypassed. |
 | mDNS | Joins mDNS reflection between networks that have it, for printer discovery and casting. Reflecting leaks local names into the network, so only enable it where that is wanted. |
 | Printing | May use the router's print server (port 631). |
 | UPnP | Devices may open ports with UPnP or NAT-PMP. |
