@@ -28,6 +28,11 @@ let common = import ./common.nix; in
       helios.printing.enable = lib.mkOverride 40 true;
       helios.solarWind.enable = lib.mkOverride 40 true;
       environment.systemPackages = [ pkgs.curl ];
+      # Podman unpacks the service images onto the guest disk.
+      virtualisation.diskSize = 4096;
+      # The private WAN segment has no public probes. Keep the outage monitor
+      # from recycling the healthy simulated DHCP lease during the boot checks.
+      systemd.timers.helios-uplink.wantedBy = lib.mkForce [ ];
       # A virtual hardware watchdog, so the test sees the "driver loads by itself" path
       virtualisation.qemu.options = [ "-device i6300esb" ];
     };
