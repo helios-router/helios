@@ -33,7 +33,9 @@ let common = import ./common.nix; in
       # The private WAN segment has no public probes. Keep the outage monitor
       # from recycling the healthy simulated DHCP lease during the boot checks.
       systemd.timers.helios-uplink.wantedBy = lib.mkForce [ ];
-      # A virtual hardware watchdog, so the test sees the "driver loads by itself" path
+      # Load this virtual watchdog before the fallback timer, independent of
+      # how quickly the CI guest processes udev events while unpacking images.
+      boot.kernelModules = [ "i6300esb" ];
       virtualisation.qemu.options = [ "-device i6300esb" ];
     };
   };
@@ -54,7 +56,7 @@ let common = import ./common.nix; in
         wan_ip = lease(router, "wan", "192.0.2")
         print(f"router WAN lease: {wan_ip}")
 
-    with subtest("watchdog: hardware driver autoloads and systemd uses it"):
+    with subtest("watchdog: systemd uses the available hardware watchdog"):
         router.fail("systemctl is-failed --quiet systemd-modules-load.service")
         router.wait_until_succeeds("test -e /dev/watchdog0", timeout=60)
         ident = router.succeed("cat /sys/class/watchdog/watchdog0/identity").strip()

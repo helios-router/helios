@@ -205,7 +205,7 @@ lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
     serviceName = "cups";
     pull = "never";
     extraOptions = [
-      "--network=host" "--uts=host" "--read-only" "--no-hosts" "--no-passwd"
+      "--network=host" "--uts=host" "--read-only" "--no-hosts" "--passwd=false"
       "--security-opt=no-new-privileges" "--device-cgroup-rule=c 189:* rw"
     ];
     environment.DBUS_SYSTEM_BUS_ADDRESS = "unix:path=/run/cups-avahi/bus";
