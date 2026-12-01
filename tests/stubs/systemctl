@@ -6,10 +6,19 @@ if [ "$1" = reboot ] && [ -n "${STUB_REBOOT_DENIED:-}" ]; then
   echo "Call to Reboot failed: Access denied" >&2; exit 1
 fi
 if [ "$1" = show ]; then
-  shift; while [ "$1" != "${1#-}" ] || [ "$1" = "Id,ActiveState,SubState,LoadState" ]; do shift; done
+  shift; while [ "$1" != "${1#-}" ] || [ "$1" = "Id,ActiveState,SubState,LoadState" ] || [ "$1" = "Id,ActiveState" ]; do shift; done
   for u in "$@"; do
     case "$u" in *.*) id=$u;; *) id=$u.service;; esac
     case " ${STUB_FAILED:-} " in *" $id "*) printf 'Id=%s\nActiveState=failed\nSubState=failed\nLoadState=loaded\n\n' "$id"; continue;; esac
+    if [ "$STUB_CUPS" = down ] && { [ "$id" = "cups.service" ] || [ "$id" = "cups.socket" ]; }; then
+      printf 'Id=%s\nActiveState=inactive\nSubState=dead\nLoadState=loaded\n\n' "$id"; continue
+    fi
+    if [ "$STUB_CUPS" = socket ] && [ "$id" = "cups.service" ]; then
+      printf 'Id=%s\nActiveState=inactive\nSubState=dead\nLoadState=loaded\n\n' "$id"; continue
+    fi
+    if [ "$STUB_CUPS" = socket ] && [ "$id" = "cups.socket" ]; then
+      printf 'Id=%s\nActiveState=active\nSubState=listening\nLoadState=loaded\n\n' "$id"; continue
+    fi
     case "$u" in
       miniupnpd) a=failed; s=failed;;
       llama-cpp) a=activating; s=start;;

@@ -11,7 +11,7 @@ let
   p = cfg.printing;
   st = { drivers = [ ]; printers = [ ]; } // (cfg.state.printing or { });
   catalog = (lib.importJSON ../pkgs/printing.json).drivers;
-  nets = map cfg.internal.net (cfg.internal.where (a: a.printing));
+  nets = map cfg.internal.net (cfg.internal.where (a: a.printing || a.admin));
   freeDrivers = map (id: pkgs.${catalog.${id}.attr}) (builtins.filter (id: catalog ? ${id}) st.drivers);
   default = lib.findFirst (x: x.default or false) null st.printers;
 in
