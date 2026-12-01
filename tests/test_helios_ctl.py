@@ -428,6 +428,17 @@ class HeliosCtl(unittest.TestCase):
         r = json.loads(subprocess.run([sys.executable, CTL, "printing"], capture_output=True, text=True, env=env).stdout)
         self.assertFalse(r["running"])
         self.assertIsNone(r["printers"][0]["live"])
+        # CUPS socket-activated (cups.socket active, cups.service inactive): still running
+        env_sock = dict(self.env, STUB_CUPS="socket")
+        r = json.loads(subprocess.run([sys.executable, CTL, "printing"], capture_output=True, text=True, env=env_sock).stdout)
+        self.assertTrue(r["running"])
+        # CUPS running with zero printer queues (lpstat -p exits 1): still running
+        self.helios("printer-remove", "office")
+        env_empty = dict(self.env, STUB_CUPS="empty")
+        r = json.loads(subprocess.run([sys.executable, CTL, "printing"], capture_output=True, text=True, env=env_empty).stdout)
+        self.assertTrue(r["running"])
+        self.assertEqual(r["printers"], [])
+        self.assertGreater(len(r["discovered"]), 0)
 
     def test_services_defaults_overrides_and_messages(self):
         r = self.helios("services")

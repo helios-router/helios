@@ -1679,11 +1679,19 @@ def _lines(cmd):
     return r.stdout.splitlines() if r.returncode == 0 else None
 
 
+def cups_running():
+    """True when cups.service is active or cups.socket is listening (socket-activated)."""
+    r = run(["systemctl", "show", "--no-pager", "-p", "Id,ActiveState", "cups.service", "cups.socket"], timeout=10)
+    if r.returncode != 0:
+        return False
+    return any(line.strip() == "ActiveState=active" for line in r.stdout.splitlines())
+
+
 def cups_status():
     """Live CUPS view: {printers: {name: {state, job}}, default, jobs: [...], uris: {name: uri}} or None."""
-    lp = _lines(["lpstat", "-p"])
-    if lp is None:
+    if not cups_running():
         return None
+    lp = _lines(["lpstat", "-p"]) or []
     printers = {}
     for line in lp:
         m = re.match(r"^printer (\S+) (?:is (idle)|now printing (\S+)|disabled)", line)
