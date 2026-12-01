@@ -438,7 +438,7 @@ class HeliosCtl(unittest.TestCase):
         r = json.loads(subprocess.run([sys.executable, CTL, "printing"], capture_output=True, text=True, env=env_empty).stdout)
         self.assertTrue(r["running"])
         self.assertEqual(r["printers"], [])
-        self.assertTrue(len(r["discovered"]) > 0)
+        self.assertGreater(len(r["discovered"]), 0)
 
     def test_services_defaults_overrides_and_messages(self):
         r = self.helios("services")
