@@ -212,6 +212,9 @@ lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
     volumes = [
       "/run/cups:/run/cups"
       "/run/helios-cups/shadow:/etc/shadow:ro"
+      # Nixpkgs PAM calls this path for shadow passwords. The scheduler
+      # runs as root and can invoke the package binary without a setuid wrapper.
+      "${pkgs.pam}/bin/unix_chkpwd:/run/wrappers/bin/unix_chkpwd:ro"
       "/run/cups-avahi:/run/cups-avahi:ro"
       "/run/cups-avahi-worker:/run/cups-avahi-worker:ro"
       "/var/lib/cups:/var/lib/cups"
