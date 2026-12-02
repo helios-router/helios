@@ -349,6 +349,33 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     name.focus();
   };
 
+  function editGroup(group) {
+    const name = h("input", { type: "text", value: group?.name || "", required: true, maxlength: 100 });
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    modal({ title: group ? "Edit firewall group" : "New firewall group",
+      body: h("div", { class: "grid" }, error, firewallField("Name", name)),
+      foot: close => [
+        firewallButton("Save group", async event => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            const label = name.value.trim();
+            if (!label) throw new Error("Enter a group name.");
+            await change("save-group", { group: { ...(group ? { id: group.id } : {}), name: label } }, "Group staged");
+            close();
+            draw();
+          } catch (e) {
+            error.textContent = e.message;
+            error.hidden = false;
+            button.disabled = false;
+          }
+        }, { class: "btn btn-primary" }),
+        firewallButton("Cancel", close),
+      ],
+    });
+    name.focus();
+  }
+
   function ruleFields(rule, quick) {
     const name = h("input", { type: "text", value: rule?.name || "", maxlength: 100 });
     const source = ruleEndpoint(quick ? "From" : "Source", rule?.source || (focus ? { type: "device", ids: [focus.mac] } : null), quick, false);
@@ -598,9 +625,29 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     return card("Apps & ports", firewallButton("+ Add", () => editService(null, draw), { "aria-label": "+ Add an app or port" }), list);
   }
 
+  function groupList() {
+    const list = h("ul", { class: "list firewall-group-list" }, data.groups.map(group => {
+      const members = data.devices.filter(device => (device.groups || []).includes(group.id)).length;
+      const rules = data.rules.filter(rule => [rule.source, rule.destination]
+        .some(endpoint => endpoint.type === "group" && endpoint.ids.includes(group.id))).length;
+      return h("li", {}, h("div", {}, h("strong", {}, group.name),
+        h("div", { class: "muted small" }, `${members} device${members === 1 ? "" : "s"} · ${rules} rule${rules === 1 ? "" : "s"}`,
+          group.builtin ? " · Built-in" : "")),
+        group.builtin ? null : h("div", { class: "firewall-row-actions" },
+          firewallButton("Edit", () => editGroup(group), { "aria-label": `Edit group ${group.name}` }),
+          firewallButton("Delete", async () => {
+            if (await confirmDialog(`Delete ${group.name}?`, "The group is removed when you apply. Remove it from its devices and rules first.",
+              "Delete group", true)) action("delete-group", { id: group.id }, "Group removal staged");
+          }, { "aria-label": `Delete group ${group.name}` })));
+    }));
+    return card("Firewall groups", firewallButton("+ Add", () => editGroup(), { "aria-label": "Add firewall group" }),
+      h("p", { class: "muted small" }, "Assign devices to groups in Devices. Use groups in a rule's From or To field."), list);
+  }
+
   function draw() {
     if (advanced && focus) root.replaceChildren(deviceSummary(), ruleTable());
-    else if (advanced) root.replaceChildren(h("div", { class: "grid firewall-advanced" }, ruleTable(), serviceList()));
+    else if (advanced) root.replaceChildren(h("div", { class: "grid firewall-advanced" }, ruleTable(),
+      h("div", { class: "grid" }, serviceList(), groupList())));
     else if (focus) root.replaceChildren(quickRule(), deviceSummary());
     else root.replaceChildren(quickRule(), reachCards());
   }
