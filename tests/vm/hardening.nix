@@ -137,7 +137,11 @@ in
         router.fail(f"test -e {model}")
         router.succeed("systemctl start logwatch.service")
         assert router.succeed("systemctl show -P InactiveExitTimestampMonotonic logwatch").strip() != "0"
-        assert router.succeed("systemctl show -P ConditionResult logwatch").strip() == "yes"
+        # (systemd reports ConditionResult=no for an ExecCondition skip too, so check the
+        # result and that the unit has no Condition for the model)
+        result = router.succeed("systemctl show -P Result logwatch").strip()
+        assert result == "exec-condition", result
+        router.fail("systemctl cat logwatch.service | grep -q '^ConditionPathExists'")
         router.wait_for_unit("fake-model-server.service")
         router.succeed("systemctl start helios-ai-model.service")
         assert router.succeed(f"stat -c '%a %U %G' {model}").strip() == "640 root llm"
