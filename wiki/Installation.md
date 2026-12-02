@@ -140,10 +140,10 @@ Optional extras:
 
 1. **AdGuard Home.** The default instance starts automatically on port 3000. Its login is in the root-only file `/var/lib/helios/adguard-default.json`. In **Networks → DNS tiers**, create a tier using its own AdGuard container or a public DNS provider, assign it to a network, then apply. The Family, Kids, and Strict presets start dedicated instances when assigned. See [Filtering](Page-Filtering).
 2. **Tailscale.** First the policy, then the key. The router treats Tailscale like an admin network, and a new tailnet's default policy lets every device in. In the admin console, open **Access controls → JSON editor** and apply `templates/tailnet-policy.hujson` (also in `/etc/nixos`). Its header walks through it: replace a fresh tailnet's default policy, or merge into an existing one; replace the example emails; and save. Its built-in tests refuse a policy that would let non-admins reach the router. Then make a tagged auth key and paste it into the Tailscale card on Photosphere's Overview (or put it in `/var/lib/tailscale/authkey` yourself). The router advertises `tag:helios`, the Remote access container `tag:heliosphere`.
-3. **Photosphere.** From a device on an admin network (Trusted or Mgmt by default), open `https://<host>.<domain>:9090` or `https://<admin gateway>:9090`. Log in as your admin user and turn on "Administrative access" in Cockpit's top bar; Photosphere needs it. Choose HeliOS in the menu.
+3. **Photosphere.** From a device on an admin network (Trusted or Mgmt by default), open `https://<host>.<domain>:9090` or `https://<admin gateway>:9090`. Log in as your admin user and choose HeliOS in the menu. HeliOS pages do not need Cockpit's "Administrative access" switch while you are signed in. Sign-ins end after 15 minutes idle or 60 minutes in total.
 4. **Name your devices** on the [Devices](Page-Devices) page. Unnamed devices on Trusted, Family and Mgmt are limited to filtered internet once at least one device on an admin network is named.
 5. **Notifications.** Open [Notifications](Page-Notifications) and follow "Subscribe on your phone" in the ntfy app.
-6. Optional: set QoS speeds ([QoS](Page-QoS)), review [UPnP](Page-UPnP).
+6. Optional: set QoS speeds ([Internet & QoS](Page-QoS)), review [Firewall](Page-Firewall) and [UPnP](Page-UPnP).
 
 If you use the `funnel` or `proxy` exposure for notifications, or Remote access, see [Configuration](Configuration) for the options and the tailnet policy template for the matching rules.
 

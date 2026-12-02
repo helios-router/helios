@@ -2,7 +2,7 @@
 
 The Overview tab is the first page you see in Photosphere. It answers one question: is the router healthy right now? It shows internet status, how many devices are on your networks, live throughput, the state of the router's services, and anything that needs your attention (such as a pending reboot).
 
-This page also describes the parts of Photosphere that appear on every tab: the header, the gear button, the pending-changes bar and the Apply dialog.
+This page also describes the parts of Photosphere that appear on every tab: the header, the Basic/Advanced switch, the pending-changes list and the Apply dialog.
 
 Related pages: [Devices](Page-Devices), [Traffic](Page-Traffic), [Hardware](Page-Hardware), [Header and navigation](Page-Header-and-Navigation), [QoS](Page-QoS), [History](Page-History).
 
@@ -14,36 +14,33 @@ Related pages: [Devices](Page-Devices), [Traffic](Page-Traffic), [Hardware](Page
 | --- | --- |
 | Title | `HeliOS on <hostname>`. The browser tab title uses the same text. |
 | Subtitle | `Up <time>`: the router's uptime. |
-| Tab bar | The main tabs: Overview, Devices, Traffic, Notifications, QoS, UPnP, History. |
-| Second row of tabs | Appear only in Advanced mode (see below). |
+| Tabs | Overview, Devices, Networks, Firewall, Remote access (only when that service is on), Insights, System. |
+| Section bar | Under the tabs, when the tab has more than one section. |
 | Red number on the Devices tab | How many devices have a DHCP lease but are not named yet. Clicking the tab takes you to them. |
-| Gear button | Turns Advanced mode on or off. |
+| Pending pill and Apply | "N changes pending" and an Apply button, shown when there are unapplied changes. |
 | Sun/moon button | Switches light and dark theme. The choice is remembered in your browser. |
 
-On a narrow screen the tab bar becomes a drop-down list.
+On a phone the tabs become a bottom bar (Overview, Devices, Networks, Firewall, More). See [Header and navigation](Page-Header-and-Navigation) for the full list of sections.
 
-### Advanced mode (the gear button)
+### Basic and Advanced
 
-Advanced mode is stored only in your browser (local storage key `photosphere-advanced`), not on the router. When it is on, these extra tabs appear under their main tab:
+A Basic/Advanced switch sits at the right of the section bar, on tabs that have advanced sections. It is stored only in your browser (local storage key `photosphere-advanced`), not on the router. Advanced adds these sections:
 
-| Main tab | Advanced tab shown beneath it |
+| Tab | Advanced section |
 | --- | --- |
-| Overview | [Hardware](Page-Hardware) |
-| Devices | [Networks](Page-Networks) |
-| Traffic | [Filtering](Page-Filtering) |
-| Notifications | Remote access (only if the Remote access service is on) |
-| QoS / UPnP | Printing (only if the Printing service is on) |
-| History | Advanced |
+| Devices | [Hardware](Page-Hardware) |
+| Networks | [DNS & filtering](Page-Filtering) |
+| System | Printing (only if the Printing service is on), Advanced |
 
-If you open an advanced tab while Advanced mode is off, you get a card with a "Show advanced settings" button instead of the page. Turning Advanced mode off while on an advanced tab sends you back to Overview.
+If you open an advanced section while Advanced is off, you get a card with a "Show advanced settings" button instead of the page.
 
 ### Administrative access
 
-If Cockpit's "Administrative access" is off, a yellow banner says so. HeliOS reads leases and firewall state as root, so most pages show nothing until you turn it on in Cockpit's top bar.
+While you are signed in to Cockpit, HeliOS pages run as root through a helper service, so Cockpit's "Administrative access" switch is not needed for them. If the helper is unavailable and the switch is off, a yellow banner says so. See [Header and navigation](Page-Header-and-Navigation).
 
-### The pending-changes bar
+### Pending changes
 
-Almost every edit in Photosphere (naming a device, editing a network, changing a profile, saving ports) only changes the router's settings file, `state.json`. Nothing on the router changes yet. A bar appears under the header listing up to six pending changes ("and N more" beyond that).
+Almost every edit in Photosphere (naming a device, editing a network, changing a profile, saving ports) only changes the router's settings file, `state.json`. Nothing on the router changes yet. A "N changes pending" pill and an Apply button appear in the header. The pill opens the list of pending changes (up to six shown, "and N more" beyond that), with Discard.
 
 | Button | What it does |
 | --- | --- |
@@ -56,7 +53,7 @@ The bar refreshes every 5 seconds. Things that take effect immediately and do no
 
 1. **Rebuilding.** The router runs `nixos-rebuild switch` in the background (as a systemd unit, so closing the browser does not stop it). The log is shown live. This usually takes under a minute but can be longer.
 2. **Changes are live.** After the rebuild, HeliOS syncs the filtering profiles to AdGuard Home and cleans up stale printers. A countdown starts: you have **120 seconds** to press **Keep changes**.
-3. **Keep changes** commits `state.json` to the router's git history (visible on the History tab). **Revert now** rolls back immediately.
+3. **Keep changes** commits `state.json` to the router's git history (visible under Insights, Activity & history). **Revert now** rolls back immediately.
 4. If you do nothing, the router rolls itself back to the previous system generation when the countdown ends. This is the safety net for a change that cuts you off.
 
 If the rebuild fails, nothing on the router changed and your edits stay pending: fix or discard them. The dialog can be reopened while an apply is running or waiting for confirmation (it reopens by itself after a page reload).
@@ -70,7 +67,7 @@ Shown only when an update is installed but the router is still running the old k
 | Control | What it does |
 | --- | --- |
 | Reboot now | Asks for confirmation, then reboots the router (`helios-ctl reboot`). Every network loses internet for a minute or two. Refused while a change is being applied or waiting for confirmation. |
-| Schedule... | Shown only if no reboot window is set. Turns on Advanced mode and opens the Advanced tab, where the reboot window lives. |
+| Schedule... | Shown only if no reboot window is set. Turns on Advanced mode and opens System -> Advanced, where the reboot window lives. |
 
 If a reboot window is set, the banner says when the router will reboot by itself.
 
@@ -84,7 +81,7 @@ The row of tiles refreshes every 10 seconds (the live numbers update every 2 sec
 | Devices | The number of active DHCP leases across all networks, and on how many networks. Below it: "N new waiting to be named" (leases from devices you have not named, with a **new** badge) or "N named" (how many devices you have named in total, online or not). The lease count can include a device that has just left, until its lease expires. |
 | Download now / Upload now | Current WAN throughput, measured from interface counters. The footer shows the QoS cap from the [QoS](Page-QoS) tab settings (a dash if no cap is set). |
 | Outages (24 h) | Outages recorded in the last 24 hours, and when the last one ended and how long it lasted. |
-| UPS | Only shown when a UPS is set up on the [Hardware](Page-Hardware) tab. Status, charge and remaining runtime. Clicking it opens Hardware. |
+| UPS | Only shown when a UPS is set up on the [Hardware](Page-Hardware) section (Devices -> Hardware). Status, charge and remaining runtime. Clicking it opens Hardware. |
 
 ### Cards
 

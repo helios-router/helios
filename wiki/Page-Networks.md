@@ -1,8 +1,10 @@
-# Networks (Advanced)
+# Networks
 
-This tab is shown only in Advanced mode (gear button), under the Devices tab. It defines your networks: each one is a VLAN with its own subnet, a role, and a set of access switches that decide what devices on it may do. Everything the firewall, DHCP and DNS do per network is generated from this list.
+This is the Networks tab. It defines your networks: each one is a VLAN with its own subnet, a role, and a set of access switches that decide what devices on it may do. Everything the firewall, DHCP and DNS do per network is generated from this list.
 
-Related pages: [Devices](Page-Devices), [Hardware](Page-Hardware) (which switch ports carry which network), [Filtering](Page-Filtering).
+Related pages: [Devices](Page-Devices), [Hardware](Page-Hardware) (which switch ports carry which network), [DNS & filtering](Page-Filtering) (Advanced), [Internet & QoS](Page-QoS), [Firewall](Page-Firewall).
+
+The Networks tab has three sections: Networks (this page), DNS & filtering (Advanced) and Internet & QoS.
 
 ## Default networks
 

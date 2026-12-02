@@ -1,10 +1,12 @@
 # Advanced tab
 
-Administration and settings most people never need. This tab is only visible in advanced mode (gear button, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Podman, Maintenance, AI log triage (only while that service is on), System, Drivers, Security scan. The Backups card lives on [History](Page-History).
+Administration and settings most people never need. This section is under the System tab and is only visible in Advanced mode (the Basic/Advanced switch, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Podman, Maintenance, AI log triage (only while that service is on), System, Drivers, Security scan. The Backups card lives on [History](Page-History).
 
 ## Admin account card
 
 The router login you chose in the installer (`helios.admin.user`). Changes here take effect at once: there is nothing to apply.
+
+Sign-ins end after 15 minutes without activity, and after 60 minutes at most. The passkey sign-in page uses the same limits. Set them with `helios.admin.session.idleMinutes` and `helios.admin.session.maxMinutes` in `site.nix`. Photosphere warns in the last 5 minutes, and staged changes are kept.
 
 | Row | Shows |
 |---|---|
@@ -22,7 +24,7 @@ Until passkey sign-in is required, the second factor can be a code that Cockpit 
 
 Asking for the current password or code means an unlocked browser or a stolen Cockpit session can't change your sign-in. A recovery code used here is used up, as it would be at sign-in.
 
-Two-factor sign-in covers Cockpit (and so Photosphere). SSH only accepts keys, and the console and Cockpit's administrative access (`sudo`) keep the password alone, so a lost phone can't lock you out of the router itself. The key is stored root-only in `/var/lib/helios/totp/<login>`; deleting that file (over SSH, on the console, or from the installer's [Recovery shell](Installation#recovery-shell)) turns two-factor sign-in off.
+Two-factor sign-in covers Cockpit (and so Photosphere). SSH only accepts keys, and the console and Cockpit's administrative access (`sudo`) keep the password alone (HeliOS pages themselves no longer need that switch while you are signed in to Cockpit: see [Header and navigation](Page-Header-and-Navigation#signing-in-and-administrative-access-needed)), so a lost phone can't lock you out of the router itself. The key is stored root-only in `/var/lib/helios/totp/<login>`; deleting that file (over SSH, on the console, or from the installer's [Recovery shell](Installation#recovery-shell)) turns two-factor sign-in off.
 
 At sign-in, Cockpit checks the password first and only asks for the code when the password is right. The code allows 3 tries per 30 seconds; wrong passwords don't count toward that, so nobody can keep you locked out by guessing passwords.
 
@@ -168,7 +170,7 @@ Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settin
 
 ## System card
 
-Hostname, domain and uptime, plus links: Cockpit's System overview, Logs, Services and Software updates (within Cockpit), and AdGuard Home (`http://<admin gateway>:3000`, admin networks only, new tab).
+Hostname, domain and uptime, plus links: Cockpit's System overview, Logs, Services and Software updates (within Cockpit). Cockpit's own left menu hides System overview, Accounts and Kernel dump, but they still open from these links or by address, and AdGuard Home (`http://<admin gateway>:3000`, admin networks only, new tab).
 
 ## Drivers card
 

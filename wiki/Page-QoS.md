@@ -1,4 +1,4 @@
-# QoS tab (smart queue)
+# Internet & QoS (smart queue)
 
 QoS keeps your connection responsive when it is busy. Without it, a big download or upload fills the queue in your modem, and every call, game and web page waits behind it ("bufferbloat"). With QoS on, HeliOS limits traffic on the WAN port to just under the speed of your line, so the waiting line forms inside the router, where it is short and fair.
 

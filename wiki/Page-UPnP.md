@@ -1,10 +1,10 @@
-# UPnP tab
+# UPnP & Port Forwarding
 
-UPnP and NAT-PMP let an app or game on your network ask the router to open a port to the internet for it, without you setting up port forwarding by hand (consoles, video calls, torrent clients, some cameras). The convenience has a cost: any device that can ask can open a door to itself, including a compromised one. This tab shows what is open, lets you close it, and lets you block devices or ports for good.
+UPnP and NAT-PMP let an app or game on your network ask the router to open a port to the internet for it, without you setting up port forwarding by hand (consoles, video calls, torrent clients, some cameras). The convenience has a cost: any device that can ask can open a door to itself, including a compromised one. This page (Firewall -> UPnP & Port Forwarding) shows what is open, lets you close it, and lets you block devices or ports for good.
 
 Defaults: UPnP is **on**, but only networks that have the "UPnP" access option (see [Networks](Page-Networks)) can use it. Devices on other networks can never open ports. The router's own remote access container (Heliosphere) can never use it either.
 
-Open **Firewall → UPnP & Port Forwarding** in either mode. Basic shows open ports, the UPnP switch, and the close controls. Advanced adds mapping details and the device and port block lists.
+Open **Firewall → UPnP & Port Forwarding**. The [Firewall](Page-Firewall) page also has a short UPnP card with the same switch and per-device Close and Block. Here, Basic shows open ports, the UPnP switch, and the close controls. Advanced adds mapping details and the device and port block lists. Old `#upnp` links open this page.
 
 ## Toolbar
 

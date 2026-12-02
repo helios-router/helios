@@ -49,17 +49,17 @@ Supporting modules: `lagrange.nix` (VLANs, mDNS, NTP), `galileo.nix` (Galileo: D
 | [Updates and Security](Updates-and-Security) | update a router; understand CI, the PR guard and vulnerability reporting |
 | [Development](Development) | work on the repository: layout, tests, demo, adding drivers, profiles and services |
 
-Photosphere pages, one per tab:
+Photosphere pages (several tabs have more than one section):
 
 | Page | Page | Page |
 |---|---|---|
 | [Header and Navigation](Page-Header-and-Navigation) | [Overview](Page-Overview) | [Hardware](Page-Hardware) |
 | [Devices](Page-Devices) | [Networks](Page-Networks) | [Traffic](Page-Traffic) |
-| [Filtering](Page-Filtering) | [Notifications](Page-Notifications) | [Remote Access](Page-Remote-Access) |
-| [QoS](Page-QoS) | [UPnP](Page-UPnP) | [Printing](Page-Printing) |
-| [History](Page-History) | [Advanced](Page-Advanced) | |
+| [Firewall](Page-Firewall) | [DNS & filtering](Page-Filtering) | [Internet & QoS](Page-QoS) |
+| [UPnP & Port Forwarding](Page-UPnP) | [Remote Access](Page-Remote-Access) | [Activity & history](Page-History) |
+| [Notifications](Page-Notifications) | [Printing](Page-Printing) | [Advanced](Page-Advanced) |
 
-A read-only demo of the web UI with made-up data is published from the `gh-pages` branch (linked from the README).
+A read-only demo of the web UI with made-up data is published from the `gh-pages` branch (linked from the README). It is rebuilt automatically on every merge to main.
 
 ## Reporting problems
 

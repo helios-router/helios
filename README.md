@@ -128,7 +128,7 @@ workflow linting. Details are in [SECURITY.md](SECURITY.md).
 
 ```sh
 python3 tests/test_helios_ctl.py     # backend, against stubbed tools and mock AdGuard/ntfy
-tests/demo.sh                        # the web UI against a mock backend at http://127.0.0.1:8765
+tests/demo.sh                        # the web UI against a mock backend at http://127.0.0.1:8765/shell.html
 ```
 
 ## Contributing

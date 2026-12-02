@@ -2,7 +2,9 @@
 
 The Devices tab lists every device HeliOS knows about: devices you have named, and devices that have a DHCP lease but have not been named yet. Naming a device gives it a fixed IP address, a filtering profile, a local name (`name.home.arpa`, using your configured domain) and optional media permissions.
 
-Related pages: [Networks](Page-Networks) (Advanced), [Filtering](Page-Filtering) (Advanced), [Overview](Page-Overview).
+Related pages: [Networks](Page-Networks), [DNS & filtering](Page-Filtering) (Advanced), [Firewall](Page-Firewall), [Overview](Page-Overview).
+
+In the Devices tab, this page is the Clients section. Hardware (Advanced) is next to it.
 
 ## How a device gets on the list
 
@@ -50,13 +52,15 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 | Column | Meaning |
 | --- | --- |
 | Pause button | Only on named devices whose network has internet access. A green play icon means the device has internet; a red pause icon means it is paused. Clicking toggles it immediately (see Pause below). |
-| Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname). Unnamed devices show their hostname in italics and "Not named yet". |
+| Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname), and the MAC address under that. Unnamed devices show their hostname in italics and "Not named yet". |
 | Network | The network pill. If a named device is currently leasing on a different network than the one you reserved for it, a line "reserved on <network>" shows in amber. |
-| IP address | The current IP. Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
-| MAC | The hardware address. |
+| Address | The current IP. Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
 | Filtering | The label of the device's filtering profile. For unnamed devices this always shows the "default" profile's label, even if their network has a different default profile (see Gotchas). |
+| DNS tier | The tier the device uses, with "Inherited" (it follows its network) or "Device override" underneath. The tier is the device's own if set, otherwise its network's, otherwise Default. |
 | Seen | "Now" if online, otherwise how long ago the lease started, or a dash. |
 | Edit / Name it | Opens the editor. |
+
+On a phone, each device is a card with the same information, labelled per field.
 
 ### Badges
 

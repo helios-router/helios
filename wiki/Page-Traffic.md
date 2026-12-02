@@ -1,6 +1,6 @@
 # Traffic
 
-The Traffic tab shows how much data is moving through the router: a live graph for the last three minutes, a per-network table of current speeds, and long-term totals per day and per month. It is read-only. Nothing on this tab changes any setting.
+The Traffic section (Insights tab) shows how much data is moving through the router: a live graph for the last three minutes, a per-network table of current speeds, and long-term totals per day and per month. It is read-only. Nothing on this tab changes any setting.
 
 Related pages: [Overview](Page-Overview) (the WAN graph and the QoS summary), [Devices](Page-Devices), [Networks](Page-Networks).
 
@@ -53,9 +53,9 @@ A table of the last 12 months, newest first, with download and upload for the se
 
 - The WAN figures include the router's own traffic (updates, DNS lookups, notifications) as well as your devices'.
 - Traffic between two networks passes through the router, so it shows up on both networks' interfaces but not on the WAN.
-- Totals are per interface, not per device. There is no per-device usage on this tab.
+- Totals are per interface, not per device. There is no per-device usage here (Insights -> Traffic).
 - Because live samples live in the browser, closing the page loses them. Daily and monthly totals are kept by the router.
-- The [QoS](Page-QoS) and [UPnP](Page-UPnP) tabs next to this one show the smart queue and open ports. They are not part of this tab.
+- [Internet & QoS](Page-QoS) and [UPnP & Port Forwarding](Page-UPnP) show the smart queue and open ports. They are separate pages.
 
 ## Under the hood
 

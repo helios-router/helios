@@ -1,6 +1,6 @@
 # Header and navigation
 
-Everything that stays on screen no matter which tab you open: the title, the tabs (or the phone dropdown), the theme and gear buttons, the "pending changes" bar, the apply dialog and the reboot notice. This page explains how each one works.
+Everything that stays on screen no matter which tab you open: the title, the tabs (or the phone tab bar), the theme button, the pending changes pill and Apply button, the apply dialog and the reboot notice. This page explains how each one works.
 
 ## Title bar
 
@@ -11,24 +11,29 @@ Everything that stays on screen no matter which tab you open: the title, the tab
 
 ## Tabs
 
-The header shows six categories. Open a category to see its sub-tabs above the page content. Overview, Firewall, Notifications, and History each show a Basic/Advanced switch beside their sub-tabs. The header gear controls the same setting.
+The header shows up to seven tabs. Open one to see its sections in a bar under the header.
 
-| Category | Basic sub-tabs | Additional Advanced sub-tabs |
+| Tab | Basic sections | Advanced sections |
 |---|---|---|
-| Overview | Overview | Hardware, Printing |
-| Devices | Devices, Networks | |
-| Traffic | Traffic, QoS | |
-| Firewall | Rules, UPnP & Port Forwarding | Filtering |
-| Notifications | Notifications | Remote access |
-| History | History | Advanced |
+| Overview | Overview | |
+| Devices | Clients | Hardware |
+| Networks | Networks, Internet & QoS | DNS & filtering |
+| Firewall | Rules, UPnP & Port Forwarding | |
+| Remote access | Remote access | |
+| Insights | Traffic, Activity & history | |
+| System | Notifications | Printing, Advanced |
 
-The Devices badge counts unnamed devices. The active category stays highlighted when you open a sub-tab. Bookmarks such as `#qos` and `#printing` still open the same pages. Remote access appears when its service is on.
+Remote access is shown only when the Remote access service is on. The Devices tab has a red number for unnamed devices. The active tab stays highlighted when you open one of its sections.
 
-Firewall keeps the selected Rules or UPnP page when you switch modes. Advanced adds the ordered rule editor and the Service Objects card to Rules. It also adds mapping details and block controls to UPnP. Switching to Basic from Filtering opens Rules.
+Old links still work. `#upnp` opens Firewall, UPnP & Port Forwarding, `#firewall/filtering` opens DNS & filtering, and bookmarks such as `#qos`, `#history` and `#printing` open the same pages as before.
 
-### Phone dropdown
+### Phones
 
-At 1000 pixels wide or narrower, the header uses a dropdown for the six categories. The selected category's sub-tabs remain directly above its content.
+On a narrow screen the tabs move to a bar at the bottom: Overview, Devices, Networks, Firewall and More. More lists Remote access, Insights and System, plus Cockpit's Logs and Terminal. The header shows the name of the current page instead of the router's uptime line.
+
+### Cockpit's own menu
+
+HeliOS trims Cockpit's left menu. Its Overview, Accounts and Kernel dump entries are hidden (they still open if you type the address). Logs and Services stay under System, and Terminal stays under Tools. Cockpit's frame and sign-in page use HeliOS colours and icon.
 
 ## Theme button
 
@@ -41,23 +46,31 @@ The sun/moon button switches between light and dark.
 
 The choice is stored per browser (not on the router). If the browser blocks storage, the button still works but is forgotten on reload. Charts redraw when the theme changes.
 
-## Basic and Advanced modes
+## Basic and Advanced
 
-The category switch and the header gear control a single mode across Photosphere.
+A two-button switch (Basic, Advanced) sits at the right of the section bar. It is shown only on tabs that have advanced sections. There is no gear button any more.
 
 - It is stored in the browser, per browser and per router address. It is not a router setting, and other people using the UI are not affected.
-- Default is off.
-- If you turn it off while on an advanced sub-tab, Photosphere opens its parent category.
-- If you open an advanced tab by address while advanced mode is off, you see a card "Advanced setting" with a "Show advanced settings" button. Pressing it turns the gear on.
-- Advanced mode reveals more controls and sub-tabs. Router settings still use the same Apply flow.
+- Default is Basic.
+- If you switch to Basic while on an advanced section, Photosphere opens the tab's first section.
+- If you open an advanced section by address while Advanced is off, you see a card "Advanced setting" with a "Show advanced settings" button. Pressing it switches to Advanced.
+- Advanced reveals more sections and controls. Router settings still use the same Apply flow.
 
-## "Administrative access needed" notice
+## Signing in and "Administrative access needed"
 
-Photosphere runs its commands as root through Cockpit's superuser channel. If Cockpit refuses (administrative access is not switched on in Cockpit's top bar), a yellow notice appears under the header. It disappears after the next command that works.
+While you are signed in to Cockpit, Photosphere runs its commands as root through a small service (`helios-admin`). The service only answers the admin account, and only from inside a live Cockpit sign-in. Cockpit's "Administrative access" switch is therefore not needed for HeliOS pages. Over SSH the service refuses to run.
 
-## Pending changes bar
+If the service is unavailable, Photosphere falls back to Cockpit's own administrative access. If that is off too, a yellow notice appears under the header. It disappears after the next command that works. Cockpit's own pages still need the switch.
 
-Most changes in Photosphere are **saved but not live**. Saving only edits the router's settings file (`state.json`). A yellow bar appears under the header until you apply or discard.
+### Session limits
+
+A sign-in ends after 15 minutes without activity, and after 60 minutes at most. Change the limits with `helios.admin.session.idleMinutes` and `helios.admin.session.maxMinutes` in `site.nix`. The passkey sign-in page uses the same limits. In the last 5 minutes Photosphere shows a yellow notice with the time left. Staged changes are kept: sign in again and carry on.
+
+## Pending changes
+
+When something is pending, a pill in the header says "N changes pending" and an Apply button appears next to it. The pill opens the full list below, with **Discard**.
+
+Most changes in Photosphere are **saved but not live**. Saving only edits the router's settings file (`state.json`). The pill and Apply button stay in the header until you apply or discard.
 
 | Part | What it does |
 |---|---|
@@ -97,7 +110,7 @@ Pressing **Apply changes** runs a rebuild of the router's configuration in the b
 
 Most updates take effect when you apply. A new kernel, kernel modules or boot image only run after a reboot. HeliOS compares what is booted with what is installed.
 
-- **Overview banner** (Overview tab only): when a reboot is waiting, a blue banner says "Reboot to finish an update", names the running and installed kernel, and shows either "It reboots by itself *Sun 04:00*" (if a reboot window is set) or "Everything else is already updated." Buttons: **Reboot now**, and **Schedule...** (only shown when no window is set; opens Advanced).
+- **Overview banner** (Overview only): when a reboot is waiting, a blue banner says "Reboot to finish an update", names the running and installed kernel, and shows either "It reboots by itself *Sun 04:00*" (if a reboot window is set) or "Everything else is already updated." Buttons: **Reboot now**, and **Schedule...** (only shown when no window is set; opens Advanced).
 - **Reboot now** asks for confirmation ("Everything on your network loses internet for a minute or two"). It is refused while an apply is running or waiting for confirmation.
 - **Notification**: once a day HeliOS checks, and sends one notification per new kernel ("Reboot needed") through [Notifications](Page-Notifications), if that service is on.
 - The schedule itself lives on the Advanced tab: see [Advanced](Page-Advanced), "Maintenance".
@@ -108,14 +121,14 @@ Short messages appear at the bottom: green for success (about 3.5 seconds), red 
 
 ## Under the hood
 
-- `pkgs/photosphere/index.html:15-50`: header and category navigation, `#tab-menu`, gear and theme buttons, `#access` alert, `#pending` bar.
-- `pkgs/photosphere/photosphere.js:127-152`: theme (`photosphere-theme` in localStorage, falls back to Cockpit's `shell:style`).
-- `pkgs/photosphere/photosphere.js:154-170`: `api()` runs `helios-ctl` with Cockpit's superuser channel and shows the access notice.
-- `pkgs/photosphere/photosphere.js:341-362`: `refreshPending()`, discard and apply buttons (5 s poll).
-- `pkgs/photosphere/photosphere.js:387-436`: `openApplyModal()`, 1 s poll of `apply-status`.
-- `pkgs/photosphere/photosphere.js:2247-2300`: advanced mode (`photosphere-advanced`), `CHILD_PAGES`, `applyAdvanced()`, `syncTabMenu()`, `VIEWS`, `rerender()`.
-- `pkgs/photosphere/photosphere.css:357-368`: phone dropdown breakpoint (max-width 1000px).
-- `pkgs/photosphere/photosphere.js:2065-2081`: `rebootNow()` and the Overview reboot banner.
+- `pkgs/photosphere/index.html`: header, tabs, section bar, Basic/Advanced switch, bottom tab bar, `#access` alert, `#pending` list.
+- `pkgs/photosphere/photosphere.js`: theme (`photosphere-theme` in localStorage, falls back to Cockpit's `shell:style`).
+- `pkgs/photosphere/photosphere.js`: `api()` runs `helios-ctl` with Cockpit's superuser channel and shows the access notice.
+- `pkgs/photosphere/photosphere.js`: `refreshPending()`, discard and apply buttons (5 s poll).
+- `pkgs/photosphere/photosphere.js`: `openApplyModal()`, 1 s poll of `apply-status`.
+- `pkgs/photosphere/photosphere.js`: advanced mode (`photosphere-advanced`), `CHILD_PAGES`, `applyAdvanced()`, `syncTabMenu()`, `VIEWS`, `rerender()`.
+- `pkgs/photosphere/photosphere.css`: the phone layout (bottom tab bar and device cards).
+- `pkgs/photosphere/photosphere.js`: `rebootNow()` and the Overview reboot banner.
 - `pkgs/helios-ctl.py:835-858`: `pending`, `discard`, `restore`. `:295-345` `describe_change()` builds the list.
 - `pkgs/helios-ctl.py:875-980`: `apply-start`, `apply-run` (`CONFIRM_SECONDS = 120`, line 65), `confirm`, `rollback`, `apply-status`, `apply-dismiss`.
 - `pkgs/helios-ctl.py:1069-1170`: `reboot_status()`, `reboot`, `reboot-window`, `reboot-check`.

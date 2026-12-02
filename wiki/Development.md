@@ -72,17 +72,11 @@ CI installs Playwright 1.65.1 into a temporary directory with `npm install --no-
 
 ## The demo
 
-`tests/demo.sh [port] [--lan]` serves the real Photosphere files against `tests/mock/base1/cockpit.js`, a stand-in for Cockpit that answers `helios-ctl` calls with stateful sample data. It also symlinks the real catalogs (`networks`, `profiles`, `services`, `logwatch-models`, `drivers`). Open `http://127.0.0.1:<port>/photosphere/index.html`. Nothing touches a router. Responses are never cached, so edits show on reload. `--lan` binds all interfaces so you can open it on a phone; it then shows the fake data to your whole network while it runs. Advanced tabs appear after the gear button is pressed.
+`tests/demo.sh [port] [--lan]` serves the real Photosphere files against `tests/mock/base1/cockpit.js`, a stand-in for Cockpit that answers `helios-ctl` calls with stateful sample data. It also symlinks the real catalogs (`networks`, `profiles`, `services`, `logwatch-models`, `drivers`). Open `http://127.0.0.1:<port>/shell.html`: Photosphere inside a stand-in for Cockpit's shell (`tests/mock/shell.html`). Photosphere alone is at `/photosphere/index.html`. Nothing touches a router. Responses are never cached, so edits show on reload. `--lan` binds all interfaces so you can open it on a phone; it then shows the fake data to your whole network while it runs. Advanced sections appear after you press Advanced in the section bar.
 
-`tests/build-pages.sh <out-dir>` builds the same demo as static files (real copies, not symlinks), adds a banner saying it is sample data, a landing page that redirects to the demo, and `.nojekyll`. The `gh-pages` branch holds exactly this output, and GitHub Pages serves it. To refresh:
+`tests/build-pages.sh <out-dir>` builds the same demo as static files (real copies, not symlinks), adds a banner saying it is sample data, a landing page that redirects to the demo, and `.nojekyll`. The `gh-pages` branch holds exactly this output, and GitHub Pages serves it. `.github/workflows/pages.yml` rebuilds and publishes it on every merge to main.
 
-```
-tests/build-pages.sh /tmp/pages
-cd <gh-pages worktree>
-rsync -a --delete --exclude .git /tmp/pages/ ./
-```
-
-then commit and push the branch. Do not edit `gh-pages` by hand.
+To build it by hand into a folder: `tests/build-pages.sh /tmp/pages`. Do not edit `gh-pages` by hand: the workflow overwrites it.
 
 ## Calling helios-ctl by hand
 
