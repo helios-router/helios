@@ -17,6 +17,40 @@ let
   ];
   access = name: acc: map (n: if n.name == name then n // { access = (n.access or { }) // acc; } else n) template.networks;
   site = networks: devs: template // { inherit networks; devices = devs; };
+  selector = name: { type = "network"; ids = [ name ]; };
+  allowRange = {
+    id = "allow-range";
+    name = "Allow test ports";
+    enabled = true;
+    action = "allow";
+    log = true;
+    source = selector "family";
+    destination = selector "iot";
+    service = { type = "serviceObject"; serviceId = "test-range"; };
+  };
+  # Per-device DNS tiers: the device by name gets "dnsTier"
+  dnsTier = tiers: map (d: if tiers ? ${d.name} then d // { dnsTier = tiers.${d.name}; } else d) devices;
+  familyTier = map (n: if n.name == "family" then n // { dnsTier = "strict"; } else n) template.networks;
+  blockRange = allowRange // { id = "block-range"; name = "Block test ports"; action = "block"; log = false; };
+  policy = networks: rules: (site networks devices) // {
+    firewall = {
+      inherit rules;
+      services = [ { id = "test-range"; name = "Test ports"; entries = [ { proto = "both"; ports = "7300-7340"; } ]; } ];
+    };
+  };
+  forward = {
+    id = "forward-test";
+    name = "Forward test";
+    enabled = true;
+    device = "02:00:00:00:00:30";
+    externalPort = 17450;
+    service = { type = "custom"; entries = [ { proto = "both"; ports = "17451"; } ]; };
+  };
+  webForward = forward // {
+    externalPort = 443;
+    service = forward.service // { entries = [ { proto = "tcp"; ports = "17451"; } ]; };
+  };
+  forwardSite = f: upnp: (site template.networks devices) // { portForwards = [ f ]; inherit upnp; };
   variants = {
     base = site template.networks devices;
     # family may open connections to iot (iot may not open them to family)
@@ -25,9 +59,38 @@ let
     family-reaches-iot-unnamed = site (access "family" { reach = [ "iot" ]; }) (builtins.filter (d: d.vlan != "family") devices);
     iot-no-internet = site (access "iot" { internet = false; }) devices;
     iot-admin = site (access "iot" { admin = true; }) devices;
+    policy-allow-first = policy template.networks [ allowRange blockRange ];
+    policy-block-first = policy template.networks [ blockRange allowRange ];
+    policy-block-fallback = policy (access "family" { reach = [ "iot" ]; }) [ blockRange ];
+    policy-ipv6-allow = policy template.networks [ (allowRange // { destination = selector "trusted"; }) ];
+    policy-device-allow = policy template.networks [ (allowRange // {
+      source = { type = "device"; ids = [ "02:00:00:00:00:30" ]; };
+      destination = { type = "device"; ids = [ "02:00:00:00:00:40" ]; };
+    }) ];
+    # family tablet on Kids, trusted laptop (unfiltered admin VLAN) on Family
+    dns-device = site template.networks (dnsTier { f-tablet = "kids"; t-laptop = "family"; });
+    # family uses Strict; the tablet inherits it, or explicitly picks Default
+    dns-network = site familyTier devices;
+    dns-network-default = site familyTier (dnsTier { f-tablet = "default"; });
+    manual-forward = forwardSite forward { enabled = false; };
+    manual-forward-https = forwardSite webForward { enabled = false; };
+    manual-forward-with-upnp = forwardSite forward { enabled = true; };
+    manual-forward-disabled = forwardSite (forward // { enabled = false; }) { enabled = true; };
   };
-  ruleset = state: (example.extendModules { modules = [ { helios.state = lib.mkForce state; } ]; }).config.networking.nftables.ruleset;
+  configuration = state: (example.extendModules { modules = [ { helios.state = lib.mkForce state; } ]; }).config;
+  ruleset = state: (configuration state).networking.nftables.ruleset;
+  targetMgmt = (forwardSite forward { enabled = false; }) // { devices = devices ++ [
+    { mac = "02:00:00:00:00:99"; name = "mgmt-switch"; vlan = "mgmt"; ip = "10.99.0.100"; }
+  ]; portForwards = [ (forward // { device = "02:00:00:00:00:99"; confirmAdmin = true; }) ]; };
+  mgmtRejected = !(builtins.tryEval (builtins.stringLength (ruleset targetMgmt))).success;
+  dhcpRejected = !(builtins.tryEval (builtins.stringLength
+    (ruleset (forwardSite (forward // { externalPort = 68; }) { enabled = false; })))).success;
+  upnpConfig = (configuration variants.manual-forward-with-upnp).services.miniupnpd.appendConfig;
+  reserveBeforeAllow = builtins.match ".*deny 17450 0.0.0.0/0 0-65535.*allow 1024-65535.*" upnpConfig != null;
 in
+assert lib.assertMsg mgmtRejected "manual forwards must reject management targets";
+assert lib.assertMsg dhcpRejected "manual forwards must reject the WAN DHCP client port";
+assert lib.assertMsg reserveBeforeAllow "manual forward ports must be denied before any UPnP allows";
 pkgs.runCommand "heliopause-rulesets" { } (''
   mkdir $out
 '' + lib.concatStrings (lib.mapAttrsToList (name: state: ''

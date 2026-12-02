@@ -312,6 +312,8 @@ def load_state():
 
 
 def save_state(s):
+    require_idle_apply()
+    port_forwards_validate(s, firewall_validate(s))
     s["devices"].sort(key=lambda d: (list(VLANS).index(d["vlan"]) if d["vlan"] in VLANS else 99,
                                      ipaddress.ip_address(d["ip"]) if d.get("ip") else ipaddress.ip_address("0.0.0.0")))
     write_json(STATE, s)
@@ -339,7 +341,7 @@ def describe_change(old, new):
             msgs.append(f"Add {d['name']} ({d['vlan']}, {d.get('profile', 'default')})")
         elif od[mac] != d:
             o = od[mac]
-            parts = [k for k in ("name", "vlan", "ip", "profile", "blocked", "media", "mediaServers", "mediaServer", "notes") if o.get(k) != d.get(k)]
+            parts = [k for k in ("name", "vlan", "ip", "profile", "dnsTier", "blocked", "media", "mediaServers", "mediaServer", "notes", "groups") if o.get(k) != d.get(k)]
             label = o["name"] if o["name"] == d["name"] else f"{o['name']} → {d['name']}"
             msgs.append(f"Edit {label}: {', '.join(parts)}")
     for mac, d in od.items():
@@ -395,6 +397,13 @@ def describe_change(old, new):
         elif before[tier] != after[tier]:
             msgs.append(f"Edit DNS tier {tier}")
     msgs += describe_services(old, new)
+    msgs += describe_firewall(old, new)
+    before = {f["id"]: f for f in port_forward_records(old)}
+    for f in port_forward_records(new):
+        prior = before.pop(f["id"], None)
+        if prior != f:
+            msgs.append(f"{'Edit' if prior else 'Add'} port forward {f['name']}")
+    msgs.extend(f"Remove port forward {f['name']}" for f in before.values())
     return msgs
 
 
@@ -487,6 +496,9 @@ def cmd_devices(a):
     for e in devs:
         e["restricted"] = bool(ru["armed"] and not e["known"] and (e.get("lease_vlan") or e.get("vlan")) in ru["networks"])
     out({"ok": True, "devices": devs, "dirty": state_dirty(), "vlans": list(VLANS), "restrictUnnamed": ru,
+         "firewallGroups": firewall_catalog()["groups"] + firewall_data(s)["groups"],
+         "mediaMigrated": firewall_data(s)["mediaMigrated"],
+         "dns": device_dns_settings(s),
          "profiles": [{k: x.get(k) for k in ("name", "label", "desc")} for x in state_profiles(s)]})
 
 
@@ -572,21 +584,42 @@ def cmd_device_set(a):
             ip = next_free_ip(s, vlan, exclude_mac=mac)
         if any(x.get("ip") == ip for x in others):
             fail(f"IP {ip} is already reserved")
+        if old and (old["vlan"], old.get("ip")) != (vlan, ip):
+            require_unused_port_forward_target(s, mac)
         new = {
             "mac": mac, "name": name, "vlan": vlan, "ip": ip, "profile": profile,
             "blocked": bool(d.get("blocked", (old or {}).get("blocked", False))),
             # Admin networks reach everything already; "media" matters only elsewhere
-            "media": bool(d.get("media", False)) and not network_access(s, vlan).get("admin"),
+            "media": bool(d.get("media", (old or {}).get("media", False))) and not network_access(s, vlan).get("admin"),
             "notes": (d.get("notes") or "")[:200],
         }
+        dns_tier = d.get("dnsTier", (old or {}).get("dnsTier"))
+        if dns_tier is not None:
+            if not isinstance(dns_tier, str) or dns_tier not in configured_dns_tiers(s):
+                fail("unknown DNS tier")
+            try:
+                address = ipaddress.IPv4Address(ip)
+                subnet = ipaddress.IPv4Network(VLANS[vlan]["net"] + ".0/24")
+            except ValueError:
+                fail("a DNS override needs a valid IPv4 reservation")
+            if address not in subnet or not 1 < int(address) - int(subnet.network_address) < 255:
+                fail("a DNS override needs a valid IPv4 reservation")
+            new["dnsTier"] = dns_tier
         # Absent key keeps the old setting (CLI edits); null/false removes it
         ms = parse_media_server(d["mediaServer"]) if "mediaServer" in d else (old or {}).get("mediaServer")
+        if ms and firewall_data(s)["mediaMigrated"]:
+            fail("media access has migrated; create a service and firewall rule instead")
         if ms:
             new["mediaServer"] = ms
+        groups = d.get("groups", (old or {}).get("groups", []))
+        if groups:
+            new["groups"] = groups
         # Which media servers a media device may use: absent/null = all of them
-        if new["media"]:
-            sel = d["mediaServers"] if "mediaServers" in d else (old or {}).get("mediaServers")
-            if sel is not None:
+        if new["media"] and not firewall_data(s)["mediaMigrated"]:
+            if "mediaServers" not in d:
+                if old and "mediaServers" in old:
+                    new["mediaServers"] = old["mediaServers"]
+            elif (sel := d["mediaServers"]) is not None:
                 if not isinstance(sel, list) or not all(isinstance(x, str) for x in sel):
                     fail("mediaServers must be a list of media server names, or null for all")
                 servers = {x["name"] for x in others if x.get("mediaServer")}
@@ -596,7 +629,7 @@ def cmd_device_set(a):
                 if not sel:
                     fail("pick at least one media server, or allow all of them")
                 new["mediaServers"] = sorted(set(sel))
-        if old and old.get("mediaServer"):
+        if old and old.get("mediaServer") and (old["name"] != name or not ms):
             # A server renamed, or no longer a server: follow it in media devices' lists
             for x in others:
                 if old["name"] in (x.get("mediaServers") or []):
@@ -615,9 +648,11 @@ def cmd_device_remove(a):
     with Lock():
         s = load_state()
         gone = next((x for x in s["devices"] if x["mac"].lower() == mac), None)
-        s["devices"] = [x for x in s["devices"] if x["mac"].lower() != mac]
         if gone is None:
             fail("no such device")
+        require_unused_port_forward_target(s, mac)
+        require_unused_firewall_reference(s, "device", mac)
+        s["devices"] = [x for x in s["devices"] if x["mac"].lower() != mac]
         for x in s["devices"]:
             if gone["name"] in (x.get("mediaServers") or []):
                 rest_ = [y for y in x["mediaServers"] if y != gone["name"]]
@@ -771,6 +806,10 @@ def cmd_network_set(a):
         if not any(resolve_access(n).get("admin") for n in others + [new]):
             fail("at least one network must keep admin access, or you'd lock yourself out")
         if old is not None:
+            if (old_name, old["vlan"], old["prefix"]) != (name, vlan, prefix):
+                for dev in s["devices"]:
+                    if dev.get("vlan") == old_name:
+                        require_unused_port_forward_target(s, dev["mac"].lower())
             # Renamed: follow the name everywhere. Renumbered: move fixed IPs, keeping the host part.
             for dev in s["devices"]:
                 if dev.get("vlan") == old_name:
@@ -786,6 +825,10 @@ def cmd_network_set(a):
                     n["access"]["reach"] = [name if x == old_name else x for x in r]
             if old_name != name:
                 hardware_rename_network(s, old_name, name)
+                for rule in firewall_data(s)["rules"]:
+                    for endpoint in (rule["source"], rule["destination"]):
+                        if endpoint["type"] == "network" and old_name in endpoint["ids"]:
+                            endpoint["ids"] = [name if key == old_name else key for key in endpoint["ids"]]
             nets[nets.index(old)] = new
         else:
             nets.append(new)
@@ -802,6 +845,7 @@ def cmd_network_remove(a):
         n = next((x for x in nets if x["name"] == a.name), None)
         if n is None:
             fail(f"no network {a.name!r}")
+        require_unused_firewall_reference(s, "network", a.name)
         used = [d["name"] for d in s["devices"] if d.get("vlan") == a.name]
         if used:
             fail(f"move or forget its devices first: {', '.join(used[:5])}{'…' if len(used) > 5 else ''}")
@@ -896,6 +940,7 @@ def cmd_pending(a):
 
 def cmd_discard(a):
     with Lock():
+        require_idle_apply()
         git_ready()
         git("checkout", "--", STATE_NAME, check=False)
     out({"ok": True, "dirty": False})
@@ -911,9 +956,545 @@ def cmd_restore(a):
     if r.returncode != 0:
         fail(f"that version has no {STATE_NAME}")
     with Lock():
+        require_idle_apply()
         with open(STATE, "w") as f:
             f.write(r.stdout)
     out({"ok": True, "dirty": state_dirty()})
+
+
+# ---------------------------------------------------------- firewall policy
+FIREWALL_ID_RE = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
+FIREWALL_PORT_RE = re.compile(r"([0-9]{1,5})(?:\s*-\s*([0-9]{1,5}))?\Z")
+
+
+def firewall_catalog():
+    return CFG.get("firewallCatalog") or read_json(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "firewall-catalog.json"),
+        {"services": [], "groups": []},
+    )
+
+
+def firewall_data(state):
+    policy = state.get("firewall", {})
+    if not isinstance(policy, dict):
+        fail("firewall must be an object")
+    migrated = policy.get("mediaMigrated", False)
+    if type(migrated) is not bool:
+        fail("firewall mediaMigrated must be a boolean")
+    return {"mediaMigrated": migrated, **{
+        key: list(firewall_list(policy.get(key, []), f"firewall {key}", limit))
+        for key, limit in (("rules", 128), ("services", 64), ("groups", 64))
+    }}
+
+
+def firewall_list(value, label, limit):
+    if not isinstance(value, list) or len(value) > limit:
+        fail(f"{label} must be a list of at most {limit} entries")
+    return value
+
+
+def firewall_name(value, label):
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > 100:
+        fail(f"enter a {label} name of 1–100 characters")
+    return value.strip()
+
+
+def firewall_id(value, label):
+    if not isinstance(value, str) or not FIREWALL_ID_RE.fullmatch(value) or value in ("any", "custom"):
+        fail(f"invalid {label} ID")
+    return value
+
+
+def firewall_entries(entries):
+    clean = []
+    for entry in firewall_list(entries, "service ports", 32):
+        if not isinstance(entry, dict) or entry.get("proto") not in ("tcp", "udp", "both"):
+            fail("service protocol must be tcp, udp or both")
+        ports = entry.get("ports")
+        match = FIREWALL_PORT_RE.fullmatch(ports.strip()) if isinstance(ports, str) else None
+        if not match:
+            fail("enter a port or a range such as 8000-8100")
+        first, last = int(match[1]), int(match[2] or match[1])
+        if not 1 <= first <= last <= 65535:
+            fail("ports must be in ascending order from 1 to 65535")
+        normalized = {"proto": entry["proto"], "ports": str(first) if first == last else f"{first}-{last}"}
+        if normalized not in clean:
+            clean.append(normalized)
+    if not clean:
+        fail("add at least one service port")
+    return clean
+
+
+def firewall_object(item, kind):
+    if not isinstance(item, dict):
+        fail(f"expected a firewall {kind} object")
+    result = {"id": firewall_id(item.get("id"), kind), "name": firewall_name(item.get("name"), kind)}
+    if kind == "service":
+        result["entries"] = firewall_entries(item.get("entries"))
+    return result
+
+
+def firewall_endpoint(value, side, action, networks, devices, groups):
+    if not isinstance(value, dict):
+        fail(f"choose a {side}")
+    kind = value.get("type")
+    ids = firewall_list(value.get("ids"), f"{side} IDs", 64)
+    if not all(isinstance(identifier, str) for identifier in ids):
+        fail(f"{side} IDs must be strings")
+    if kind == "device":
+        ids = [mac.lower().replace("-", ":") for mac in ids]
+    if kind == "any" or (kind == "wan" and side == "destination"):
+        if ids:
+            fail(f"{side} selector {kind} takes no IDs")
+    elif kind in ("device", "network", "group"):
+        catalog = {"device": devices, "network": networks, "group": groups}[kind]
+        if not ids or any(identifier not in catalog for identifier in ids):
+            fail(f"{side} contains an unavailable {kind} or a missing IPv4 reservation")
+        if action == "block" and kind in ("device", "group"):
+            selected = (devices[mac] for mac in ids) if kind == "device" else (
+                d for d in devices.values() if set(d.get("groups", [])) & set(ids))
+            if any(networks[d["vlan"]].get("ipv6") is not None for d in selected):
+                fail("device and group blocks require IPv4-only networks; use a network rule for IPv6")
+    else:
+        fail(f"unsupported {side} selector")
+    return {"type": kind, "ids": sorted(set(ids))}
+
+
+def firewall_targets(state):
+    networks = {n["name"]: n for n in state.get("networks") or CATALOG.get("defaults", []) if n.get("role") != "mgmt"}
+    devices = {}
+    for d in state["devices"]:
+        if d.get("ip") and d["vlan"] in networks:
+            try:
+                addr = ipaddress.IPv4Address(d["ip"])
+            except (ValueError, TypeError):
+                continue
+            subnet, _, host = str(addr).rpartition(".")
+            if subnet == networks[d["vlan"]]["prefix"] and host not in ("0", "255"):
+                devices[d["mac"].lower()] = d
+    return networks, devices
+
+
+def firewall_validate(state):
+    policy = firewall_data(state)
+    if policy["mediaMigrated"] and any(d.get("mediaServer") is not None or d.get("mediaServers") is not None
+                                      for d in state["devices"]):
+        fail("remove legacy media access fields when migrating firewall rules")
+    catalog = firewall_catalog()
+    definitions = {}
+    for key, kind in (("services", "service"), ("groups", "group")):
+        objects = [firewall_object(item, kind) for item in policy[key]]
+        merged = catalog[key] + objects
+        if len({item["id"] for item in merged}) != len(merged):
+            fail(f"firewall {kind} IDs must be unique")
+        if len({item["name"].casefold() for item in merged}) != len(merged):
+            fail(f"firewall {kind} names must be unique")
+        policy[key] = objects
+        definitions[key] = {item["id"]: item for item in merged}
+
+    networks, devices = firewall_targets(state)
+    for device in state["devices"]:
+        groups = firewall_list(device.get("groups", []), "device groups", 64)
+        if any(not isinstance(group, str) or group not in definitions["groups"] for group in groups):
+            fail(f"{device['name']} refers to an unknown firewall group")
+        if groups and device["mac"].lower() not in devices:
+            fail(f"{device['name']} needs an IPv4 reservation to join a firewall group")
+    seen = set()
+    for index, raw in enumerate(policy["rules"]):
+        rule = firewall_object(raw, "rule")
+        if rule["id"] in seen:
+            fail("firewall rule IDs must be unique")
+        seen.add(rule["id"])
+        if type(raw.get("enabled")) is not bool or type(raw.get("log", False)) is not bool:
+            fail("firewall enabled and log values must be booleans")
+        action = raw.get("action")
+        if action not in ("allow", "block"):
+            fail("firewall action must be allow or block")
+        rule.update(enabled=raw["enabled"], log=raw.get("log", False), action=action)
+        for side in ("source", "destination"):
+            rule[side] = firewall_endpoint(raw.get(side), side, action, networks, devices, definitions["groups"])
+        service = raw.get("service")
+        if not isinstance(service, dict):
+            fail("choose an app or port")
+        kind = service.get("type")
+        if kind == "any":
+            rule["service"] = {"type": kind}
+        elif kind == "custom":
+            rule["service"] = {"type": kind, "entries": firewall_entries(service.get("entries"))}
+        elif kind == "serviceObject":
+            service_id = firewall_id(service.get("serviceId"), "service")
+            if service_id not in definitions["services"]:
+                fail(f"firewall rule {rule['name']!r} refers to an unknown service")
+            rule["service"] = {"type": kind, "serviceId": service_id}
+        else:
+            fail("unknown firewall service type")
+        policy["rules"][index] = rule
+    return policy
+
+
+def firewall_revision(state):
+    payload = [state.get("firewall", {}), state["devices"], state.get("networks", []),
+               state.get("portForwards", []), state.get("heliosphere", {})]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def firewall_view(state):
+    policy = firewall_validate(state)
+    catalog = firewall_catalog()
+    applied = CFG.get("firewallApplied", {})
+    networks, devices = firewall_targets(state)
+    return {
+        "revision": firewall_revision(state),
+        "rules": policy["rules"],
+        "services": catalog["services"] + policy["services"],
+        "groups": catalog["groups"] + policy["groups"],
+        "networks": [network_view(n, state["devices"]) for n in networks.values()],
+        "devices": [{"mac": mac, "name": d["name"], "vlan": d["vlan"], "groups": d.get("groups", [])}
+                    for mac, d in devices.items()],
+        "appliedRules": [{**r, "log": r.get("log", False)} for r in applied.get("rules", [])],
+        "appliedServices": catalog["services"] + applied.get("services", []),
+        "mediaMigrated": policy["mediaMigrated"],
+        "legacyMedia": any(d.get("mediaServer") for d in state["devices"]),
+    }
+
+
+def describe_firewall(old, new):
+    before, after = firewall_data(old), firewall_data(new)
+    for key, label in (("services", "app or port"), ("groups", "firewall group"), ("rules", "firewall rule")):
+        previous = {item["id"]: item for item in before[key]}
+        for item in after[key]:
+            earlier = previous.pop(item["id"], None)
+            if earlier != item:
+                yield f"{'Edit' if earlier else 'Add'} {label} {item['name']}"
+        for item in previous.values():
+            yield f"Remove {label} {item['name']}"
+    before_ids = [item["id"] for item in before["rules"]]
+    after_ids = [item["id"] for item in after["rules"]]
+    if [key for key in before_ids if key in after_ids] != [key for key in after_ids if key in before_ids]:
+        yield "Reorder firewall rules"
+    if before["mediaMigrated"] != after["mediaMigrated"]:
+        yield "Migrate legacy media access" if after["mediaMigrated"] else "Restore legacy media access"
+
+
+def require_idle_apply():
+    current = (read_json(APPLY_STATUS, {}) or {}).get("state")
+    if current in ("running", "confirm"):
+        fail(f"an apply is already {current}")
+
+
+def require_unused_firewall_reference(state, kind, identifier):
+    def matches(rule):
+        if kind == "service":
+            return rule["service"].get("serviceId") == identifier
+        return any(selector["type"] == kind and identifier in selector["ids"]
+                   for selector in (rule["source"], rule["destination"]))
+
+    names = [rule["name"] for rule in firewall_data(state)["rules"] if matches(rule)]
+    if names:
+        fail(f"remove this {kind} from its firewall rules first: {', '.join(names[:5])}")
+    if kind == "service":
+        forwards = [f["name"] for f in port_forward_records(state) if f["service"].get("serviceId") == identifier]
+        if forwards:
+            fail(f"remove this app or port from its port forwards first: {', '.join(forwards[:5])}")
+    if kind == "group":
+        members = [device["name"] for device in state["devices"] if identifier in device.get("groups", [])]
+        if members:
+            fail(f"remove the firewall group from its devices first: {', '.join(members[:5])}")
+
+
+def cmd_firewall_policy(a):
+    out({"ok": True, **firewall_view(load_state())})
+
+
+def cmd_firewall_policy_set(a):
+    request = parse_json_arg(a.json)
+    operation = request.get("operation")
+    result_id = None
+    with Lock():
+        require_idle_apply()
+        state = load_state()
+        if request.get("revision") != firewall_revision(state):
+            fail("firewall settings changed; reload the policy before editing")
+        policy = firewall_data(state)
+        actions = {f"{verb}-{kind}": (verb, kind, collection)
+                   for kind, collection in (("rule", "rules"), ("service", "services"), ("group", "groups"))
+                   for verb in ("save", "delete")}
+        if operation == "reorder-rules":
+            ids = firewall_list(request.get("ids"), "rule order", 128)
+            rules = {item["id"]: item for item in policy["rules"]}
+            if len(ids) != len(rules) or not all(isinstance(key, str) for key in ids) or set(ids) != rules.keys():
+                fail("rule order must contain every rule ID exactly once")
+            policy["rules"] = [rules[key] for key in ids]
+        elif isinstance(operation, str) and operation in actions:
+            verb, kind, collection = actions[operation]
+            records = policy[collection]
+            if verb == "delete":
+                result_id = firewall_id(request.get("id"), kind)
+                if not any(item["id"] == result_id for item in records):
+                    fail(f"no custom firewall {kind} with that ID")
+                if kind != "rule":
+                    require_unused_firewall_reference(state, kind, result_id)
+                policy[collection] = [item for item in records if item["id"] != result_id]
+            else:
+                payload = request.get(kind)
+                if not isinstance(payload, dict):
+                    fail(f"expected a firewall {kind} object")
+                if "id" in payload:
+                    result_id = firewall_id(payload["id"], kind)
+                    index = next((i for i, item in enumerate(records) if item["id"] == result_id), None)
+                    if index is None:
+                        fail(f"no custom firewall {kind} with that ID")
+                    records[index] = payload
+                else:
+                    result_id = f"{kind}-{secrets.token_hex(8)}"
+                    records.append({**payload, "id": result_id})
+        else:
+            fail("unknown firewall operation")
+        state["firewall"] = policy
+        state["firewall"] = firewall_validate(state)
+        save_state(state)
+        view = firewall_view(state)
+    out({"ok": True, "id": result_id, "policy": view})
+
+
+def firewall_media_migration(state):
+    """Build a candidate state with the same legacy media port grants."""
+    if state.get("firewall", {}).get("mediaMigrated", False):
+        fail("legacy media access is already migrated")
+    policy = firewall_validate(state)
+    catalog = firewall_catalog()
+    services = catalog["services"] + policy["services"]
+    service_names = {item["name"].casefold() for item in services}
+    networks = {n["name"]: n for n in state.get("networks") or CATALOG.get("defaults", [])}
+    devices = sorted((d for d in state["devices"] if d.get("ip")), key=lambda d: d["mac"].lower())
+    clients = [d for d in devices if d.get("media") and not network_access(state, d["vlan"]).get("admin", True)]
+    current_services, current_rules = len(policy["services"]), len(policy["rules"])
+    for server in devices:
+        media = server.get("mediaServer")
+        if media is None:
+            continue
+        mac = server["mac"].lower()
+        key = mac.replace(":", "")
+        entries = [{"proto": proto, "ports": str(port)}
+                   for proto in ("tcp", "udp") for port in sorted(set(media.get(proto, [])))]
+        if not entries:
+            continue
+        entries = firewall_entries(entries)
+        entry_key = lambda values: sorted((item["proto"], item["ports"]) for item in values)
+        service = next((item for item in services if entry_key(item["entries"]) == entry_key(entries)), None)
+        if service is None:
+            service_id, label = f"legacy-media-{key}", f"{server['name']} media"
+            while label.casefold() in service_names:
+                label += " (legacy)"
+            service = {"id": service_id, "name": label, "entries": entries}
+            service_names.add(label.casefold())
+            services.append(service)
+            policy["services"].append(service)
+        allowed_networks = sorted(set(media.get("networks", [])) & networks.keys())
+        allowed_clients = [client["mac"].lower() for client in clients
+                           if client.get("mediaServers") is None or server["name"] in client["mediaServers"]]
+        if ((allowed_clients or allowed_networks) and networks[server["vlan"]].get("role") == "mgmt"
+                or any(networks[net].get("role") == "mgmt" for net in allowed_networks)):
+            fail(f"legacy media access for {server['name']} uses a protected management network")
+        for kind, identifiers in (("network", allowed_networks), ("device", allowed_clients)):
+            if not identifiers:
+                continue
+            policy["rules"].append({
+                "id": f"legacy-media-{key}-{kind}", "name": f"Allow {server['name']} media from {kind}s",
+                "action": "allow", "enabled": True, "log": False,
+                "source": {"type": kind, "ids": identifiers}, "destination": {"type": "device", "ids": [mac]},
+                "service": {"type": "serviceObject", "serviceId": service["id"]},
+            })
+    policy["mediaMigrated"] = True
+    candidate = {**state, "firewall": policy, "devices": [
+        {k: v for k, v in device.items() if k not in ("mediaServer", "mediaServers")} for device in state["devices"]
+    ]}
+    candidate["firewall"] = firewall_validate(candidate)
+    return candidate, policy["services"][current_services:], policy["rules"][current_rules:]
+
+
+def cmd_firewall_media_migration(a):
+    with Lock():
+        state = load_state()
+        revision = firewall_revision(state)
+        if a.revision is not None:
+            require_idle_apply()
+            if a.revision != revision:
+                fail("firewall settings changed; preview the migration again")
+        candidate, services, rules = firewall_media_migration(state)
+        if a.revision is not None:
+            save_state(candidate)
+    out({"ok": True, "revision": revision, "services": services, "rules": rules, "staged": a.revision is not None})
+
+
+# ------------------------------------------------------- manual port forwards
+def port_forward_records(state):
+    return firewall_list(state.get("portForwards", []), "port forwards", 64)
+
+
+def port_forward_reserved(state):
+    ports = set(CFG.get("portForwardReservedPorts", [68, 546] + ([41641] if TS_CFG.get("enable", True) else [])))
+    if service_states(state)["remote"]["enabled"]:
+        ingress = hs_resolve(state)["ingress"]
+        ports.update(ingress[method]["port"] for method in ("wireguard", "openvpn") if ingress[method]["enabled"])
+    return ports
+
+
+def port_forwards_validate(state, policy):
+    records = port_forward_records(state)
+    if not records:
+        return []
+    networks, devices = firewall_targets(state)
+    raw_devices = {d["mac"].lower(): d for d in state["devices"]}
+    services = {s["id"]: s for s in firewall_catalog()["services"] + policy["services"]}
+    reserved = port_forward_reserved(state)
+    seen, occupied, result = set(), {}, []
+    for raw in records:
+        forward = firewall_object(raw, "port forward")
+        key, name = forward["id"], forward["name"]
+        if key in seen:
+            fail("port forward IDs must be unique")
+        seen.add(key)
+        mac = raw.get("device")
+        if not isinstance(mac, str) or not MAC_RE.fullmatch(mac):
+            fail(f"{name}: choose a reserved IPv4 device by MAC")
+        if sum(d["mac"].lower() == mac for d in state["devices"]) > 1:
+            fail(f"{name}: the device MAC must have a unique reservation")
+        device = devices.get(mac)
+        if not device:
+            if network_access(state, raw_devices.get(mac, {}).get("vlan")):
+                vlan = raw_devices[mac]["vlan"]
+                if vlan not in networks:
+                    fail(f"{name}: port forwards cannot target the management network")
+            fail(f"{name}: choose a device with a valid IPv4 reservation")
+        if device["ip"].endswith(".1"):
+            fail(f"{name}: the router's address cannot be a port forward target")
+        if sum(d.get("ip") == device["ip"] for d in state["devices"]) > 1:
+            fail(f"{name}: the target IPv4 address must have a unique reservation")
+        enabled, confirmed = raw.get("enabled"), raw.get("confirmAdmin", False)
+        if type(enabled) is not bool or type(confirmed) is not bool:
+            fail(f"{name}: enabled and confirmAdmin must be booleans")
+        if resolve_access(networks[device["vlan"]]).get("admin") and not confirmed:
+            fail(f"{name}: explicitly confirm forwarding to a device on an admin network")
+        service = raw.get("service")
+        if not isinstance(service, dict):
+            fail(f"{name}: choose an app or port")
+        if service.get("type") == "serviceObject":
+            service_id = firewall_id(service.get("serviceId"), "app or port")
+            if service_id not in services:
+                fail(f"{name}: unknown app or port")
+            entries = services[service_id]["entries"]
+            service = {"type": "serviceObject", "serviceId": service_id}
+        elif service.get("type") == "custom":
+            entries = firewall_entries(service.get("entries"))
+            service = {"type": "custom", "entries": entries}
+        else:
+            fail(f"{name}: choose an app or specific ports")
+        if any("-" in e["ports"] for e in entries):
+            fail(f"{name}: port forwards require individual ports")
+        internal = {int(e["ports"]) for e in entries}
+        external = raw.get("externalPort")
+        if external is not None:
+            if type(external) is not int or not 1 <= external <= 65535:
+                fail(f"{name}: public port must be a whole number from 1 to 65535")
+            if len(internal) != 1:
+                fail(f"{name}: a custom public port requires a single device port")
+
+        pairs = {(proto, int(e["ports"])) for e in entries
+                 for proto in (("tcp", "udp") if e["proto"] == "both" else (e["proto"],))}
+        mappings = []
+        for proto, port in sorted(pairs, key=lambda pair: (pair[1], pair[0])):
+            public = external if external is not None else port
+            if public in reserved:
+                fail(f"{name}: public port {public} is reserved by the router or Remote access")
+            if enabled and public in occupied and occupied[public] != key:
+                other = next(f["name"] for f, _ in result if f["id"] == occupied[public])
+                fail(f"{name}: public port {public} is already used by {other}")
+            if enabled:
+                occupied[public] = key
+            mappings.append({"proto": proto, "publicPort": public, "devicePort": port,
+                             "ip": device["ip"], "network": device["vlan"]})
+        forward.update(device=mac, enabled=enabled, service=service)
+        if external is not None:
+            forward["externalPort"] = external
+        if confirmed:
+            forward["confirmAdmin"] = True
+        result.append((forward, mappings))
+    return result
+
+
+def port_forward_conflict(forwards):
+    ports = {m["publicPort"]: f["name"] for f, mappings in forwards if f["enabled"] for m in mappings}
+    for lease in parse_upnp():
+        if lease["ext_port"] in ports and (lease["expires"] is None or lease["expires"] > now()):
+            message = (f"UPnP lease {lease['proto']} {lease['ext_port']} to {lease['ip']}:{lease['int_port']}"
+                       f" holds the public port for {ports[lease['ext_port']]}")
+            return {"error": message, "lease": lease}
+    return None
+
+
+def require_unused_port_forward_target(state, mac):
+    names = [f["name"] for f in port_forward_records(state) if f["device"] == mac]
+    if names:
+        fail(f"remove this device from its port forwards first: {', '.join(names[:5])}")
+
+
+def port_forward_view(state, forwards):
+    networks, devices = firewall_targets(state)
+    applied = {entry["id"]: entry for entry in CFG.get("portForwardsApplied", [])}
+    return {
+        "revision": firewall_revision(state),
+        "forwards": [{**f, "mappings": mappings, "pending": applied.get(f["id"]) != {**f, "mappings": mappings}}
+                     for f, mappings in forwards],
+        "devices": [{"mac": mac, "name": d["name"], "ip": d["ip"], "label": networks[d["vlan"]].get("label") or d["vlan"],
+                     "admin": bool(resolve_access(networks[d["vlan"]]).get("admin"))}
+                    for mac, d in devices.items() if not d["ip"].endswith(".1")],
+        "services": firewall_catalog()["services"] + firewall_data(state)["services"],
+        "conflict": port_forward_conflict(forwards),
+    }
+
+
+def cmd_port_forwards(a):
+    state = load_state()
+    out({"ok": True, **port_forward_view(state, port_forwards_validate(state, firewall_validate(state)))})
+
+
+def cmd_port_forward_set(a):
+    request = parse_json_arg(a.json)
+    with Lock():
+        require_idle_apply()
+        state = load_state()
+        if request.get("revision") != firewall_revision(state):
+            fail("port forward settings changed; reload before editing")
+        records = {entry["id"]: entry for entry in port_forward_records(state)}
+        operation = request.get("operation")
+        if operation == "save":
+            raw = request.get("forward")
+            if not isinstance(raw, dict):
+                fail("expected a port forward object")
+            if "id" in raw:
+                key = firewall_id(raw["id"], "port forward")
+                if key not in records:
+                    fail("no port forward with that ID")
+            else:
+                key = f"forward-{secrets.token_hex(8)}"
+            records[key] = {**raw, "id": key}
+        elif operation == "delete":
+            key = firewall_id(request.get("id"), "port forward")
+            if key not in records:
+                fail("no port forward with that ID")
+            del records[key]
+        else:
+            fail("unknown port forward operation")
+        state["portForwards"] = list(records.values())
+        validated = port_forwards_validate(state, firewall_validate(state))
+        if validated:
+            state["portForwards"] = [forward for forward, _ in validated]
+        else:
+            state.pop("portForwards")
+        save_state(state)
+        view = port_forward_view(state, validated)
+    out({"ok": True, **view})
 
 
 # ---------------------------------------------------------------- apply
@@ -929,17 +1510,30 @@ def log(msg):
         f.write(f"[{dt.datetime.now().strftime('%H:%M:%S')}] {msg}\n")
 
 
+def state_hash():
+    return git("hash-object", "--", STATE_NAME).stdout.strip()
+
+
 def cmd_apply_start(a):
-    st = read_json(APPLY_STATUS, {}) or {}
-    if st.get("state") in ("running", "confirm"):
-        fail(f"an apply is already {st['state']}")
-    git_ready()
-    if not state_dirty():
-        fail("nothing to apply")
-    os.makedirs(DATA_DIR, exist_ok=True)
-    open(APPLY_LOG, "w").close()
-    changes = describe_change(head_state(), load_state())
-    set_apply(state="running", started=now(), finished=None, deadline=None, changes=changes, message="Starting…")
+    with Lock():
+        require_idle_apply()
+        git_ready()
+        if not state_dirty():
+            fail("nothing to apply")
+        state = load_state()
+        forwards = port_forwards_validate(state, firewall_validate(state))
+        conflict = port_forward_conflict(forwards)
+        if conflict:
+            out({"ok": False, **conflict})
+            return
+        tiers = configured_dns_tiers(state)
+        stale = sorted(d["name"] for d in state["devices"] if d.get("dnsTier") is not None and d["dnsTier"] not in tiers)
+        if stale:
+            fail(f"pick a defined DNS tier for {', '.join(stale)}")
+        changes = describe_change(head_state(), state)
+        open(APPLY_LOG, "w").close()
+        set_apply(state="running", started=now(), finished=None, deadline=None, changes=changes,
+                  stateHash=state_hash(), message="Starting…")
     self_cmd = self_exe() + ["apply-run"]
     if os.environ.get("HELIOS_NO_SYSTEMD"):
         subprocess.Popen(self_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -951,6 +1545,9 @@ def cmd_apply_start(a):
 
 def cmd_apply_run(a):
     try:
+        st = read_json(APPLY_STATUS, {}) or {}
+        if st.get("state") != "running" or st.get("stateHash") != state_hash():
+            raise RuntimeError("pending settings changed before the rebuild started")
         git("add", STATE_NAME)  # flakes only see tracked files
         log("nixos-rebuild switch …")
         rebuild = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch"))
@@ -989,37 +1586,48 @@ def cmd_apply_run(a):
 
 
 def cmd_confirm(a):
-    st = read_json(APPLY_STATUS, {}) or {}
-    if st.get("state") != "confirm":
-        fail("nothing waiting for confirmation")
-    run(["systemctl", "stop", "helios-autorollback.timer"])
-    changes = st.get("changes") or ["Update"]
-    msg = changes[0] if len(changes) == 1 else f"{changes[0]} (+{len(changes) - 1} more)"
-    git("add", STATE_NAME)
-    git("commit", "-q", "-m", msg, "-m", "\n".join(changes), check=False)
-    log("Confirmed and committed.")
-    set_apply(state="done", finished=now(), deadline=None, message="Applied")
+    with Lock():
+        st = read_json(APPLY_STATUS, {}) or {}
+        if st.get("state") != "confirm":
+            fail("nothing waiting for confirmation")
+        if st.get("stateHash") and st["stateHash"] != state_hash():
+            fail("settings changed after the rebuild; roll back and apply again")
+        changes = st.get("changes") or ["Update"]
+        msg = changes[0] if len(changes) == 1 else f"{changes[0]} (+{len(changes) - 1} more)"
+        git("commit", "-q", "-m", msg, "-m", "\n".join(changes), "--", STATE_NAME)
+        log("Confirmed and committed.")
+        set_apply(state="done", finished=now(), deadline=None, message="Applied")
+        run(["systemctl", "stop", "helios-autorollback.timer"])
     out({"ok": True, "state": "done"})
 
 
 def cmd_rollback(a):
-    log("Rolling back to the previous system generation …" + (" (not confirmed in time)" if a.auto else ""))
-    rb = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch")) + ["--rollback"]
-    with open(APPLY_LOG, "a") as f:
-        subprocess.run(rb, stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
-    git("checkout", "HEAD", "--", STATE_NAME, check=False)
-    try:
-        log(adguard_sync())
-    except Exception as e:  # noqa: BLE001
-        log(f"AdGuard sync skipped: {e}")
-    try:
-        log(printers_cleanup())
-    except Exception as e:  # noqa: BLE001
-        log(f"Printer cleanup skipped: {e}")
-    set_apply(state="rolledback", finished=now(), deadline=None,
-              message="Rolled back automatically" if a.auto else "Rolled back")
-    if not a.auto:
-        run(["systemctl", "stop", "helios-autorollback.timer"])
+    with Lock():
+        current = (read_json(APPLY_STATUS, {}) or {}).get("state")
+        if a.auto and current != "confirm":
+            out({"ok": True, "state": current})
+            return
+        if current == "running":
+            fail("wait for the rebuild before rolling back")
+        log("Rolling back to the previous system generation …" + (" (not confirmed in time)" if a.auto else ""))
+        rb = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch")) + ["--rollback"]
+        with open(APPLY_LOG, "a") as f:
+            result = subprocess.run(rb, stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+        if result.returncode:
+            fail("rollback failed; see the apply log")
+        git("checkout", "HEAD", "--", STATE_NAME)
+        try:
+            log(adguard_sync())
+        except Exception as e:  # noqa: BLE001
+            log(f"AdGuard sync skipped: {e}")
+        try:
+            log(printers_cleanup())
+        except Exception as e:  # noqa: BLE001
+            log(f"Printer cleanup skipped: {e}")
+        set_apply(state="rolledback", finished=now(), deadline=None,
+                  message="Rolled back automatically" if a.auto else "Rolled back")
+        if not a.auto:
+            run(["systemctl", "stop", "helios-autorollback.timer"])
     out({"ok": True, "state": "rolledback"})
 
 
@@ -1036,10 +1644,9 @@ def cmd_apply_status(a):
 
 
 def cmd_apply_dismiss(a):
-    st = read_json(APPLY_STATUS, {}) or {}
-    if st.get("state") in ("running", "confirm"):
-        fail("still in progress")
-    write_json(APPLY_STATUS, {})
+    with Lock():
+        require_idle_apply()
+        write_json(APPLY_STATUS, {})
     out({"ok": True})
 
 
@@ -1713,6 +2320,17 @@ def dns_tier_settings(state):
             "networkPorts": DNS_CONFIG.get("networkPorts", {}), "adminGateway": admin_gateway}
 
 
+def device_dns_settings(state):
+    dns = dns_tier_settings(state)
+    networks = state.get("networks") or CATALOG.get("defaults", [])
+    return {
+        "deviceOverrides": DNS_CONFIG.get("deviceOverrides", False),
+        "tiers": dns["tiers"],
+        "networkTiers": {n["name"]: n.get("dnsTier") or dns["siteNetworkTiers"].get(n["name"], "default")
+                         for n in networks},
+    }
+
+
 def save_dns_tier(state, data):
     tier, resolver = data.get("id"), data.get("resolver")
     label = data.get("label")
@@ -1758,6 +2376,7 @@ def cmd_podman_tier_remove(a):
         networks = state.get("networks") or CATALOG.get("defaults", [])
         used = [n["name"] for n in networks if n.get("dnsTier") == a.id]
         used += [name for name, tier in site.items() if tier == a.id]
+        used += [f"device {d['name']}" for d in state["devices"] if d.get("dnsTier") == a.id]
         if used:
             fail(f"reassign this DNS tier first ({', '.join(sorted(set(used)))})")
         del tiers[a.id]
@@ -1770,7 +2389,7 @@ def cmd_podman_tier_remove(a):
 def cmd_podman(a):
     services = podman_services()
     state = load_state()
-    used_tiers = set((DNS_CONFIG.get("networkTiers") or {}).values())
+    used_tiers = set((DNS_CONFIG.get("networkTiers") or {}).values()) | set((DNS_CONFIG.get("deviceTiers") or {}).values())
     applied_tiers = DNS_CONFIG.get("tiers", {})
     resolvers = DNS_CONFIG.get("resolvers", {})
     providers = sorted({applied_tiers[tier]["resolver"] for tier in used_tiers
@@ -2282,6 +2901,7 @@ def cmd_status(a):
         "hostname": CFG.get("hostName") or socket.gethostname(),
         "domain": CFG.get("domain"),
         "reservedNames": CFG.get("reservedNames", []),
+        "firewall": {"policy": CFG.get("firewallPolicy", False)},
         "solarWind": {"enabled": bool(SW.get("enable")), "exposure": SW.get("exposure"), "url": sw_public_url(),
                       "configured": os.path.exists(SW_ENV)},
         "uptime": float(up[0]) if up else None,
@@ -2607,7 +3227,8 @@ def cmd_upnp(a):
         m["blocked"] = upnp_blocked(s, m)
     out({"ok": True, "enabled": s["upnp"]["enabled"], "mappings": maps,
          "blockedDevices": s["upnp"].get("blockedDevices", []), "blockedPorts": s["upnp"].get("blockedPorts", []),
-         "networks": [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", [])) if resolve_access(n).get("upnp")]})
+         "networks": [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", []))
+                      if n.get("role") != "mgmt" and resolve_access(n).get("upnp")]})
 
 
 def cmd_upnp_clear(a):
@@ -5419,6 +6040,17 @@ def main():
     x.add_argument("--up")
     x.add_argument("--upnp", choices=["on", "off"])
     x.set_defaults(fn=cmd_settings_set)
+    sub.add_parser("firewall-policy").set_defaults(fn=cmd_firewall_policy)
+    sub.add_parser("port-forwards").set_defaults(fn=cmd_port_forwards)
+    x = sub.add_parser("port-forward-set")
+    x.add_argument("json")
+    x.set_defaults(fn=cmd_port_forward_set)
+    x = sub.add_parser("firewall-policy-set")
+    x.add_argument("json")
+    x.set_defaults(fn=cmd_firewall_policy_set)
+    x = sub.add_parser("firewall-media-migration")
+    x.add_argument("--revision", help="stage the migration using the revision returned by preview")
+    x.set_defaults(fn=cmd_firewall_media_migration)
     sub.add_parser("pending").set_defaults(fn=cmd_pending)
     sub.add_parser("discard").set_defaults(fn=cmd_discard)
     x = sub.add_parser("restore")

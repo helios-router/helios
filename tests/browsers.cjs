@@ -2,7 +2,7 @@
 //   NODE_PATH=<dir with node_modules/playwright> node tests/browsers.cjs <demo-url> <out-dir> [firefox,webkit,chromium]
 // e.g. tests/demo.sh 8765 &  then  node tests/browsers.cjs http://127.0.0.1:8765/photosphere/index.html /tmp/shots firefox
 // For each engine, at phone and desktop size: every page loads without JS errors,
-// the page dropdown shows (and navigates) on phones, the tab rows show on desktops.
+// the bottom tab bar shows (and navigates) on phones, the tab rows show on desktops.
 // Screenshots of every page go to <out-dir>/<engine>-<size>-<tab>.png.
 "use strict";
 const pw = require("playwright");
@@ -13,6 +13,181 @@ const [url, outDir, list = "firefox,webkit"] = process.argv.slice(2);
 if (!url || !outDir) { console.error("usage: node tests/browsers.cjs <demo-url> <out-dir> [engines]"); process.exit(2); }
 fs.mkdirSync(outDir, { recursive: true });
 const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1366, height: 900 } };
+const CATEGORIES = {
+  overview: [],
+  devices: ["hardware"],
+  networks: ["filtering", "qos"],
+  firewall: [],
+  remote: [],
+  traffic: ["history"],
+  notifications: ["printing", "advanced"],
+};
+const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "notifications"];
+// Phones: the bottom bar has the first four; the rest are under More
+const MORE = ["remote", "traffic", "notifications"];
+
+async function checkFirewall(page, size) {
+  const button = name => page.getByRole("button", { name, exact: true });
+  const heading = name => page.getByRole("heading", { name, exact: true });
+  const row = page.getByRole("row").filter({ hasText: "Allow pluto (IoT) → titan (Trusted)" });
+  const ruleRow = page.getByRole("row").filter({ hasText: "Browser test service" });
+  // Basic/Advanced is a two-button switch in the section bar
+  const toggleMode = async () => {
+    const on = await page.locator('#category-mode button[data-mode="advanced"]').getAttribute("aria-pressed") === "true";
+    await page.locator(`#category-mode button[data-mode="${on ? "basic" : "advanced"}"]`).click();
+  };
+  // The full pending list opens from the header pill
+  const openPending = async () => { if (await page.locator("#pending").isHidden()) await page.locator("#head-pending").click(); };
+  const navigate = async tab => {
+    await page.locator(`#${size === "phone" ? "bottom-tabs" : "tabs"} a[data-tab="${tab}"]`).click();
+    await page.waitForURL(current => current.hash === "#" + tab);
+  };
+  await navigate("devices");
+  const familyDevice = page.getByRole("row").filter({ has: page.getByRole("link", { name: "Firewall for europa", exact: true }) });
+  const dnsCell = (label, source) => familyDevice.locator('td[data-label="DNS tier"]').filter({ hasText: label }).filter({ hasText: source });
+  await dnsCell("Family", "Inherited").waitFor();
+  for (const [tier, label, source] of [["default", "Default", "Device override"], ["", "Family", "Inherited"]]) {
+    await familyDevice.getByRole("button", { name: "Edit", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "Edit europa" });
+    const picker = editor.getByRole("combobox", { name: "DNS tier", exact: true });
+    await picker.getByRole("option", { name: "Inherit from network (Family)", exact: true }).waitFor({ state: "attached" });
+    await picker.selectOption(tier);
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await dnsCell(label, source).waitFor();
+  }
+  for (const [device, badge] of [["pluto", "Media"], ["titan", "Media server"]]) {
+    const deviceRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: `Firewall for ${device}`, exact: true }) });
+    await deviceRow.getByRole("button", { name: "Edit", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: `Edit ${device}` });
+    if (await editor.getByRole("checkbox", { name: /media (device|client|server)/i }).count())
+      throw new Error("the device editor still has legacy media toggles");
+    await editor.getByRole("textbox", { name: "Notes", exact: true }).fill("Updated device notes");
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await deviceRow.getByText("Updated device notes", { exact: true }).waitFor();
+    await deviceRow.getByText(badge, { exact: true }).waitFor();
+  }
+  await openPending();
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+  await page.locator("#pending").waitFor({ state: "hidden" });
+  await navigate("firewall");
+  await heading("Rules").waitFor();
+  const sections = page.getByRole("navigation", { name: "Firewall sections" });
+  const verifySections = async expected => {
+    const labels = await sections.getByRole("link").allTextContents();
+    if (labels.join() !== expected.join()) throw new Error(`Firewall sub-tabs: ${labels.join(", ")}`);
+  };
+  const shared = ["Rules", "UPnP & Port Forwarding"];
+  await verifySections(shared);   // Filtering lives under Networks now
+  await page.goto(url + "#firewall/services");
+  await page.waitForURL(current => current.hash === "#firewall/rules");
+  const serviceCard = page.locator("#view section").filter({ has: heading("Apps & ports") });
+  await serviceCard.getByRole("button", { name: "+ Add an app or port", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Sidebar test service");
+  await page.getByLabel("Port or range", { exact: true }).fill("8090");
+  await button("Save app or port").click();
+  await serviceCard.getByRole("button", { name: "Edit Sidebar test service", exact: true }).click();
+  await page.getByLabel("Port or range", { exact: true }).fill("8091");
+  await button("Save app or port").click();
+  await serviceCard.getByText("8091/tcp", { exact: true }).waitFor();
+  await serviceCard.getByRole("button", { name: "Delete Sidebar test service", exact: true }).click();
+  await button("Delete app or port").click();
+  await serviceCard.getByText("Sidebar test service", { exact: true }).waitFor({ state: "hidden" });
+  await sections.getByRole("link", { name: shared[1], exact: true }).click();
+  await page.getByRole("columnheader", { name: "Device port" }).waitFor();
+  await heading("Blocked").waitFor();
+  await toggleMode();
+  await page.getByRole("columnheader", { name: "Device port" }).waitFor({ state: "hidden" });
+  if (!page.url().endsWith("#firewall/forwarding")) throw new Error("switching modes left the UPnP page");
+  await page.getByRole("columnheader", { name: "Public port" }).waitFor();
+  await button("Close").first().waitFor();
+  await verifySections(shared);
+  await heading("Port forwards").waitFor();
+  await button("Add port forward").click();
+  const forwardEditor = page.getByRole("dialog", { name: "New port forward" });
+  await forwardEditor.getByLabel("Name", { exact: true }).fill("Browser test forward");
+  await forwardEditor.getByLabel("Device", { exact: true }).selectOption("ac:f1:08:7b:3e:55");
+  await forwardEditor.getByLabel("Device port", { exact: true }).fill("7451");
+  await forwardEditor.getByLabel("Public port (optional)", { exact: true }).fill("3074");
+  await button("Save port forward").click();
+  await page.getByText("Browser test forward", { exact: true }).waitFor();
+  await page.locator("#head-apply").click();
+  const conflict = page.getByRole("dialog", { name: "UPnP lease holds a public port" });
+  await conflict.getByText(/UPnP lease UDP 3074/).waitFor();
+  await conflict.getByRole("button", { name: "Close lease", exact: true }).click();
+  await conflict.waitFor({ state: "hidden" });
+  await button("Edit Browser test forward").click();
+  const editForward = page.getByRole("dialog", { name: "Edit port forward" });
+  await editForward.getByLabel("Public port (optional)", { exact: true }).fill("443");
+  await button("Save port forward").click();
+  await editForward.waitFor({ state: "hidden" });
+  await page.getByText(/443\/tcp to 7451/).waitFor();
+  await button("Disable Browser test forward").click();
+  await button("Enable Browser test forward").waitFor();
+  await toggleMode();
+  const forwardRow = page.getByRole("row").filter({ hasText: "Browser test forward" });
+  await forwardRow.getByRole("button", { name: "Enable Browser test forward" }).waitFor();
+  await forwardRow.getByRole("button", { name: "Delete Browser test forward" }).click();
+  await button("Delete port forward").click();
+  await forwardRow.waitFor({ state: "hidden" });
+  await toggleMode();
+  await sections.getByRole("link", { name: "Rules", exact: true }).click();
+  await heading("Add a rule").waitFor();
+  await heading("What each device can reach").waitFor();
+  await page.getByLabel("From", { exact: true }).selectOption("device:ac:f1:08:7b:3e:55");
+  await page.getByLabel("To", { exact: true }).selectOption("device:11:22:33:44:55:66");
+  await page.locator(".firewall-preview").getByText(/can open connections to titan/).waitFor();
+  await button("Block").click();
+  await page.locator(".firewall-preview").getByText(/can't open connections to titan/).waitFor();
+  await button("Allow").click();
+  await button("+ Add an app or port").click();
+  const serviceDialog = page.getByRole("dialog", { name: "New app or port" });
+  await serviceDialog.getByLabel("Name").fill("Browser test service");
+  await serviceDialog.getByLabel("Port or range").fill("8100-8000");
+  await button("Save app or port").click();
+  await serviceDialog.getByRole("alert").waitFor();
+  await serviceDialog.getByLabel("Port or range").fill("8000-8100");
+  await button("Save app or port").click();
+  await page.getByLabel("App or port", { exact: true }).locator('option:checked').filter({ hasText: "Browser test service" }).waitFor({ state: "attached" });
+  await button("Add rule").click();
+  await openPending();
+  await page.locator("#pending").getByText("Add app or port Browser test service", { exact: true }).waitFor();
+  await toggleMode();
+  if (!page.url().endsWith("#firewall/rules")) throw new Error("switching modes left the Rules page");
+  await ruleRow.getByText("Pending apply", { exact: true }).waitFor();
+  const moveButton = ruleRow.getByRole("button", { name: /^Move .* up$/ });
+  await moveButton.focus();
+  await moveButton.press("Enter");
+  await page.locator(".firewall-advanced table tbody tr").nth(1).filter({ hasText: "Browser test service" }).waitFor();
+  if (await row.count() !== 1) throw new Error("the rule is missing its selected endpoints");
+  await navigate("devices");
+  await page.getByRole("link", { name: "Firewall for pluto", exact: true }).click();
+  await heading("Outgoing").waitFor();
+  await page.getByText(/Allow titan .*Browser test service/).waitFor();
+  await page.goto(url + "#firewall/filtering");
+  await heading("AdGuard Home").waitFor();
+  if (!page.url().endsWith("#filtering")) throw new Error("the old Firewall Filtering link did not redirect");
+  await toggleMode();
+  await page.waitForURL(current => current.hash === "#networks");
+  await page.goto(url + "#firewall/rules");
+  await heading("Add a rule").waitFor();
+  await toggleMode();
+  await page.goto(url + "#upnp");
+  await page.getByText("UPnP & NAT-PMP", { exact: true }).waitFor();
+  if (!page.url().endsWith("#firewall/forwarding")) throw new Error("the old UPnP link did not redirect");
+  await navigate("firewall");
+  await page.locator("#head-apply").click();
+  await button("Keep changes").click();
+  await ruleRow.waitFor();
+  await ruleRow.getByText("Pending apply", { exact: true }).waitFor({ state: "hidden" });
+  await ruleRow.getByRole("button", { name: /^Delete / }).click();
+  await button("Delete rule").click();
+  await ruleRow.waitFor({ state: "hidden" });
+  await openPending();
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+  await ruleRow.waitFor();
+}
 
 async function run(engine, size) {
   const browser = await pw[engine].launch();
@@ -28,38 +203,100 @@ async function run(engine, size) {
 
   await page.goto(url + "#overview", { waitUntil: "load" });
   await page.waitForSelector("#view .tile, #view .card", { timeout: 10000 }).catch(() => fail("overview never rendered"));
-  const menu = await page.$eval("#tab-menu", el => ({ display: getComputedStyle(el).display, options: el.options.length }));
+  const bar = await page.$eval("#bottom-tabs", el => getComputedStyle(el).display);
   const tabs = await page.$eval("#tabs", el => getComputedStyle(el).display);
   if (size === "phone") {
-    if (menu.display === "none") fail("page dropdown hidden on a phone");
-    if (menu.options < 7) fail(`page dropdown has only ${menu.options} entries`);
+    if (bar === "none") fail("bottom tab bar hidden on a phone");
     if (tabs !== "none") fail("tab rows still shown on a phone");
-    await page.selectOption("#tab-menu", "devices").catch(e => fail(`can't pick from the dropdown: ${e.message}`));
-    await page.waitForFunction(() => location.hash === "#devices", null, { timeout: 3000 }).catch(() => fail("dropdown didn't navigate"));
+    await page.locator('#bottom-tabs a[data-tab="devices"]').click().catch(e => fail(`can't use the bottom tab bar: ${e.message}`));
+    await page.waitForFunction(() => location.hash === "#devices", null, { timeout: 3000 }).catch(() => fail("bottom tab bar didn't navigate"));
+    await page.locator('#bottom-tabs a[data-tab="more"]').click();
+    await page.getByRole("link", { name: "Activity & history", exact: true }).click()
+      .catch(e => fail(`More doesn't list Activity & history: ${e.message}`));
+    await page.waitForFunction(() => location.hash === "#history", null, { timeout: 3000 }).catch(() => fail("More didn't navigate"));
   } else {
-    if (menu.display !== "none") fail("page dropdown shown on a desktop");
+    if (bar !== "none") fail("bottom tab bar shown on a desktop");
     if (tabs === "none") fail("tab rows hidden on a desktop");
   }
   // Header: the title must not collide with any tab or button
   const overlap = await page.evaluate(() => {
     const b = document.querySelector(".brand").getBoundingClientRect();
-    return [...document.querySelectorAll("#tabs a, #tab-menu, .head-tools button")].filter(e => e.offsetParent).some(e => {
+    return [...document.querySelectorAll("#tabs a, .head-tools button")].filter(e => e.offsetParent).some(e => {
       const r = e.getBoundingClientRect(); return r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top; });
   });
   if (overlap) fail("header title overlaps the tabs");
   if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) fail("page scrolls sideways");
 
-  const all = await page.$$eval("#tab-menu option", os => os.map(o => o.value));
-  for (const tab of all) {
+  // Remote access shows once the services list says it is on
+  await page.waitForFunction(() => !document.querySelector('#tabs a[data-tab="remote"]').hidden, null, { timeout: 5000 }).catch(() => {});
+  const categories = await page.$$eval("#tabs a", links => links.filter(a => !a.hidden).map(a => a.dataset.tab));
+  if (categories.join() !== Object.keys(CATEGORIES).join()) fail(`tabs list ${categories.join(", ")}`);
+  const all = Object.entries(CATEGORIES).flatMap(([category, sections]) => [category, ...sections].map(tab => ({ category, tab })));
+  for (const { category, tab } of all) {
     const before = errors.length;
     await page.goto(`${url}#${tab}`);
     await page.waitForTimeout(900);
-    const filled = await page.$eval("#view", el => el.children.length > 0 && !el.querySelector(".loading"));
+    const filled = await page.$eval("#view", el => el.firstElementChild?.children.length > 0 && !el.querySelector(".loading"));
     if (!filled) fail(`${tab}: nothing rendered`);
+    if (await page.locator("#bottom-tabs a.active").getAttribute("data-tab") !== (MORE.includes(category) ? "more" : category) ||
+        await page.locator("#tabs a.active").getAttribute("data-tab") !== category)
+      fail(`${tab}: wrong category selected`);
+    if (tab !== category && await page.locator('#category-sections [aria-current="page"]').getAttribute("href") !== "#" + tab)
+      fail(`${tab}: wrong sub-tab selected`);
+    if (await page.locator("#category-mode").isVisible() !== ADVANCED_CATEGORIES.includes(category))
+      fail(`${tab}: unexpected visibility for the Basic/Advanced switch`);
+    const heading = name => page.getByRole("heading", { name, exact: true });
+    if (tab === "overview") {
+      for (const title of ["Internet throughput", "Networks", "QoS & UPnP"]) {
+        if (await heading(title).count()) fail(`overview repeats the ${title} page`);
+      }
+      const traffic = page.getByRole("link", { name: /^Live traffic/ });
+      const ports = page.getByRole("link", { name: /open ports?/ });
+      if (await traffic.getAttribute("href") !== "#traffic" || await ports.getAttribute("href") !== "#firewall/forwarding")
+        fail("overview: traffic and UPnP status links point to the wrong pages");
+    }
+    if (tab === "advanced" && await heading("Backups").count()) fail("advanced duplicates the History Backups card");
+    if (tab === "history") {
+      const backups = page.locator("#view section").filter({ has: heading("Backups") });
+      await backups.getByRole("button", { name: "Back up now", exact: true }).click();
+      await page.getByText("Nothing changed since the last backup", { exact: true }).waitFor();
+    }
     if (errors.length > before) fail(`${tab}: ${errors.slice(before).join(" | ")}`);
+    if (tab === "networks") {
+      const tiers = page.locator("section").filter({ has: page.getByRole("heading", { name: "DNS tiers", exact: true }) });
+      const row = tiers.getByRole("row").filter({ has: page.getByRole("cell", { name: "Default", exact: true }) });
+      const link = row.getByRole("link", { name: /Open AdGuard/ });
+      if (await link.count() !== 1 || await link.getAttribute("href") !== "http://10.20.0.1:3000/") {
+        fail("networks: Default DNS tier does not link to the shared AdGuard dashboard");
+      }
+    }
     await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true });
     res.pages++;
   }
+  page.setDefaultTimeout(10000);
+  try {
+    const mode = which => page.locator(`#category-mode button[data-mode="${which}"]`);
+    if (await page.locator("#adv-btn").count()) fail("the gear button is back; Basic/Advanced lives in the section bar");
+    await mode("basic").click();
+    await page.waitForURL(current => current.hash === "#notifications");
+    await page.locator("#category-sections").waitFor({ state: "hidden" });
+    if (await mode("basic").getAttribute("aria-pressed") !== "true" || await mode("advanced").getAttribute("aria-pressed") !== "false")
+      fail("switching to Basic left the switch out of sync");
+    await page.goto(url + "#notifications");
+    await mode("advanced").click();
+    await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
+    if (await mode("advanced").getAttribute("aria-pressed") !== "true") fail("switching to Advanced left the switch out of sync");
+    await mode("basic").click();
+    await page.goto(url + "#networks");
+    await page.getByRole("navigation", { name: "Networks sections" }).getByRole("link", { name: "Internet & QoS", exact: true }).click();
+    await page.waitForURL(current => current.hash === "#qos");
+    await page.goto(url + "#printing");
+    await page.getByRole("heading", { name: "Advanced setting" }).waitFor();
+    await mode("advanced").click();
+    await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
+  } catch (error) { fail(`category navigation: ${error.message}`); }
+  await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
+  if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
   await browser.close();
   return res;
 }

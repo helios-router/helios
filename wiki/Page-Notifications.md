@@ -1,6 +1,6 @@
 # Notifications
 
-The Notifications tab sets up and tests push notifications from the router to your phone. HeliOS runs its own notification server (ntfy) on the router. Your phone subscribes to it with the free ntfy app, and the router posts messages when something needs your attention. (Inside HeliOS this feature is called Solar Wind.)
+The Notifications section (System tab) sets up and tests push notifications from the router to your phone. HeliOS runs its own notification server (ntfy) on the router. Your phone subscribes to it with the free ntfy app, and the router posts messages when something needs your attention. (Inside HeliOS this feature is called Solar Wind.)
 
 Related pages: [Overview](Page-Overview), [Hardware](Page-Hardware) (UPS alerts).
 

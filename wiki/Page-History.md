@@ -1,4 +1,4 @@
-# History tab
+# Activity & history (Insights)
 
 History answers three questions: what changed on the router and when (and can I go back), has the internet gone down, and is my configuration backed up. It has no settings of its own other than **Restore** and **Back up now**.
 

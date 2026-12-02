@@ -2,7 +2,7 @@
 
 Remote access lets you use your home internet connection, with your DNS filtering, from anywhere. It runs in a separate container on the router (internally called Heliosphere, address 10.60.0.2). The firewall treats that container as a filtered network: internet only, DNS through the router's filter, and **never your home networks** unless you allow specific ones per way in.
 
-This is an **advanced** tab (see [Header and navigation](Page-Header-and-Navigation)) and appears only when the Remote access service is on. If it is off, the tab shows a card with a **Turn on** button; turning it on is a pending change and the software is downloaded at the next Apply.
+Remote access is its own top tab (see [Header and navigation](Page-Header-and-Navigation)). It is not an advanced page, and it appears only when the Remote access service is on. If it is off, the tab shows a card with a **Turn on** button; turning it on is a pending change and the software is downloaded at the next Apply.
 
 Design notes for contributors are in `docs/heliosphere.md`.
 

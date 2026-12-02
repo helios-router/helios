@@ -1,8 +1,20 @@
-# UPnP tab
+# UPnP & Port Forwarding
 
-UPnP and NAT-PMP let an app or game on your network ask the router to open a port to the internet for it, without you setting up port forwarding by hand (consoles, video calls, torrent clients, some cameras). The convenience has a cost: any device that can ask can open a door to itself, including a compromised one. This tab shows what is open, lets you close it, and lets you block devices or ports for good.
+UPnP and NAT-PMP let an app or game on your network ask the router to open a port to the internet for it, without you setting up port forwarding by hand (consoles, video calls, torrent clients, some cameras). The convenience has a cost: any device that can ask can open a door to itself, including a compromised one. This page (Firewall -> UPnP & Port Forwarding) shows what is open, lets you close it, and lets you block devices or ports for good.
 
 Defaults: UPnP is **on**, but only networks that have the "UPnP" access option (see [Networks](Page-Networks)) can use it. Devices on other networks can never open ports. The router's own remote access container (Heliosphere) can never use it either.
+
+Open **Firewall → UPnP & Port Forwarding**. Basic shows open ports, the UPnP switch, and the close controls. Advanced adds mapping details and the device and port block lists. Old `#upnp` links open this page.
+
+## Manual port forwards
+
+Choose **Add port forward**, name it, and select a device with a fixed IPv4 reservation. Choose an Apps & ports entry or enter individual TCP or UDP ports. Leave the public port blank to use the device's port numbers. Set a different public port when the selection contains a single device port.
+
+Apply to open an enabled forward. Applying after disabling or deleting it closes its open connections as well. Enabled forwards reserve their public ports from UPnP for both protocols. If an active UPnP lease already holds the port, Apply identifies it and offers **Close lease**. Close the lease, then apply again.
+
+The management network is excluded. Forwarding to a device on another admin network requires explicit confirmation. WAN DHCP ports and enabled WAN access ports for Tailscale, WireGuard, and OpenVPN are reserved. A forward can reuse a LAN-only router port such as 22 or 443. Remove a device's forwards before moving or forgetting it, and remove references to an Apps & ports entry before deleting it.
+
+Manual forwards accept IPv4 connections arriving on WAN. LAN hairpin access, IPv6 pinholes, and port ranges are follow-ups.
 
 ## Toolbar
 
@@ -18,12 +30,12 @@ The page reloads every 10 seconds (it skips a refresh while a dialog is open or 
 
 | Column | Meaning |
 |---|---|
-| Device | The device's name if you have named it in [Devices](Page-Devices); otherwise "Unnamed device". A **blocked** badge appears if the device or port is on the block list (hover for why). Under the name: the device's IP address. |
+| Device | The device's name if you have named it in [Devices](Page-Devices). Other entries show "Unnamed device". A **blocked** badge appears for entries on the block list. Advanced also shows the IP address. |
 | Protocol | TCP or UDP. |
 | Public port | The port opened on the internet side. |
-| Device port | The port on the device it forwards to. |
-| Requested by | The description the app gave when it asked, or a dash. |
-| Expires | "in 59m" and so on if the app asked for a lease time, or "Until reboot". |
+| Device port | The port on the device it forwards to (Advanced). |
+| Requested by | The description the app gave when it asked, or a dash (Advanced). |
+| Expires | "in 59m" and so on if the app asked for a lease time, or "Until reboot" (Advanced). |
 
 Empty table text: "No open ports right now." or "UPnP is off."
 
@@ -32,8 +44,8 @@ Row buttons:
 | Button | Effect |
 |---|---|
 | **Close** | Removes that one mapping immediately. The app may ask again. Not a pending change. |
-| **Block device** | Only shown for named devices. Confirm, then the device is added to the block list and everything it has open is closed now. The block itself is a pending change; it becomes permanent at Apply. |
-| **Block port** | Blocks that public port number for all devices (same confirm and behaviour). |
+| **Block device** | In Advanced, for named devices. Confirm to add the device to the block list and close its open mappings immediately. Apply to keep the block. |
+| **Block port** | In Advanced, blocks that public port number for all devices. |
 
 ## Blocked card
 

@@ -1,8 +1,10 @@
-# Networks (Advanced)
+# Networks
 
-This tab is shown only in Advanced mode (gear button), under the Devices tab. It defines your networks: each one is a VLAN with its own subnet, a role, and a set of access switches that decide what devices on it may do. Everything the firewall, DHCP and DNS do per network is generated from this list.
+This is the Networks tab. It defines your networks: each one is a VLAN with its own subnet, a role, and a set of access switches that decide what devices on it may do. Everything the firewall, DHCP and DNS do per network is generated from this list.
 
-Related pages: [Devices](Page-Devices), [Hardware](Page-Hardware) (which switch ports carry which network), [Filtering](Page-Filtering).
+Related pages: [Devices](Page-Devices), [Hardware](Page-Hardware) (which switch ports carry which network), [DNS & filtering](Page-Filtering) (Advanced), [Internet & QoS](Page-QoS), [Firewall](Page-Firewall).
+
+The Networks tab has three sections: Networks (this page), DNS & filtering (Advanced) and Internet & QoS.
 
 ## Default networks
 
@@ -39,12 +41,12 @@ A grid of networks: rows are where connections start, columns are where they go.
 | Symbol | Meaning |
 | --- | --- |
 | tick | The row's network may open connections to the column's network. |
-| TVs | It may not, except to devices marked "Media device" (the row has "Cast to TVs" on). |
+| TVs | The row has "Cast to TVs" on and may reach existing casting targets. |
 | dash | Not allowed. |
 | dot | Same network. |
 | Internet column | Tick if the network has internet access. |
 
-The note under the grid adds that admin networks and Tailscale can also manage the router, and that media servers add their own exceptions (see [Devices](Page-Devices)).
+Admin networks and Tailscale can also manage the router. Use **Firewall** to manage service access between networks.
 
 ## The editor
 
@@ -76,7 +78,7 @@ Rules enforced when saving:
 
 ## DNS tiers
 
-The **DNS tiers** card manages resolvers shared across networks. Use **Open AdGuard** in the network list or tier card to configure an active instance. Saving a network with a new tier stages both changes together. Apply activates them.
+The **DNS tiers** card manages resolvers shared across networks. Use **Open AdGuard** in the network list or tier card to configure an active instance. The **Default** row links to the shared AdGuard dashboard. Saving a network with a new tier stages both changes together. Apply activates them.
 
 Each network has a DNS port based on its VLAN ID. For example, VLAN 20 uses DNS port 5320, and its AdGuard admin URL uses port 3020. VLAN 40 uses 5340 and 3040. VLAN clients can query their own port over TCP or UDP. DHCP and IPv6 router advertisements continue to use standard DNS port 53. The AdGuard URL is restricted to router admins. Public-provider tiers have a DNS port.
 
@@ -108,7 +110,7 @@ Each switch is turned into firewall, DNS or discovery settings at the next Apply
 | mDNS | Joins mDNS reflection between networks that have it, for printer discovery and casting. Reflecting leaks local names into the network, so only enable it where that is wanted. |
 | Printing | May use the router's print server (port 631). |
 | UPnP | Devices may open ports with UPnP or NAT-PMP. |
-| Cast to TVs | May reach devices marked "Media device" on other networks. |
+| Cast to TVs | May reach existing casting targets on other networks. |
 | Forced NTP | Hard-coded time servers are redirected to the router. |
 | On tailnet | The network is advertised as a Tailscale subnet route (if enabled in the site configuration). |
 | Restrict unnamed | If "Restrict unnamed devices" is turned on in [Devices](Page-Devices), unnamed devices on this network get filtered internet only. |

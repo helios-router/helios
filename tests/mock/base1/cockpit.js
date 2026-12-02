@@ -65,6 +65,150 @@
   // Roles + default networks: the real pkgs/networks.json (demo.sh serves it next to the page)
   const CAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../networks.json", false); x.send(); return JSON.parse(x.responseText); })();
   let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
+  const firewallCatalog = (() => { const x = new XMLHttpRequest(); x.open("GET", "../firewall-catalog.json", false); x.send(); return JSON.parse(x.responseText); })();
+  const selector = (type, id) => ({ type, ids: id ? [id] : [] });
+  let firewallDraft = { services: [], portForwards: [], rules: [
+    { id: "media-access", name: "Allow Jellyfin", action: "allow", enabled: true, log: false,
+      source: selector("group", "tv"), destination: selector("device", devices[0].mac), service: { type: "serviceObject", serviceId: "jellyfin" } },
+    { id: "iot-egress", name: "Block IoT egress", action: "block", enabled: true, log: false,
+      source: selector("network", "iot"), destination: selector("wan"), service: { type: "any" } },
+  ] };
+  let firewallApplied = structuredClone(firewallDraft);
+  let firewallActive = firewallApplied, firewallRevision = 0, firewallNextId = 0;
+  const forwardServices = () => [...firewallCatalog.services, ...firewallDraft.services];
+  const forwardDevices = () => devices.flatMap(d => {
+    const network = networks.find(n => n.name === d.vlan && n.role !== "mgmt");
+    return d.ip && network ? [{ mac: d.mac, name: d.name, ip: d.ip, label: network.label, admin: access(network).admin }] : [];
+  });
+  function forwardMappings(f) {
+    const d = forwardDevices().find(d => d.mac === f.device);
+    const entries = f.service.type === "custom" ? f.service.entries :
+      forwardServices().find(s => s.id === f.service.serviceId)?.entries;
+    return (entries || []).flatMap(e => (e.proto === "both" ? ["tcp", "udp"] : [e.proto]).map(proto =>
+      ({ proto, publicPort: f.externalPort ?? Number(e.ports), devicePort: Number(e.ports), ip: d?.ip })));
+  }
+  function forwardConflict() {
+    for (const f of firewallDraft.portForwards.filter(f => f.enabled)) {
+      const lease = upnpMaps.find(lease => forwardMappings(f).some(m => m.publicPort === lease.ext_port));
+      if (lease) return { error: `UPnP lease ${lease.proto} ${lease.ext_port} to ${lease.ip}:${lease.int_port} holds the public port for ${f.name}`, lease };
+    }
+    return null;
+  }
+  function portForwardsView() {
+    return { ok: true, revision: firewallRevision, services: forwardServices(), devices: forwardDevices(), conflict: forwardConflict(),
+      forwards: firewallDraft.portForwards.map(f => ({ ...f, mappings: forwardMappings(f),
+        pending: JSON.stringify(f) !== JSON.stringify(firewallActive.portForwards.find(a => a.id === f.id)) })) };
+  }
+  function editPortForward({ revision, operation, forward, id }) {
+    const fail = error => ({ ok: false, error });
+    if (["running", "confirm"].includes(apply.state)) return fail("Finish applying changes before editing port forwards.");
+    if (revision !== firewallRevision) return fail("Port forward settings changed. Reload before editing.");
+    const list = firewallDraft.portForwards;
+    if (operation === "save") {
+      const { name, device, service, externalPort, enabled, confirmAdmin } = forward;
+      const target = forwardDevices().find(d => d.mac === device);
+      if (!target || !name.trim()) return fail("Enter a name and choose a reserved device.");
+      if (target.admin && !confirmAdmin) return fail("Confirm forwarding to this admin device.");
+      if (forward.id && !list.some(f => f.id === forward.id)) return fail("No such forward.");
+      id = forward.id || `port-forward-${++firewallNextId}`;
+      const item = { id, name: name.trim(), device, service, enabled };
+      if (externalPort != null) item.externalPort = externalPort;
+      if (confirmAdmin) item.confirmAdmin = true;
+      const mappings = forwardMappings(item);
+      if (!mappings.length || mappings.some(m => !Number.isInteger(m.devicePort) || m.devicePort < 1 || m.devicePort > 65535))
+        return fail("Choose individual device ports from 1 to 65535.");
+      if (externalPort != null && (new Set(mappings.map(m => m.devicePort)).size !== 1 ||
+          !Number.isInteger(externalPort) || externalPort < 1 || externalPort > 65535))
+        return fail("A custom public port requires a single device port.");
+      const ports = mappings.map(m => m.publicPort);
+      const reserved = [68, 546, 41641];
+      if (svcOn("remote")) {
+        const { wireguard, openvpn } = remote.ingress;
+        if (wireguard.enabled) reserved.push(wireguard.port);
+        if (openvpn.enabled) reserved.push(openvpn.port);
+      }
+      if (ports.some(port => reserved.includes(port))) return fail("That public port is reserved by the router or Remote access.");
+      const other = list.find(f => f.id !== id && f.enabled && forwardMappings(f).some(m => ports.includes(m.publicPort)));
+      if (enabled && other) return fail(`That public port is already used by ${other.name}.`);
+      const index = list.findIndex(f => f.id === id);
+      if (index < 0) list.push(item); else list[index] = item;
+    } else if (operation === "delete") {
+      if (!list.some(f => f.id === id)) return fail("No such forward.");
+      firewallDraft.portForwards = list.filter(f => f.id !== id);
+    } else return fail("Unknown port forward operation.");
+    firewallRevision++;
+    return portForwardsView();
+  }
+  function firewallView() {
+    return { revision: firewallRevision, groups: firewallCatalog.groups, networks: networks.map(netView),
+      devices: devices.filter(d => d.ip).map(d => ({ mac: d.mac, name: d.name, vlan: d.vlan, groups: d.media ? ["tv"] : [] })),
+      rules: firewallDraft.rules, services: [...firewallCatalog.services, ...firewallDraft.services],
+      appliedRules: firewallActive.rules, appliedServices: [...firewallCatalog.services, ...firewallActive.services] };
+  }
+  function editFirewall({ revision, operation, rule, service, id, ids }) {
+    const fail = error => ({ ok: false, error });
+    if (["running", "confirm"].includes(apply.state)) return fail("Finish applying changes before editing the firewall.");
+    if (revision !== firewallRevision) return fail("Firewall settings changed. Reopen this page to reload the latest changes.");
+    const { rules, services } = firewallDraft;
+    switch (operation) {
+      case "save-rule": {
+        const index = rules.findIndex(r => r.id === rule.id);
+        if (rule.id && index < 0) return fail("This rule no longer exists.");
+        id = rule.id || `rule-${++firewallNextId}`;
+        rules.splice(index < 0 ? rules.length : index, index < 0 ? 0 : 1, { ...rule, id });
+        break;
+      }
+      case "reorder-rules": {
+        const byId = new Map(rules.map(r => [r.id, r]));
+        if (ids.length !== rules.length || new Set(ids).size !== rules.length || ids.some(key => !byId.has(key)))
+          return fail("The new order must include every rule once.");
+        firewallDraft.rules = ids.map(key => byId.get(key));
+        break;
+      }
+      case "delete-rule":
+        firewallDraft.rules = rules.filter(r => r.id !== id);
+        break;
+      case "save-service": {
+        const index = services.findIndex(s => s.id === service.id);
+        if (service.id && index < 0) return fail("This service is unavailable for editing.");
+        if ([...firewallCatalog.services, ...services].some(s => s.id !== service.id && s.name.toLowerCase() === service.name.toLowerCase()))
+          return fail("A service already has that name.");
+        id = service.id || `service-${++firewallNextId}`;
+        services.splice(index < 0 ? services.length : index, index < 0 ? 0 : 1, { ...service, id, builtin: false });
+        break;
+      }
+      case "delete-service":
+        if (rules.some(r => r.service.serviceId === id)) return fail("Remove this service from its firewall rules before deleting it.");
+        if (firewallDraft.portForwards.some(f => f.service.serviceId === id)) return fail("Remove this app from its port forwards first.");
+        firewallDraft.services = services.filter(s => s.id !== id);
+        break;
+      default:
+        return fail("Unknown firewall operation.");
+    }
+    firewallRevision++;
+    return { ok: true, id, policy: firewallView() };
+  }
+  function firewallChanges() {
+    const changes = [];
+    for (const [collection, label] of [["services", "app or port"], ["rules", "firewall rule"], ["portForwards", "port forward"]]) {
+      const before = new Map(firewallApplied[collection].map(item => [item.id, item]));
+      for (const item of firewallDraft[collection]) {
+        const old = before.get(item.id);
+        if (JSON.stringify(old) !== JSON.stringify(item)) changes.push(`${old ? "Edit" : "Add"} ${label} ${item.name}`);
+        before.delete(item.id);
+      }
+      for (const item of before.values()) changes.push(`Remove ${label} ${item.name}`);
+    }
+    const retained = (from, other) => from.filter(rule => other.some(r => r.id === rule.id)).map(rule => rule.id).join(",");
+    if (retained(firewallDraft.rules, firewallApplied.rules) !== retained(firewallApplied.rules, firewallDraft.rules))
+      changes.push("Reorder firewall rules");
+    return changes;
+  }
+  function resetFirewallDraft() {
+    firewallDraft = structuredClone(firewallApplied);
+    firewallActive = firewallApplied;
+    firewallRevision++;
+  }
   const dnsPresets = { default: { label: "Default", resolver: "adguard", web: 3000 },
     family: { label: "Family", resolver: "adguard", web: 3001 },
     kids: { label: "Kids", resolver: "adguard", web: 3002 },
@@ -316,7 +460,7 @@
     const od = Object.fromEntries(committed.map(d => [d.mac, d])), nd = Object.fromEntries(devices.map(d => [d.mac, d]));
     for (const [m, d] of Object.entries(nd)) {
       if (!od[m]) msgs.push(`Add ${d.name} (${d.vlan}, ${d.profile})`);
-      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
+      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "dnsTier", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
     }
     for (const [m, d] of Object.entries(od)) if (!nd[m]) msgs.push(`Remove ${d.name}`);
     const on = Object.fromEntries(networks0.map(n => [n.name, n])), nn = Object.fromEntries(networks.map(n => [n.name, n]));
@@ -355,7 +499,7 @@
     if (JSON.stringify(lwState0) !== JSON.stringify(lwState)) msgs.push(Object.keys(lwState).length ? "Change AI log triage settings" : "AI log triage: back to defaults");
     if (JSON.stringify(maint0) !== JSON.stringify(maint)) msgs.push(maint.rebootWindow.enabled ? `Reboot window: ${maint.rebootWindow.days.join(", ")} ${maint.rebootWindow.time}` : "Reboot window off");
     if (restrictUnnamed !== restrictUnnamed0) msgs.push(`Restrict unnamed devices: ${restrictUnnamed ? "on" : "off"}`);
-    return msgs.concat(remoteChanges());
+    return msgs.concat(remoteChanges(), firewallChanges());
   }
   const tin = (rate, sent, avg, peak, drops, ecn) => ({ threshold_rate: rate, sent_bytes: sent, sent_packets: Math.round(sent / 900), drops, ecn_mark: ecn, ack_drops: 0, peak_delay_us: peak, avg_delay_us: avg, base_delay_us: 6, sparse_flows: 2, bulk_flows: 1, backlog_bytes: 0 });
 
@@ -368,7 +512,7 @@
         const list = devicesOut();
         const counts = Object.fromEntries(networks.map(n => [n.name, 0]));
         list.filter(d => d.online).forEach(d => counts[d.lease_vlan]++);
-        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"],
+        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"], firewall: { policy: true, demo: true },
           solarWind: { enabled: true, exposure: "proxy", url: "https://alerts.example.com", configured: true }, uptime: 86400 * 6 + 3600 * 4 + 1260, load: [0.42, 0.37, 0.31], memory: { total: 8.2e9, used: 3.1e9 },
           wan: { ifname: "wan", up: true, ipv4: "98.42.17.201/22", ipv6: "2600:6c50:7f:1a::1/128", gateway: "98.42.16.1" },
           uplink: { state: "up", since: outages[2].up_at, last_outage: outages[2], outages_24h: 1 },
@@ -381,6 +525,10 @@
           qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
           pending: changes().length > 0, apply };
       }
+      case "firewall-policy": return { ok: true, ...firewallView() };
+      case "firewall-policy-set": return editFirewall(JSON.parse(rest[0]));
+      case "port-forwards": return portForwardsView();
+      case "port-forward-set": return editPortForward(JSON.parse(rest[0]));
       case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10, dns: dnsSettings() };
       case "network-set": {
         const d = JSON.parse(rest[0]), from = d.from || d.name, old = networks.find(n => n.name === from);
@@ -559,6 +707,8 @@
       case "devices": {
         const qn = networks.filter(n => access(n).quarantine).map(n => n.name), armed = restrictUnnamed && devices.some(d => access(networks.find(n => n.name === d.vlan) || networks[0]).admin);
         return { ok: true, devices: devicesOut().map(d => ({ ...d, restricted: armed && !d.known && qn.includes(d.lease_vlan || d.vlan) })), dirty: changes().length > 0,
+          dns: { deviceOverrides: true, tiers: { ...dnsPresets, ...dnsTiers },
+            networkTiers: Object.fromEntries(networks.map(n => [n.name, n.dnsTier || dnsSite[n.name] || "default"])) },
           restrictUnnamed: { enabled: restrictUnnamed, armed, waitingForAdmin: restrictUnnamed && !armed, networks: qn }, profiles: profiles.map(({ name, label, desc }) => ({ name, label, desc })) };
       }
       case "profiles": return { ok: true, settings: PCAT.settings, dirty: changes().length > 0,
@@ -589,12 +739,23 @@
         const net = { trusted: "10.20.0", family: "10.30.0", iot: "10.40.0", strict: "10.50.0", mgmt: "10.99.0" }[d.vlan];
         let ip = ex && ex.vlan === d.vlan ? ex.ip : null;
         for (let i = 20; !ip && i < 100; i++) if (!devices.find(x => x.ip === `${net}.${i}`)) ip = `${net}.${i}`;
-        const nd = { mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media: !!d.media && !access(networks.find(n => n.name === d.vlan)).admin, notes: d.notes || "" };
-        if (nd.media && Array.isArray(d.mediaServers)) { if (!d.mediaServers.length) return { ok: false, error: "pick at least one media server, or allow all of them" }; nd.mediaServers = [...d.mediaServers]; }
-        else if (ex) delete ex.mediaServers;
+        const media = !!(d.media ?? ex?.media) && !access(networks.find(n => n.name === d.vlan)).admin;
+        const nd = { ...ex, mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media, notes: d.notes || "" };
+        if (d.dnsTier === null) delete nd.dnsTier;
+        else if (Object.hasOwn(d, "dnsTier")) {
+          if (!Object.hasOwn({ ...dnsPresets, ...dnsTiers }, d.dnsTier)) return { ok: false, error: "unknown DNS tier" };
+          nd.dnsTier = d.dnsTier;
+        }
+        if (!media || d.mediaServers === null) delete nd.mediaServers;
+        else if (Array.isArray(d.mediaServers)) {
+          if (!d.mediaServers.length) return { ok: false, error: "pick at least one media server, or allow all of them" };
+          nd.mediaServers = [...d.mediaServers];
+        }
         if (d.mediaServer && !d.mediaServer.tcp.length && !d.mediaServer.udp.length) return { ok: false, error: "a media server needs at least one port" };
-        if (d.mediaServer) nd.mediaServer = d.mediaServer; else if (ex) delete ex.mediaServer;
-        if (ex) Object.assign(ex, nd); else devices.push(nd);
+        if (d.mediaServer) nd.mediaServer = d.mediaServer;
+        else if (Object.hasOwn(d, "mediaServer")) delete nd.mediaServer;
+        if (ex) devices[devices.indexOf(ex)] = nd;
+        else devices.push(nd);
         return { ok: true, device: nd, dirty: true };
       }
       case "device-remove": { const i = devices.findIndex(x => x.mac === rest[0]); devices.splice(i, 1); return { ok: true }; }
@@ -610,15 +771,23 @@
         return { ok: true };
       }
       case "pending": { const c = changes(); return { ok: true, dirty: c.length > 0, changes: c, apply }; }
-      case "discard": dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
-      case "apply-start": apply = { state: "running", started: t, changes: changes() }; setTimeout(() => { apply = { ...apply, state: "confirm", deadline: T() + 120 }; }, 2500); return { ok: true };
+      case "discard": resetFirewallDraft(); dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
+      case "apply-start":
+        if (["running", "confirm"].includes(apply.state)) return { ok: false, error: "Apply already in progress." };
+        if (forwardConflict()) return { ok: false, ...forwardConflict() };
+        apply = { state: "running", started: t, changes: changes() };
+        setTimeout(() => {
+          firewallActive = structuredClone(firewallDraft);
+          apply = { ...apply, state: "confirm", deadline: T() + 120 };
+        }, 2500);
+        return { ok: true };
       case "apply-status": return { ok: true, apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined }, log: [
         "[10:41:02] nixos-rebuild switch …", "building the system configuration...", "these 4 derivations will be built:",
         "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
         "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
         ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] };
-      case "confirm": dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
-      case "rollback": apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
+      case "confirm": firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
+      case "rollback": resetFirewallDraft(); apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
       case "apply-dismiss": apply = {}; return { ok: true };
       case "counters": {
         const dt = t - lastT; lastT = t;
@@ -697,7 +866,8 @@
       case "podman-tier-set": return saveDemoTier(JSON.parse(rest[0]));
       case "podman-tier-remove": {
         const [id] = rest;
-        if (networks.some(n => n.dnsTier === id || dnsSite[n.name] === id)) return { ok: false, error: "Reassign this DNS tier first" };
+        if (networks.some(n => n.dnsTier === id || dnsSite[n.name] === id) || devices.some(d => d.dnsTier === id))
+          return { ok: false, error: "Reassign this DNS tier first" };
         delete dnsTiers[id];
         return { ok: true, dirty: true };
       }
@@ -777,7 +947,7 @@
         const why = m => { const bd = (upnp.blockedDevices || []).find(n => ipName[m.ip] === n); if (bd) return `device ${bd} is blocked`;
           const bp = (upnp.blockedPorts || []).find(p_ => { const [lo, hi] = p_.split("-").map(Number); return m.ext_port >= lo && m.ext_port <= (hi || lo); }); return bp ? `port ${bp} is blocked` : null; };
         return { ok: true, enabled: upnp.enabled, blockedDevices: upnp.blockedDevices || [], blockedPorts: upnp.blockedPorts || [],
-          networks: networks.filter(n => access(n).upnp).map(n => n.name),
+          networks: networks.filter(n => n.role !== "mgmt" && access(n).upnp).map(n => n.name),
           mappings: upnp.enabled ? upnpMaps.map(m => ({ ...m, device: ipName[m.ip] || null, blocked: why(m) })) : [] };
       }
       case "upnp-clear": { const n = upnpMaps.length; upnpMaps = []; return { ok: true, removed: n }; }
@@ -877,7 +1047,7 @@
   function spawn(args, opts) {
     let stdin = "";
     const p = new Promise(res => setTimeout(() => {   // .input() is called synchronously, before this fires
-      if (!args[0].endsWith("helios-ctl")) return res("");
+      if (!args[0].endsWith("helios-ctl") && !args[0].endsWith("helios-admin")) return res("");
       Promise.resolve(solctl(args.slice(1), stdin)).then(r => res(JSON.stringify(r)));
     }, 30));
     p.input = data => { stdin += data; return p; };

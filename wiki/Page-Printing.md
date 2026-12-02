@@ -1,6 +1,6 @@
-# Printing tab
+# Printing (System, Advanced)
 
-An optional print server (CUPS) running in Podman on the router. It shares USB and network printers with the networks you choose, and announces them so phones, tablets and computers find them on their own (AirPrint / IPP). This is an **advanced** tab (see [Header and navigation](Page-Header-and-Navigation)), and it only appears when the Print server service is on.
+An optional print server (CUPS) running in Podman on the router. It shares USB and network printers with the networks you choose, and announces them so phones, tablets and computers find them on their own (AirPrint / IPP). It is under **System -> Printing**, an advanced section (switch to Advanced; see [Header and navigation](Page-Header-and-Navigation)), and it only appears when the Print server service is on.
 
 ## If the print server is off
 

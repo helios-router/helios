@@ -2,7 +2,9 @@
 
 The Devices tab lists every device HeliOS knows about: devices you have named, and devices that have a DHCP lease but have not been named yet. Naming a device gives it a fixed IP address, a filtering profile, a local name (`name.home.arpa`, using your configured domain) and optional media permissions.
 
-Related pages: [Networks](Page-Networks) (Advanced), [Filtering](Page-Filtering) (Advanced), [Overview](Page-Overview).
+Related pages: [Networks](Page-Networks), [DNS & filtering](Page-Filtering) (Advanced), [Firewall](Page-Firewall), [Overview](Page-Overview).
+
+In the Devices tab, this page is the Clients section. Hardware (Advanced) is next to it.
 
 ## How a device gets on the list
 
@@ -50,13 +52,15 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 | Column | Meaning |
 | --- | --- |
 | Pause button | Only on named devices whose network has internet access. A green play icon means the device has internet; a red pause icon means it is paused. Clicking toggles it immediately (see Pause below). |
-| Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname). Unnamed devices show their hostname in italics and "Not named yet". |
+| Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname), and the MAC address under that. Unnamed devices show their hostname in italics and "Not named yet". |
 | Network | The network pill. If a named device is currently leasing on a different network than the one you reserved for it, a line "reserved on <network>" shows in amber. |
-| IP address | The current IP. Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
-| MAC | The hardware address. |
+| Address | The current IP. Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
 | Filtering | The label of the device's filtering profile. For unnamed devices this always shows the "default" profile's label, even if their network has a different default profile (see Gotchas). |
+| DNS tier | The tier the device uses, with "Inherited" (it follows its network) or "Device override" underneath. The tier is the device's own if set, otherwise its network's, otherwise Default. |
 | Seen | "Now" if online, otherwise how long ago the lease started, or a dash. |
 | Edit / Name it | Opens the editor. |
+
+On a phone, each device is a card with the same information, labelled per field.
 
 ### Badges
 
@@ -65,8 +69,8 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 | NEW | Not named yet. |
 | PAUSED | The device is cut off from the internet and other networks (see Pause). |
 | RESTRICTED | Unnamed, and the restriction above is active for its network. |
-| Media | Marked as a media device (TV, streaming stick, speaker). |
-| Media server | Marked as a media server. Hover to see its ports. |
+| Media / Casting | An existing media client or casting target. |
+| Media server | An existing media server awaiting migration. Hover to see its ports. |
 
 ### Pause
 
@@ -83,11 +87,11 @@ Open it with **Name it** (unnamed device) or **Edit** (named). Saving runs `heli
 | Name | Lowercase letters, digits and dashes, up to 32 characters, starting with a letter or digit. Must be unique among devices and cannot start with `net-` (reserved for network defaults). The router's own name and `heliosphere` are left out of the suggestions, but saving does not check for them, so avoid using them. The device answers as `name.<your domain>` from every network. Under the field are one-click name suggestions: planets and moons for most networks, Kuiper-belt objects for networks whose role uses that theme (IoT and Mgmt by default). |
 | Network | Which network the device belongs to. The fixed IP is reserved on this network. |
 | Filtering profile | One of your profiles (see [Filtering](Page-Filtering)). New devices start with their network's default profile, or "default" if none is set. Changing the network on a new device changes the preselected profile only while you have not picked one yourself. |
-| Media device | Not shown on admin networks (they already reach everything). For TVs, streaming sticks, consoles and speakers. A media device can reach media servers and phones on casting-enabled networks can reach it. If any media servers exist you can choose "every media server, including future ones" or "only these". |
-| Media server | For a device that runs Plex, Jellyfin, Emby, a music server or similar. Media devices may reach it on the ports you list, and nothing else of theirs can reach it. |
-| TCP ports / UDP ports | Up to 16 each, 1-65535. A server needs at least one port. Preset buttons fill common ports (Jellyfin, Emby, Plex, Navidrome, Lyrion, Audiobookshelf, MPD, HDHomeRun, Channels DVR, Tvheadend). |
-| Whole networks that may use it too | Entire networks that may reach the server's ports, such as Family so phones and laptops can stream. Networks that already reach everything are not listed. |
+| DNS tier | **Inherit from network** (the default) follows the network's tier from [Networks](Page-Networks). **Default** or any other tier overrides it for this device only, even when the network uses another tier. The filtering profile applies while the device uses the Default tier; other tiers use their own resolver settings. A tier assigned to a device cannot be deleted until you change the device. |
+| Firewall groups | Groups whose firewall rules apply to this device. |
 | Notes | Free text, up to 200 characters. |
+
+Manage stream access in **Firewall** using a service profile and an allow rule from the client to the server. Use **Firewall → Advanced → Rules → Preview media migration** to carry existing media grants into the rule list. Editing a device's name, profile or notes preserves its existing media settings.
 
 Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget device**.
 
@@ -101,6 +105,7 @@ Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget devi
 - `/etc/hosts` (read by AdGuard Home) gets `name.<domain>` for each device.
 - The firewall gets the media pinholes and the `media_clients` set.
 - AdGuard Home gets one client per device carrying its profile (synced right after the rebuild).
+- A device with its own DNS tier is matched by network and MAC address, over IPv4 and IPv6. Its DNS on port 53, to the router or to a resolver it hard-codes, and on its network's published DNS port goes to that tier. A tier that filters also blocks DNS-over-TLS, known DNS-over-HTTPS resolvers and WARP for that device, even on a network that doesn't filter. A device that picks Default on a filtered network keeps the network's protections. Lookups already in flight when the tier changes stop getting answers from the old tier; the next lookup uses the new one.
 
 ## Gotchas
 
@@ -114,5 +119,5 @@ Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget devi
 
 - Page: `viewDevices` (`pkgs/photosphere/photosphere.js:556`), editor `editDevice` (`:676`), presets `MEDIA_PRESETS` (`:654`).
 - Backend: `cmd_devices` (`pkgs/helios-ctl.py:414`), `cmd_device_set` (`:501`), `cmd_device_remove` (`:570`), `cmd_block` (`:779`), `cmd_restrict_unnamed` (`:462`), `restrict_status` (`:451`).
-- State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `profile`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`) and `restrictUnnamed`.
+- State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `profile`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`, `dnsTier`) and `restrictUnnamed`.
 - Router side: DHCP reservations and `/etc/hosts` in `modules/galileo.nix`; pause set, media pinholes and restriction chains in `modules/heliopause.nix`.

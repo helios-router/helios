@@ -31,6 +31,8 @@ let
 in
 {
   helios.internal.helios-ctl = helios-ctl;
+  # helios-ctl as root for the admin while signed in to Cockpit (admin-session.nix)
+  helios.admin.session = { user = cfg.admin.user; command = "${helios-ctl}/bin/helios-ctl"; };
 
   environment.systemPackages = [ helios-ctl photosphere ];
   systemd.tmpfiles.rules = [ "d /var/lib/helios 0750 root root -" ];
@@ -46,6 +48,29 @@ in
       "https://${cfg.hostName}.${cfg.domain}:9090"
     ];
   };
+
+  # Cockpit's own menu, trimmed to what HeliOS doesn't cover (Logs, Services, Terminal).
+  # Hidden pages still open by URL. Keys come from each package's manifest.json.
+  environment.etc."cockpit/systemd.override.json".text = builtins.toJSON { menu.index = null; };   # Overview
+  environment.etc."cockpit/users.override.json".text = builtins.toJSON { menu.index = null; };     # Accounts
+  environment.etc."cockpit/kdump.override.json".text = builtins.toJSON { tools.index = null; };    # Kernel dump
+  # HeliOS colours and name in Cockpit's shell and sign-in page (served without
+  # sign-in, so nothing private goes here)
+  environment.etc."cockpit/branding/apple-touch-icon.png".source = ../pkgs/photosphere/helios-icon.png;
+  environment.etc."cockpit/branding/branding.css".text = ''
+    :root {
+      --ct-color-host-accent: #0066cc;
+      --pf-t--global--color--brand--default: #0066cc;
+      --pf-t--global--color--brand--hover: #004080;
+    }
+    .pf-v6-theme-dark {
+      --ct-color-host-accent: #73bcf7;
+      --pf-t--global--color--brand--default: #73bcf7;
+      --pf-t--global--color--brand--hover: #a6d6fb;
+    }
+    #brand::before { content: "HeliOS"; }
+    #badge { background-image: url("apple-touch-icon.png"); background-size: contain; background-repeat: no-repeat; width: 72px; height: 72px; }
+  '';
 
   # Outage monitor: two missed checks in a row = outage; logged for History and
   # announced on Solar Wind (aurora) once the internet is back.

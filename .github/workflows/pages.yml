@@ -1,0 +1,45 @@
+# Publishes the Photosphere demo (tests/build-pages.sh: UI, mock backend, sample
+# data) to the gh-pages branch, which GitHub Pages serves, on every push to main
+# that changes it. Edits made on gh-pages by hand are overwritten.
+name: Demo
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pkgs/photosphere/**"
+      - "tests/mock/**"
+      - "tests/build-pages.sh"
+      - "pkgs/networks.json"
+      - "pkgs/profiles.json"
+      - "pkgs/services.json"
+      - "pkgs/logwatch-models.json"
+      - "pkgs/drivers.json"
+      - "pkgs/firewall-catalog.json"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+permissions: {}
+concurrency: { group: pages, cancel-in-progress: false }
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build the demo
+        run: tests/build-pages.sh "$RUNNER_TEMP/demo"
+      - name: Push it to gh-pages
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git clone --depth 1 --branch gh-pages "https://x-access-token:${TOKEN}@github.com/${REPO}.git" "$RUNNER_TEMP/pages"
+          rsync -a --delete --exclude .git "$RUNNER_TEMP/demo/" "$RUNNER_TEMP/pages/"
+          cd "$RUNNER_TEMP/pages"
+          git add -A
+          git diff --cached --quiet && { echo "Demo already up to date"; exit 0; }
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Demo from ${REPO}@${SHA}"
+          git push

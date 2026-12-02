@@ -21,21 +21,24 @@ trap 'rm -rf "$web"' EXIT
 
 ln -s "$repo/pkgs/photosphere" "$web/photosphere"
 ln -s "$repo/tests/mock/base1" "$web/base1"
+# A stand-in for Cockpit's shell (left menu, top bar) around Photosphere
+ln -s "$repo/tests/mock/shell.html" "$web/shell.html"
 # The mock reads the real catalogs
-for f in networks profiles services logwatch-models drivers; do
+for f in networks profiles services logwatch-models drivers firewall-catalog; do
   ln -s "$repo/pkgs/$f.json" "$web/$f.json"
 done
 
-echo "Photosphere demo: http://127.0.0.1:$port/photosphere/index.html"
+echo "Photosphere demo: http://127.0.0.1:$port/shell.html   (as it looks inside Cockpit)"
+echo "  Photosphere alone: http://127.0.0.1:$port/photosphere/index.html"
 if [ "$bind" = 0.0.0.0 ]; then
   for ip in $(hostname -I 2>/dev/null || ip -4 -o addr show scope global | awk '{sub("/.*", "", $4); print $4}'); do
     case "$ip" in *:*) continue ;; esac
-    echo "  on your phone:   http://$ip:$port/photosphere/index.html"
+    echo "  on your phone:   http://$ip:$port/shell.html"
   done
   echo "  (if it doesn't load, allow TCP $port in this computer's firewall)"
 fi
-echo "Tabs: #overview #devices #networks #filtering #printing #hardware #remote #traffic #qos #upnp #notifications #history #advanced"
-echo "Advanced tabs show after the gear button at the top right.  Ctrl-C to stop."
+echo "Tabs: #overview #devices #networks #firewall #remote #traffic (Insights) #notifications (System); also #hardware #filtering #qos #history #printing #advanced #more"
+echo "Advanced pages show after switching Basic/Advanced in a section bar.  Ctrl-C to stop."
 cd "$web"
 # Like `python3 -m http.server`, but never cached, so the browser always shows the current files
 python3 - "$port" "$bind" <<'PY'

@@ -22,6 +22,11 @@ network's connections must not cross between them, while real ones from the
 internet still arrive; an unrelated connection must not notice a reload; and a
 spoofed packet copying another network's open connection must not get through.
 
+DNS tiers: per-device overrides win over the VLAN's tier for port 53 (IPv4 and
+IPv6, UDP and TCP, to the router or hard-coded elsewhere) and the published
+VLAN alias; a query riding a redirect from before the override changed gets no
+answer from the old tier; the anti-bypass rules follow a device's filtering tier.
+
 Needs root (CI): it turns on IP forwarding in its namespaces.
   sudo python3 -I tests/netns/firewall.py result/
 Exit status 0 = every check passed. Never touches the host's own network.
@@ -385,8 +390,149 @@ def related(res):
     stop_traffic()
 
 
+# A stand-in for each tier's listener on the router: answers "<word>-<tier>"
+TIER = r"""
+import socket, sys, threading
+tier, port = sys.argv[1].encode(), int(sys.argv[2])
+def answer(d):
+    return b"".join(w + b"-" + tier + b"\n" for w in d.split())
+u = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+u.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+u.bind(("::", port))
+def udp():
+    while True:
+        d, a = u.recvfrom(4096)
+        u.sendto(answer(d), a)
+def conn(c):
+    for line in c.makefile("rb"):
+        c.sendall(answer(line))
+threading.Thread(target=udp, daemon=True).start()
+t = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+t.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+t.bind(("::", port))
+t.listen(16)
+while True:
+    threading.Thread(target=conn, args=(t.accept()[0],), daemon=True).start()
+"""
+TIER_PORTS = {"default": 53, "family": 5354, "kids": 5355, "strict": 5356}
+listeners = []
+
+
+def ask(client, proto, host, port, msg):
+    """One query on a new connection: the tier that answered, or None"""
+    cli = Peer(client, "connect", proto, host, port).say(msg)
+    return next((line[0].split("-", 1)[1] for line in cli.lines() if line[0].startswith(msg + "-")), None)
+
+
+def dns(res):
+    for tier, port in TIER_PORTS.items():
+        listeners.append(subprocess.Popen([PY, "-I", os.path.join(TMP, "tier.py"), tier, str(port)]))
+    time.sleep(0.5)
+    # family tablet: router (IPv4, IPv6), the published family alias, a resolver it hard-codes
+    queries = [("udp", "10.30.0.1", 53), ("tcp", "10.30.0.1", 53), ("udp", "fd30::1", 53), ("tcp", "fd30::1", 53),
+               ("udp", "10.30.0.1", 5330), ("tcp", "fd30::1", 5330), ("udp", NET, 53), ("tcp", NET6, 53)]
+    expect = {"base": "default", "dns-device": "kids", "dns-network": "strict", "dns-network-default": "default"}
+    for variant, tier in expect.items():
+        load(variant)
+        for n, (proto, host, port) in enumerate(queries):
+            got = ask("F", proto, host, port, f"q{n}")
+            res[f"dns: {variant}: family tablet {proto} {host}:{port} answered by {tier}"] = got == tier
+        stop_traffic()
+    load("dns-device")
+    res["dns: dns-device: an override leaves iot's device on Default"] = ask("I", "udp", "10.40.0.1", 53, "iq") == "default"
+    res["dns: dns-device: trusted laptop's hard-coded resolver goes to Family"] = ask("T", "udp", NET, 53, "tq") == "family"
+    res["dns: dns-device: trusted laptop's alias goes to Family"] = ask("T", "tcp", "fd20::1", 5320, "ta") == "family"
+    res["dns: dns-device: trusted laptop still reaches the tier listeners directly (admin)"] = \
+        ask("T", "udp", "10.20.0.1", 5356, "td") == "strict"
+    stop_traffic()
+    # An open DNS flow when the override changes or is cleared: the old tier never answers again
+    for old, new in (("base", "dns-device"), ("dns-device", "base"),
+                     ("dns-network", "dns-network-default"), ("dns-network-default", "dns-network")):
+        for proto, host in (("udp", "10.30.0.1"), ("tcp", "fd30::1")):
+            load(old)
+            cli = Peer("F", "connect", proto, host, 53).say("s1")
+            load(new)
+            cli.say("s2")
+            res[f"dns: {old} -> {new}: open {proto} flow answered before"] = cli.got(f"s1-{expect[old]}")
+            res[f"dns: {old} -> {new}: open {proto} flow gets no answer from {expect[old]}"] = not cli.got(f"s2-{expect[old]}")
+            res[f"dns: {old} -> {new}: a new {proto} query gets {expect[new]}"] = ask("F", proto, host, 53, "s3") == expect[new]
+            stop_traffic()
+    # Anti-bypass follows the device's filtering tier on an unfiltered VLAN
+    for variant, allowed in (("base", True), ("dns-device", False)):
+        load(variant)
+        srv = Peer("isp", "listen", "tcp", NET, 853)
+        Peer("T", "connect", "tcp", NET, 853).say("dot")
+        res[f"dns: {variant}: trusted laptop DNS-over-TLS {'allowed' if allowed else 'rejected'}"] = srv.got("dot") == allowed
+        stop_traffic()
+
+
+def manual_forwards(res):
+    wan = "192.0.2.254"
+    load("manual-forward-https")
+    srv = Peer("F", "listen", "tcp", "10.30.0.100", 17451)
+    router = Peer("R", "listen", "tcp", "10.20.0.1", 443)
+    Peer("isp", "connect", "tcp", wan, 443).say("wan-https")
+    Peer("T", "connect", "tcp", "10.20.0.1", 443).say("lan-https")
+    res["WAN TCP 443 reaches the device while LAN TCP 443 still reaches the router"] = (
+        srv.got("wan-https") and router.got("lan-https"))
+    stop_traffic()
+
+    for proto in ("tcp", "udp"):
+        load("manual-forward")
+        srv = Peer("F", "listen", proto, "10.30.0.100", 17451)
+        cli = Peer("isp", "connect", proto, wan, 17450)
+        cli.say("client-before")
+        srv.say("server-before")
+        res[f"manual forward works with UPnP off ({proto})"] = srv.got("client-before") and cli.got("server-before")
+        load("manual-forward-disabled")
+        srv.say("server-after")
+        cli.say("client-after")
+        res[f"disabling manual forward revokes both directions with UPnP on ({proto})"] = (
+            not cli.got("server-after") and not srv.got("client-after"))
+        stop_traffic()
+
+    load("manual-forward")
+    srv = Peer("F", "listen", "udp", "10.30.0.100", 17452)
+    target = Peer("F", "listen", "udp", "10.30.0.100", 17451)
+    Peer("isp", "connect", "udp", wan, 17452).say("other-port")
+    ns("isp", "ip route add 10.30.0.100/32 via 192.0.2.254")
+    Peer("isp", "connect", "udp", "10.30.0.100", 17452).say("direct-other-port")
+    ns("isp", "ip route del 10.30.0.100/32")
+    Peer("T", "connect", "udp", wan, 17450).say("hairpin")
+    res["adjacent public port stays closed"] = not srv.got("other-port")
+    res["WAN cannot reach an unrelated port on the target device directly"] = not srv.got("direct-other-port")
+    res["manual forwards are WAN-only"] = not target.got("hairpin")
+    stop_traffic()
+
+    # Emulate a UPnP DNAT installed while Apply is still building. The
+    # generated daemon configuration separately denies new mappings.
+    def dynamic_mapping():
+        sh("nft add table ip test_upnp")
+        sh("nft 'add chain ip test_upnp prerouting { type nat hook prerouting priority dstnat; }'")
+        sh("""nft 'add rule ip test_upnp prerouting iifname "wan" udp dport 17450 dnat to 10.20.0.100:17452'""")
+
+    load("base")
+    dynamic_mapping()
+    upnp = Peer("T", "listen", "udp", "10.20.0.100", 17452)
+    old = Peer("isp", "connect", "udp", wan, 17450, 21000, "192.0.2.1")
+    old.say("dynamic-before")
+    upnp.say("dynamic-reply")
+    res["a dynamic mapping can use the port before it is reserved"] = upnp.got("dynamic-before") and old.got("dynamic-reply")
+    load("manual-forward-with-upnp")
+    dynamic_mapping()
+    upnp.say("dynamic-after")
+    old.say("dynamic-original-after")
+    res["a stale dynamic mapping loses its reply path after reservation"] = not old.got("dynamic-after")
+    res["a stale dynamic mapping loses its inbound path after reservation"] = not upnp.got("dynamic-original-after")
+    manual = Peer("F", "listen", "udp", "10.30.0.100", 17451)
+    Peer("isp", "connect", "udp", wan, 17450, 21001, "192.0.2.1").say("manual-wins")
+    res["manual DNAT wins over a competing UPnP rule"] = manual.got("manual-wins") and not upnp.got("manual-wins")
+    stop_traffic()
+
+
 def main():
-    for name, text in (("peer.py", PEER), ("send_icmp.py", SEND_ICMP), ("sniff.py", SNIFF)):
+    for name, text in (("peer.py", PEER), ("send_icmp.py", SEND_ICMP), ("sniff.py", SNIFF), ("tier.py", TIER)):
         write_file(os.path.join(TMP, name), text)
     failed = False
     try:
@@ -402,6 +548,10 @@ def main():
         revoke(res, "family's reach to iot taken away", "family-reaches-iot", "base", "F", "I", "10.40.0.100", 7000)
         revoke(res, "iot's internet taken away", "base", "iot-no-internet", "I", "isp", NET, 7100)
         revoke(res, "iot's admin access taken away", "iot-admin", "base", "I", "R", "10.40.0.1", 2200)
+        revoke(res, "higher-priority block shadows allow", "policy-allow-first", "policy-block-first", "F", "I", "10.40.0.100", 7300)
+        revoke(res, "policy block takes priority over fallback", "family-reaches-iot", "policy-block-fallback", "F", "I", "10.40.0.100", 7315)
+        revoke(res, "network policy covers IPv6", "policy-ipv6-allow", "base", "F", "T", "fd20::100", 7328)
+        revoke(res, "reserved device selectors match IPv4", "policy-device-allow", "base", "F", "I", "10.40.0.100", 7308)
         # Forgetting a device changes no rule, only the set of known devices: the
         # device's next packet is what shows it's no longer allowed
         revoke(res, "family tablet forgotten (quarantined)", "family-reaches-iot", "family-reaches-iot-unnamed",
@@ -409,11 +559,13 @@ def main():
         pause(res, v6=False)
         pause(res, v6=True)
         related(res)
+        dns(res)
+        manual_forwards(res)
         for name, ok in res.items():
             print(f"  [{'ok' if ok else 'FAIL'}] {name}")
             failed |= not ok
     finally:
-        for p in procs + list(children.values()):
+        for p in procs + listeners + list(children.values()):
             p.kill()
     print("\nFAILED" if failed else "\nPASSED")
     sys.exit(1 if failed else 0)

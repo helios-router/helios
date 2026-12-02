@@ -52,7 +52,11 @@ let
     (builtins.filter (n: n ? dnsTier) networks));
   knownDnsTier = id: builtins.isString id && (dnsPresets ? ${id} || validDnsTiers ? ${id});
   dnsNetworkTiers = lib.filterAttrs (_: id: knownDnsTier id && id != "default") dnsAssignments;
-  usedDnsTiers = builtins.attrValues dnsNetworkTiers;
+  # Per-device overrides (state.json devices[].dnsTier), matched by LAN interface and MAC.
+  # An explicit "default" differs from inheriting on a VLAN that uses another tier.
+  deviceDnsTiers = map (d: { iface = d.vlan; mac = lib.toLower d.mac; tier = d.dnsTier; })
+    (builtins.filter (d: (d.dnsTier or null) != null && knownDnsTier d.dnsTier && lib.elem d.vlan names) devices);
+  usedDnsTiers = lib.unique (builtins.attrValues dnsNetworkTiers ++ map (d: d.tier) deviceDnsTiers);
   implicitDnsTiers = lib.filterAttrs (id: _: id == "default" || lib.elem id usedDnsTiers) dnsPresets;
   dnsTiers = lib.mapAttrs (_: preset: preset // { resolver = "adguard"; }) implicitDnsTiers
     // lib.mapAttrs (id: tier:
@@ -111,9 +115,16 @@ let
     proxy = { enabled = false; socksPort = 1080; httpPort = 3128; networks = [ ]; users = [ ]; } // (builtins.removeAttrs (hsIn.proxy or { }) [ "wan" ]);
     egress = { mode = "direct"; killswitch = true; proxy = null; } // (hsState.egress or { });
   };
-  hsPorts = lib.optional remote.wireguard.enabled remote.wireguard.port
-    ++ lib.optional remote.openvpn.enabled remote.openvpn.port
+  wanRemotePorts = lib.optional remote.wireguard.enabled remote.wireguard.port
+    ++ lib.optional remote.openvpn.enabled remote.openvpn.port;
+  hsPorts = wanRemotePorts
     ++ lib.optionals remote.proxy.enabled [ remote.proxy.socksPort remote.proxy.httpPort ];
+  # Manual DNAT only matches WAN ingress, so only WAN-facing ports can conflict.
+  portForwardReservedPorts = [ 68 546 ] ++ lib.optional cfg.tailscale.enable 41641;
+  portForwards = import ./port-forwards.nix {
+    inherit lib state byName;
+    reservedPorts = portForwardReservedPorts ++ lib.optionals (on "remote") wanRemotePorts;
+  };
 in
 {
   imports = [
@@ -265,6 +276,9 @@ in
     assertions = [
       { assertion = builtins.all knownDnsTier (builtins.attrValues dnsAssignments);
         message = "DNS tier assignments must name Default, a legacy preset or a defined tier"; }
+      { assertion = builtins.all (d: (d.dnsTier or null) == null || (knownDnsTier d.dnsTier
+          && builtins.match "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" (d.mac or "") != null)) devices;
+        message = "state.json devices: a DNS override must name Default, a legacy preset or a defined tier, on a device with a valid MAC"; }
       { assertion = configuredDnsTiers == validDnsTiers
           && unique (lib.mapAttrsToList (_: tier: tier.slot)
             (lib.filterAttrs (id: _: !(dnsPresets ? ${id})) validDnsTiers));
@@ -331,7 +345,9 @@ in
       inherit drvCatalog hardware driverOn driverSettings routerPorts portNets remote on;
       upsDevices = builtins.filter (h: h.kind == "ups") hardware;
       # Interface name for a router port: switch-chip ports keep theirs, NICs get p<mac>
-      inherit dnsNetworkTiers dnsNetworkPorts dnsTiers adguardTiers dnsResolvers activeProviders dnsUnits;
+      inherit dnsNetworkTiers deviceDnsTiers dnsNetworkPorts dnsTiers adguardTiers dnsResolvers activeProviders dnsUnits;
+      manualMappings = lib.concatMap (f: lib.optionals f.enabled f.mappings) portForwards;
+      manualPublicPorts = lib.unique (map (m: m.publicPort) manualMappings);
       portIface = p: if p.mode == "wan" then "wan"
         else if p.match ? name then p.match.name else "p" + lib.replaceStrings [ ":" ] [ "" ] (macOf p);
       vlanOf = name: byName.${name}.vlan;
@@ -363,7 +379,13 @@ in
       serviceCatalog = svcCatalog;
       inherit serviceDefaults;
       profileCatalog = lib.importJSON ../pkgs/profiles.json;
+      firewallCatalog = lib.importJSON ../pkgs/firewall-catalog.json;
+      firewallPolicy = true;
+      firewallApplied = state.firewall or { };
+      inherit portForwardReservedPorts;
+      portForwardsApplied = portForwards;
       dns = { networkTiers = dnsNetworkTiers; networkPorts = dnsNetworkPorts; siteNetworkTiers = cfg.dns.networkTiers; tiers = dnsTiers;
+        deviceOverrides = true; deviceTiers = lib.listToAttrs (map (d: lib.nameValuePair d.mac d.tier) deviceDnsTiers);
         presets = dnsPresets; resolvers = dnsResolvers; slots = customDnsSlots; reservedPorts = dnsPorts; };
       printing = {
         enabled = on "printing";

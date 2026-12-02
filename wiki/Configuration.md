@@ -18,6 +18,8 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | `helios.hostName` | `"helios"` | Router host name; also `<hostName>.<domain>`. With a flake, the configuration name must equal it. |
 | `helios.domain` | `"home.arpa"` | Local DNS suffix handed out by DHCP. |
 | `helios.admin.user` | required | Your login on the router (member of `wheel`, SSH). |
+| `helios.admin.session.idleMinutes` | `15` | Sign the admin out of Cockpit and Photosphere (and the passkey sign-in page) after this many minutes without activity. |
+| `helios.admin.session.maxMinutes` | `60` | Sign the admin out after this many minutes, active or not. Staged changes are kept. |
 | `helios.admin.sshKeys` | `[ ]` | Authorized SSH public keys (hardware `sk-ssh-ed25519` keys recommended). |
 | `helios.configDir` | `"/etc/nixos"` | Writable checkout holding `state.json`. Photosphere edits it, commits to git there and runs `nixos-rebuild`. |
 | `helios.stateFile` | `"state.json"` | State file name inside `configDir`. |

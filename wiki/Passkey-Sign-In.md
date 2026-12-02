@@ -50,7 +50,7 @@ browser ──https──▶ Caddy :9090 ──▶ Authelia (the sign-in page, /
 * Somewhere to keep a passkey: your phone or computer (Windows Hello, Apple, Google), a password manager (Bitwarden, 1Password…), or a hardware key **with a PIN set** (set one with the key's own tool, or your browser offers to when you register). See [Any passkey works](#any-passkey-works).
 * Register two if you can (two devices, or a key plus your phone), so losing one isn't a lockout.
 * About 10 minutes.
-* Photosphere's gear (advanced mode) on: Advanced is where the card lives.
+* Photosphere's Advanced switch on: System, Advanced is where the card lives.
 
 ## Setup
 
@@ -133,6 +133,8 @@ Then sign in at `https://<hostname>.<domain>:9090` (e.g. `https://helios.home.ar
 ### 3. Copy the admin password to the sign-in page
 
 The sign-in page uses the same admin password as Cockpit. **Copy password** (asks for the current one) puts it there. Changing the password later in the Admin account card changes both.
+
+The sign-in page uses the same time limits as Cockpit: 15 minutes idle, 60 minutes at most (`helios.admin.session.idleMinutes` and `maxMinutes`).
 
 ### 4. Add a passkey
 

@@ -1,0 +1,127 @@
+# Admin sessions (modules/admin-session.nix), with only Cockpit and that module
+# on the machine:
+#  - inside a Cockpit sign-in, helios-admin runs the configured command as root
+#    (arguments and stdin passed through) and helios-session-left reports the
+#    time left; the same account outside Cockpit, and root, are refused (126);
+#  - a signed-in session that stays active is ended at the maximum length;
+#  - a fresh sign-in afterwards works; Cockpit gets the idle timeout.
+{ self }:
+
+let
+  client = ''
+    import base64, json, sys, time, urllib.request, websocket
+    url = "127.0.0.1:9090"
+    auth = base64.b64encode(b"admin:test-password").decode()
+    login = urllib.request.urlopen(urllib.request.Request(f"http://{url}/cockpit/login", headers={"Authorization": "Basic " + auth}))
+    cookie = login.headers["Set-Cookie"].split(";")[0]
+    ws = websocket.create_connection(f"ws://{url}/cockpit/socket", cookie=cookie, origin=f"http://{url}", subprotocol=["cockpit1"])
+    def control(**msg):
+        ws.send("\n" + json.dumps(msg))
+    def recv():
+        channel, _, body = ws.recv().partition("\n")
+        return channel, body
+    while recv()[0] != "":    # the bridge's init
+        pass
+    control(command="init", version=1, host="localhost")
+    def spawn(n, argv, stdin=None):
+        """Run argv inside this sign-in, as the signed-in account: (stdout, exit status)"""
+        ch = str(n)
+        control(command="open", channel=ch, payload="stream", spawn=argv)
+        if stdin is not None:
+            ws.send(ch + "\n" + stdin)
+        control(command="done", channel=ch)
+        out = ""
+        while True:
+            channel, body = recv()
+            if channel == ch:
+                out += body
+            elif channel == "":
+                msg = json.loads(body)
+                if msg.get("command") == "close" and msg.get("channel") == ch:
+                    return out, msg.get("exit-status")
+    bin = "/run/current-system/sw/bin/"
+    print("left", spawn(1, [bin + "helios-session-left"])[0].strip(), flush=True)
+    out, status = spawn(2, [bin + "helios-admin", "hello", "two words"], "from stdin")
+    print("admin", json.dumps({"out": out, "status": status}), flush=True)
+    if sys.argv[1:] == ["stay"]:
+        start = time.time()
+        ws.settimeout(5)
+        try:
+            while True:
+                control(command="ping")
+                try:
+                    recv()
+                except websocket.WebSocketTimeoutException:
+                    pass
+        except Exception as e:
+            print(f"closed after {int(time.time() - start)} s ({type(e).__name__})", flush=True)
+  '';
+in
+{
+  name = "helios-admin-session";
+
+  nodes.machine = { pkgs, ... }: {
+    imports = [ ../../modules/admin-session.nix ];
+    services.cockpit = { enable = true; port = 9090; allowed-origins = [ "http://127.0.0.1:9090" ]; };   # the test client speaks plain HTTP
+    helios.admin.session = {
+      idleMinutes = 10;
+      maxMinutes = 2;
+      user = "admin";
+      # Stands in for helios-ctl: shows who ran it, with what
+      command = toString (pkgs.writeShellScript "fake-helios-ctl" ''
+        printf '{"ok": true, "uid": %s, "args": "%s", "stdin": "%s"}' "$(id -u)" "$*" "$(cat)"
+      '');
+    };
+    users.users.admin = { isNormalUser = true; password = "test-password"; extraGroups = [ "wheel" ]; };
+    environment.systemPackages = [ (pkgs.python3.withPackages (ps: [ ps.websocket-client ])) ];
+    environment.etc."session-client.py".text = client;
+  };
+
+  testScript = ''
+    import json, re
+
+    machine.wait_for_unit("multi-user.target")
+    machine.wait_for_open_port(9090)
+
+    with subtest("Cockpit gets the idle timeout"):
+        machine.succeed("grep -Eq '^IdleTimeout *= *10$' /etc/cockpit/cockpit.conf")
+
+    with subtest("outside a Cockpit sign-in, helios-admin is refused"):
+        status, out = machine.execute("su admin -c 'helios-admin hello' < /dev/null 2>&1")
+        assert status == 126 and "not signed in to Cockpit" in out, (status, out)
+        status, out = machine.execute("helios-admin hello < /dev/null 2>&1")
+        assert status == 126 and "is not the admin account" in out, (status, out)
+        out = json.loads(machine.succeed("helios-session-left"))
+        assert out["remaining"] is None, out
+
+    with subtest("inside a sign-in: root helios-ctl and the time left"):
+        machine.succeed("(python3 /etc/session-client.py stay > /tmp/stay.log 2>&1 &)")
+        try:
+            machine.wait_until_succeeds("grep -q '^admin ' /tmp/stay.log", timeout=60)
+        except Exception:
+            print(machine.succeed("cat /tmp/stay.log; journalctl -b --no-pager | grep -i 'cockpit\\|helios' | tail -20"))
+            raise
+        left = json.loads(machine.succeed("sed -n 's/^left //p' /tmp/stay.log"))
+        assert left["maxMinutes"] == 2 and 90 <= left["remaining"] <= 120, left
+        admin = json.loads(machine.succeed("sed -n 's/^admin //p' /tmp/stay.log"))
+        assert admin["status"] == 0, admin
+        ran = json.loads(admin["out"])
+        assert ran == {"ok": True, "uid": 0, "args": "hello two words", "stdin": "from stdin"}, ran
+
+    with subtest("an active session is ended at the maximum"):
+        machine.succeed("pgrep -x cockpit-session")
+        machine.wait_until_succeeds("grep -q '^closed after' /tmp/stay.log", timeout=300)
+        found = re.search(r"closed after (\d+)", machine.succeed("cat /tmp/stay.log"))
+        assert found, "session end not logged"
+        closed = int(found.group(1))
+        # ended at the limit (2 min, minus the time to sign in), within a timer tick
+        assert 80 <= closed <= 150, f"session ended after {closed} s"
+        machine.wait_until_fails("pgrep -x cockpit-session", timeout=30)
+        machine.succeed("journalctl -t helios-session-limit | grep -q 'ending admin session'")
+
+    with subtest("a fresh sign-in after the cutoff works and starts a new clock"):
+        out = machine.succeed("python3 /etc/session-client.py")
+        left = json.loads(out.split("left ", 1)[1].split("\n", 1)[0])
+        assert 100 <= left["remaining"] <= 120, left
+  '';
+}

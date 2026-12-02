@@ -126,6 +126,9 @@ class HeliosCtl(unittest.TestCase):
         conf["solarWind"]["url"] = f"http://127.0.0.1:{self.srv.server_port}"
         conf["heliosphere"] = {"enabled": True, "publicHost": None, "dir": os.path.join(self.tmp, "hs"), "container": "heliosphere",
                                "wgSubnet": "10.61.0", "ovpnSubnet": "10.62.0"}
+        conf["serviceDefaults"] = {"remote": True}
+        conf["tailscale"] = {"enable": True}
+        conf["portForwardReservedPorts"] = [68, 546, 41641]
         conf["detectFile"] = os.path.join(self.tmp, "detect", "hardware.json")
         conf["solarWind"]["tokenFile"] = os.path.join(self.data, "solarwind-token")
         conf["admin"] = {"user": "admin", "sshKeys": 1, "totpDir": os.path.join(self.data, "totp")}
@@ -205,6 +208,156 @@ class HeliosCtl(unittest.TestCase):
         raise self.failureException(f"apply never reached {want}: {st}")
 
     # ---------------------------------------------------------------- tests
+    def firewall_edit(self, operation, revision=None, ok=True, **fields):
+        if revision is None:
+            revision = self.helios("firewall-policy")["revision"]
+        return self.helios("firewall-policy-set", json.dumps({
+            "operation": operation, "revision": revision, **fields,
+        }), ok=ok)
+
+    def test_firewall_rules_cannot_open_the_management_network(self):
+        # The admin layer stays outside the rule engine (modules/firewall-policy.nix
+        # builds rules from non-mgmt networks only): no rule may name mgmt or its devices
+        switch = {"mac": "02:00:00:00:99:02", "name": "core-switch", "vlan": "mgmt"}
+        self.helios("device-set", json.dumps(switch))
+        rule = {"name": "IoT to switch", "enabled": True, "action": "allow",
+                "source": {"type": "network", "ids": ["iot"]},
+                "service": {"type": "any"}}
+        for destination in ({"type": "network", "ids": ["mgmt"]}, {"type": "device", "ids": [switch["mac"]]}):
+            refused = self.firewall_edit("save-rule", ok=False, rule={**rule, "destination": destination})
+            self.assertIn("destination contains an unavailable", refused["error"], destination)
+        self.assertIn("source contains an unavailable network", self.firewall_edit("save-rule", ok=False, rule={
+            **rule, "source": {"type": "network", "ids": ["mgmt"]}, "destination": {"type": "wan", "ids": []}})["error"])
+        self.assertEqual(self.helios("firewall-policy")["rules"], [])
+
+    def test_port_forward_staging_checks_references_and_reservations(self):
+        def edit(operation="save", revision=None, ok=True, **fields):
+            revision = self.helios("port-forwards")["revision"] if revision is None else revision
+            return self.helios("port-forward-set", json.dumps({"operation": operation, "revision": revision, **fields}), ok=ok)
+
+        device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
+        self.helios("device-set", json.dumps(device))
+        management = {**device, "mac": "cc:00:00:00:00:09", "name": "switch", "vlan": "mgmt"}
+        self.helios("device-set", json.dumps(management))
+        app = self.firewall_edit("save-service", service={"name": "Local test", "entries": [{"proto": "both", "ports": "7451"}]})
+        forward = {"name": "Test console", "service": {"type": "serviceObject", "serviceId": app["id"]},
+                   "device": device["mac"], "enabled": True, "externalPort": 17450}
+        for changed, reason in (
+            ({"device": management["mac"], "confirmAdmin": True}, "management network"),
+            ({"device": "11:22:33:44:55:66"}, "explicitly confirm"),
+            ({"device": "cc:00:00:00:00:01"}, "valid IPv4 reservation"),
+            ({"externalPort": 68, "service": {"type": "custom", "entries": [{"proto": "udp", "ports": "7451"}]}}, "reserved"),
+            ({"externalPort": 546}, "reserved"),
+            ({"externalPort": 41641, "service": {"type": "custom", "entries": [{"proto": "udp", "ports": "7451"}]}}, "reserved"),
+            ({"externalPort": True}, "whole number"),
+            ({"service": {"type": "custom", "entries": [{"proto": "udp", "ports": "8000-8010"}]}}, "individual ports"),
+            ({"service": {"type": "serviceObject", "serviceId": "jellyfin"}}, "single device port"),
+        ):
+            self.assertIn(reason, edit(forward={**forward, **changed}, ok=False)["error"])
+        revision = self.helios("port-forwards")["revision"]
+        saved, = edit(forward=forward)["forwards"]
+        self.assertEqual([(m["proto"], m["publicPort"], m["devicePort"]) for m in saved["mappings"]],
+                         [("tcp", 17450, 7451), ("udp", 17450, 7451)])
+        self.assertTrue(saved["pending"])
+        self.assertIn("Add port forward Test console", self.helios("pending")["changes"])
+        self.assertIn("reload", edit(forward=forward, revision=revision, ok=False)["error"])
+        self.assertIn("already used", edit(forward={**forward, "name": "Second"}, ok=False)["error"])
+        self.assertIn("Test console", self.helios("device-remove", device["mac"], ok=False)["error"])
+        self.assertIn("Test console", self.helios("device-set", json.dumps({**device, "vlan": "iot"}), ok=False)["error"])
+        self.assertIn("Test console", self.firewall_edit("delete-service", id=app["id"], ok=False)["error"])
+        disabled, = edit(forward={**forward, "id": saved["id"], "enabled": False})["forwards"]
+        self.assertFalse(disabled["enabled"])
+        self.assertEqual(edit(operation="delete", id=saved["id"])["forwards"], [])
+        self.assertNotIn("portForwards", load_json(os.path.join(self.cfg, "state.json")))
+
+        wireguard = {**forward, "externalPort": 51820}
+        self.helios("remote-set", json.dumps({"ingress": {"wireguard": {"enabled": True}}}))
+        self.assertIn("reserved", edit(forward=wireguard, ok=False)["error"])
+        self.helios("remote-set", json.dumps({"ingress": {"wireguard": {"enabled": False}}}))
+        self.assertEqual(edit(forward=wireguard)["forwards"][0]["mappings"][0]["publicPort"], 51820)
+
+    def test_port_forward_apply_allows_lan_listener_ports_and_blocks_upnp(self):
+        device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
+        self.helios("device-set", json.dumps(device))
+        # The test HTTP service is listening on loopback throughout Apply.
+        for port in sorted({22, 443, self.srv.server_port}):
+            forward = {"name": f"Forward {port}", "device": device["mac"], "enabled": True, "externalPort": port,
+                       "service": {"type": "custom", "entries": [{"proto": "tcp", "ports": "7451"}]}}
+            revision = self.helios("port-forwards")["revision"]
+            saved = self.helios("port-forward-set", json.dumps({"operation": "save", "forward": forward, "revision": revision}))
+            self.assertEqual(saved["forwards"][-1]["mappings"][0]["publicPort"], port)
+        leases = os.path.join(self.fake, "run", "miniupnpd.leases")
+        write_file(leases, "UDP:443:10.30.0.101:7453:0:Conflict fixture\n")
+        conflict = self.helios("apply-start", ok=False)
+        self.assertIn("UPnP lease UDP 443", conflict["error"])
+        self.assertEqual(conflict["lease"]["ip"], "10.30.0.101")
+        self.assertEqual(self.helios("apply-status")["apply"], {})
+        self.assertEqual(self.helios("upnp-close", "UDP", "443")["removed"], 1)
+        write_file(leases, "UDP:443:10.30.0.101:7453:1:Expired fixture\n")
+        self.assertNotIn("nixos-rebuild", self.stub_log())
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        self.helios("confirm")
+        self.assertFalse(self.helios("pending")["dirty"])
+
+    def test_ordered_firewall_policy_is_staged_and_validates_references(self):
+        first = self.helios("firewall-policy")
+        self.assertIn("jellyfin", [s["id"] for s in first["services"]])
+        self.assertEqual(first["rules"], [])
+        service = self.firewall_edit("save-service", service={
+            "name": "Custom HTTP", "entries": [{"proto": "both", "ports": "08000 - 8100"}],
+        })
+        self.assertEqual(service["policy"]["services"][-1]["entries"], [{"proto": "both", "ports": "8000-8100"}])
+        self.assertIn("reload", self.firewall_edit("delete-service", first["revision"], ok=False, id=service["id"])["error"])
+
+        rule = {"name": "Family to server", "enabled": True, "action": "allow",
+                "source": {"type": "network", "ids": ["family"]},
+                "destination": {"type": "device", "ids": ["11-22-33-44-55-66"]},
+                "service": {"type": "serviceObject", "serviceId": service["id"]}}
+        self.assertIn("IPv4-only", self.firewall_edit("save-rule", ok=False, rule={**rule, "action": "block"})["error"])
+        saved = self.firewall_edit("save-rule", rule=rule)
+        self.assertEqual(saved["policy"]["rules"][0]["destination"]["ids"], ["11:22:33:44:55:66"])
+        self.assertEqual(saved["policy"]["appliedRules"], [])
+        self.assertIn("Family to server", self.firewall_edit("delete-service", ok=False, id=service["id"])["error"])
+        self.assertIn("Family to server", self.helios("device-remove", "11:22:33:44:55:66", ok=False)["error"])
+        block = self.firewall_edit("save-rule", rule={**rule, "name": "Block family WAN", "action": "block",
+                                                      "destination": {"type": "wan", "ids": []}})
+        self.assertFalse(self.firewall_edit("reorder-rules", ok=False, ids=[saved["id"], saved["id"]])["ok"])
+        order = [block["id"], saved["id"]]
+        ordered = self.firewall_edit("reorder-rules", ids=order)
+        self.assertEqual([r["id"] for r in ordered["policy"]["rules"]], order)
+        self.assertIn("Add firewall rule Family to server", self.helios("pending")["changes"])
+        self.helios("discard")
+        self.assertEqual(self.helios("firewall-policy")["rules"], [])
+
+    def test_firewall_media_migration_preserves_scopes_and_casting(self):
+        path = os.path.join(self.cfg, "state.json")
+        state = load_json(path)
+        server = state["devices"][0]
+        server["mediaServer"] = {"tcp": [8920, 8096], "udp": [], "networks": ["family"]}
+        state["devices"].extend({
+            "mac": f"02:00:00:00:00:{index:02x}", "name": f"viewer-{index}",
+            "vlan": "iot", "ip": f"10.40.0.{20+index}", "media": True, "mediaServers": scope,
+        } for index, scope in enumerate((None, ["titan"], [])))
+        write_json(path, state)
+        preview = self.helios("firewall-media-migration")
+        self.assertFalse(preview["staged"])
+        self.assertEqual(preview["services"], [])
+        rules = {r["source"]["type"]: r for r in preview["rules"]}
+        self.assertEqual(rules["network"]["source"]["ids"], ["family"])
+        self.assertEqual(rules["device"]["source"]["ids"], ["02:00:00:00:00:00", "02:00:00:00:00:01"])
+        self.assertEqual(rules["device"]["service"]["serviceId"], "jellyfin")
+        self.assertEqual(load_json(path), state)
+        self.assertIn("preview", self.helios("firewall-media-migration", "--revision", "stale", ok=False)["error"])
+        self.helios("firewall-media-migration", "--revision", preview["revision"])
+        migrated = load_json(path)
+        self.assertTrue(migrated["firewall"]["mediaMigrated"])
+        self.assertTrue(all(d.get("media") for d in migrated["devices"] if d["vlan"] == "iot"))
+        self.assertTrue(all("mediaServers" not in device and "mediaServer" not in device for device in migrated["devices"]))
+        self.assertIn("Migrate legacy media access", self.helios("pending")["changes"])
+        self.helios("discard")
+        self.assertEqual(load_json(path), state)
+
     def test_devices_merge_leases_and_state(self):
         d = self.helios("devices")
         by = {x["mac"]: x for x in d["devices"]}
@@ -279,6 +432,10 @@ class HeliosCtl(unittest.TestCase):
         self.assertNotIn("mediaServers", self.helios("device-set", json.dumps(tv))["device"])          # default: every server
         r = self.helios("device-set", json.dumps({**tv, "mediaServers": ["plexbox"]}))
         self.assertEqual(r["device"]["mediaServers"], ["plexbox"])
+        device_edit = {k: v for k, v in tv.items() if k != "media"}
+        saved = self.helios("device-set", json.dumps({**device_edit, "notes": "Living room"}))["device"]
+        self.assertTrue(saved["media"])
+        self.assertEqual(saved["mediaServers"], ["plexbox"])
         for bad, msg in ((["nope"], "isn't a media server"), ([], "at least one media server"), ("plexbox", "list")):
             self.assertIn(msg, self.helios("device-set", json.dumps({**tv, "mediaServers": bad}), ok=False)["error"])
         dev = lambda n: next(d for d in load_json(os.path.join(self.cfg, "state.json"))["devices"] if d["name"] == n)
@@ -669,6 +826,11 @@ class HeliosCtl(unittest.TestCase):
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
         self.helios("apply-start")
         self.wait_apply("confirm")
+        path = os.path.join(self.cfg, "state.json")
+        state = load_json(path)
+        state["devices"][-1]["notes"] = "Manually edited after the rebuild"
+        write_json(path, state)
+        self.assertIn("changed after the rebuild", self.helios("confirm", ok=False)["error"])
         self.helios("rollback", "--auto")
         self.assertIn("--rollback", self.stub_log())
         self.assertFalse(self.helios("pending")["dirty"])
@@ -826,6 +988,27 @@ class HeliosCtl(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
                 command("cmd_podman_restart", name="helios-unmanaged")
 
+    def test_device_dns_override_can_stage_explicit_default_and_return_to_inherit(self):
+        conf = load_json(self.conf_path)
+        conf["dns"] = {"presets": load_json(os.path.join(HERE, "../pkgs/adguard-tiers.json")),
+                       "siteNetworkTiers": {"family": "family"}}
+        write_json(self.conf_path, conf)
+        device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
+        self.assertNotIn("dnsTier", self.helios("device-set", json.dumps(device))["device"])
+        self.assertEqual(self.helios("devices")["dns"]["networkTiers"]["family"], "family")
+        self.assertIn("unknown DNS tier", self.helios("device-set", json.dumps({**device, "dnsTier": "site"}), ok=False)["error"])
+        self.assertIn("valid IPv4 reservation", self.helios(
+            "device-set", json.dumps({**device, "dnsTier": "default", "ip": "10.30.0.1"}), ok=False)["error"])
+        saved = self.helios("device-set", json.dumps({**device, "dnsTier": "default"}))
+        self.assertEqual(saved["device"]["dnsTier"], "default")
+        self.assertEqual(self.helios("device-set", json.dumps({**device, "notes": "Keep override"}))["device"]["dnsTier"], "default")
+        state = load_json(os.path.join(self.cfg, "state.json"))
+        next(d for d in state["devices"] if d["mac"] == device["mac"])["dnsTier"] = "gone"
+        write_json(os.path.join(self.cfg, "state.json"), state)
+        self.assertIn("pick a defined DNS tier for ceres", self.helios("apply-start", ok=False)["error"])
+        self.helios("device-set", json.dumps({**device, "dnsTier": "default"}))
+        self.assertNotIn("dnsTier", self.helios("device-set", json.dumps({**device, "dnsTier": None}))["device"])
+
     def test_custom_dns_tier_lifecycle(self):
         conf = load_json(self.conf_path)
         presets = load_json(os.path.join(HERE, "../pkgs/adguard-tiers.json"))
@@ -858,6 +1041,14 @@ class HeliosCtl(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             command("cmd_podman_tier_remove", id="work")
         command("cmd_podman_dns_set", network="family", tier="site")
+        titan = {"mac": "11:22:33:44:55:66", "name": "titan", "vlan": "trusted", "profile": "admin"}
+        self.helios("device-set", json.dumps({**titan, "dnsTier": "work"}))
+        self.assertTrue(any("dnsTier" in item for item in self.helios("pending")["changes"]))
+        rejected = io.StringIO()
+        with contextlib.redirect_stdout(rejected), self.assertRaises(SystemExit):
+            ctl["cmd_podman_tier_remove"](SimpleNamespace(id="work"))
+        self.assertIn("device titan", json.loads(rejected.getvalue())["error"])
+        self.helios("device-set", json.dumps({**titan, "dnsTier": None}))
         command("cmd_podman_tier_remove", id="work")
         report = self.helios("networks")
         family = next(n for n in report["networks"] if n["name"] == "family")

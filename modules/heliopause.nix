@@ -42,6 +42,32 @@ let
   aliases = renderAlias: lines (lib.mapAttrsToList renderAlias dnsNetworkPorts);
   tierRedirect = network: _: on [ network ] "${dnsMatch} redirect to :${tierPort network}";
   internet = where (a: a.internet) ++ lib.optional hs "ve-heliosphere";
+  # Per-device DNS tiers (Devices → DNS tier) take precedence over the VLAN's tier:
+  # matched by LAN interface and source MAC (IPv4 and IPv6), before the VLAN redirects.
+  deviceDns = map (d: d // rec {
+    port = toString dnsTiers.${d.tier}.dns;
+    alias = toString dnsNetworkPorts.${d.iface}.dns;
+    who = ''iifname "${d.iface}" ether saddr ${d.mac}'';
+    # Every port-53 query goes to the device's tier when that tier filters, or the VLAN already hijacks DNS
+    hijack = d.tier != "default" || lib.elem d.iface filtered;
+    redirected = "ct status dnat ct original proto-dst { 53, ${alias} }";
+  }) I.deviceDnsTiers;
+  deviceNat = lines (lib.concatMap (d: [ "${d.who} fib daddr type local ${dnsProto} ${d.alias} redirect to :${d.port}" ]
+    ++ lib.optional d.hijack "${d.who} ${dnsMatch} redirect to :${d.port}") deviceDns);
+  # The device's own tier only, reached the way prerouting sends it. Anything else
+  # aimed at a DNS listener (a query still riding a redirect from before the
+  # override changed) is dropped, so the old tier stops answering at once.
+  deviceIn = lib.concatMap (d: inp [ d.iface ] ("ether saddr ${d.mac} ${dnsProto} ${d.port}"
+    + lib.optionalString (d.port != "53") " ${d.redirected}") "device DNS tier") deviceDns;
+  deviceInDrop = lines (lib.concatMap (d: lib.optional (d.port != "53") "${d.who} ${dnsMatch} drop"
+    ++ [ "${d.who} meta l4proto { tcp, udp } ${d.redirected} drop" ]) deviceDns);
+  # Filtering tiers on a VLAN that doesn't filter get the same anti-bypass rules, for that device
+  bypassDevices = builtins.filter (d: d.tier != "default" && !(lib.elem d.iface filtered)) deviceDns;
+  onDevices = rule: lib.optionalString (bypassDevices != [ ])
+    "iifname . ether saddr { ${lib.concatMapStringsSep ", " (d: ''"${d.iface}" . ${d.mac}'') bypassDevices} } ${rule}";
+  # Port 53 on the router itself: VLANs with a tier only ever reach their tier's
+  # port (prerouting), so a plain port-53 flow there predates a tier change
+  plainDns = builtins.filter (n: !(tierNetworks ? ${n})) nonAdmin;
 
   # ------------------------------------------------------------ revocation
   # Every rule that accepts a connection tags it (conntrack mark) with a hash of
@@ -57,16 +83,34 @@ let
   revoked = "0x7fffffff";     # never a tag (tags start at 0x80000000)
   # Every interface traffic can be forwarded to, for rules that name only where it comes from
   allIfs = lib.unique (I.ifaces ++ [ "rescue0" ]);
+  policyPaths = import ./firewall-policy.nix { inherit lib I; inherit (cfg) state; };
+  pathPolicy = iif: oif: (policyPaths.${iif} or { }).${oif} or [ ];
+  pathSalt = iif: oif: lib.optionalString (pathPolicy iif oif != [ ])
+    (" policy " + builtins.toJSON (pathPolicy iif oif));
   # A forward rule from one interface to another, tagged
-  fwd = iif: oif: match: comment: rec {
+  fwdWithSalt = salt: iif: oif: match: comment: rec {
     inherit iif oif;
-    tag = tagOf "forward ${iif}>${oif} ${match}";
+    tag = tagOf "forward ${iif}>${oif} ${match}${salt}";
     line = ''iifname "${iif}" oifname "${oif}" ${match} ct mark set ${tag} accept   # ${comment}'';
   };
+  fwd = iif: oif: fwdWithSalt (pathSalt iif oif) iif oif;
+  # Render logging separately so reaching the log limit never changes the verdict.
+  userFwd = lib.concatLists (lib.mapAttrsToList (iif: paths:
+    lib.concatLists (lib.mapAttrsToList (oif: path: map (rule:
+      let match = ''iifname "${iif}" oifname "${oif}" ${rule.match}'';
+          logging = lib.optionalString (rule.logId != null)
+            ''${match} ct state new limit rate 5/second log prefix "heliopause-rule ${builtins.substring 0 40 rule.logId}: "'';
+          verdict = if rule.action == "allow" then fwd iif oif rule.match "custom policy"
+            else { inherit iif oif; tag = null; line = "${match} drop"; };
+      in verdict // { line = lines (lib.optional (logging != "") logging ++ [ verdict.line ]); }
+    ) path) paths)
+  ) policyPaths);
   # From one interface to anywhere: one rule per known destination, and one for
   # the rest (no ICMP errors for those: their path isn't known)
   fwdAll = iif: comment: map (o: fwd iif o "" comment) (lib.remove iif allIfs)
-    ++ [ rec { inherit iif; oif = null; tag = tagOf "forward ${iif}>*"; line = ''iifname "${iif}" ct mark set ${tag} accept   # ${comment}''; } ];
+    ++ lib.optional (pathPolicy iif iif != [ ]) (fwd iif iif "" comment)
+    ++ [ rec { inherit iif; oif = null; tag = tagOf "forward ${iif}>*${pathSalt iif iif}";
+      line = ''iifname "${iif}" ${lib.optionalString (pathPolicy iif iif != [ ]) ''oifname != "${iif}"''} ct mark set ${tag} accept   # ${comment}''; } ];
   # An input rule (to the router itself), one per interface, tagged
   inp = names: match: comment: map (n: rec {
     iif = n;
@@ -123,13 +167,23 @@ let
   caddyUid = let u = config.users.users.caddy.uid or null; in if u != null then u else config.ids.uids.caddy;
   rescueNet = "${lib.concatStringsSep "." (lib.take 3 (lib.splitString "." rescue))}.0/24";
   # Networks whose devices may open ports with UPnP / NAT-PMP (voyager.nix)
-  upnpNets = lib.optionals ((cfg.state.upnp or { }).enabled or true) (where (a: a.upnp));
+  upnpNets = lib.optionals ((cfg.state.upnp or { }).enabled or true)
+    (builtins.filter (n: I.byName.${n}.role != "mgmt") (where (a: a.upnp)));
+  # Keep manual NAT distinguishable even after its rule is removed. A label
+  # survives the usual forward-chain reset of the connection mark.
+  manualLabel = "0x1";
+  manualFwd = map (m: fwd "wan" m.network
+    "ct label & ${manualLabel} == ${manualLabel} ct status dnat ip daddr ${m.ip} ${m.proto} dport ${toString m.devicePort} ct original proto-dst ${toString m.publicPort}"
+    "manual port forward") I.manualMappings;
+  manualNat = lines (map (m: ''iifname "wan" meta nfproto ipv4 fib daddr type local ${m.proto} dport ${toString m.publicPort} ct label set ${manualLabel} dnat ip to ${m.ip}:${toString m.devicePort}'') I.manualMappings);
+  reservedForward = "meta nfproto ipv4 meta l4proto { tcp, udp } ct status dnat ct original proto-dst ${set (map toString I.manualPublicPorts)}";
   sw = cfg.solarWind;
   trapPorts = lib.concatMapStringsSep ", " toString ([ 22 23 80 443 2222 8080 8090 9090 ] ++ map (tier: tier.web) (builtins.attrValues I.adguardTiers)
     ++ lib.mapAttrsToList (_: ports: ports.web) (lib.filterAttrs (_: ports: ports ? web) dnsNetworkPorts) ++ lib.optional (I.on "notifications") sw.port);
 
   # Every accepting rule, in chain order
-  quarantineFwd = map (n: fwd n "wan" "" "unnamed device: internet") (builtins.filter (n: I.byName.${n}.access.internet) qNets);
+  quarantineFwd = map (n: fwdWithSalt (lib.optionalString (pathPolicy n "wan" != [ ]) " quarantine")
+    n "wan" "" "unnamed device: internet") (builtins.filter (n: I.byName.${n}.access.internet) qNets);
   forwardRules = lib.optionals ts (fwdAll "tailscale0" "you over Tailscale reach every network")
     ++ reachFwd
     # Port forwards opened by UPnP/NAT-PMP: only to networks that may ask
@@ -147,7 +201,7 @@ let
     ++ mediaFwd ++ castFwd
     # Internet access; anything not allowed above never crosses networks
     ++ map (n: fwd n "wan" "" "internet") internet;
-  allFwd = quarantineFwd ++ forwardRules;
+  allFwd = quarantineFwd ++ builtins.filter (r: r.tag != null) userFwd ++ manualFwd ++ forwardRules;
   fwdTags = lib.unique (map (r: r.tag) allFwd);
   # An ICMP error about a connection travels its path, either way
   fwdRelated = lib.unique (lib.concatMap (r: [ ''${r.tag} . "${r.oif}" . "${r.iif}"'' ''${r.tag} . "${r.iif}" . "${r.oif}"'' ])
@@ -158,7 +212,7 @@ let
     ++ inp [ n ] "udp dport { 67, 123, 547 }" "unnamed device: DHCP, NTP") qNets;
   inputRules = inp [ "wan" ] "udp dport 546" "DHCPv6-PD"
     ++ inp adminIfs "" "admin"
-    ++ inp (nonAdmin ++ lib.optional hs "ve-heliosphere") "meta l4proto { tcp, udp } th dport 53" "DNS"
+    ++ inp (plainDns ++ lib.optional hs "ve-heliosphere") "meta l4proto { tcp, udp } th dport 53" "DNS"
     ++ lib.concatMap (n: inp [ n ] (tierMatch n) "tier DNS") (builtins.attrNames tierNetworks)
     ++ inp nonAdmin "udp dport { 67, 123 }" "DHCP, NTP"
     ++ inp (where (a: !a.admin && a.printing)) "tcp dport 631" "printing"
@@ -167,7 +221,7 @@ let
     ++ inp (where (a: !a.admin && a.mdns)) "udp dport 5353" "mDNS"
     ++ inp (builtins.filter (n: !I.byName.${n}.access.admin) (I.nutServerNets or [ ])) "tcp dport 3493" "UPS status for other machines (NUT)"
     ++ lib.optionals ts (inp [ "wan" ] "udp dport 41641" "Tailscale direct");
-  allIn = quarantineIn ++ inputRules;
+  allIn = quarantineIn ++ deviceIn ++ inputRules;
   inTags = lib.unique ([ icmpTag ] ++ map (r: r.tag) allIn);
   inRelated = lib.unique (map (r: ''${r.tag} . "${r.iif}"'') allIn ++ map (l: ''${l.tag} . "${l.oif}"'') localTags);
   set = elems: "{ ${lib.concatStringsSep ", " elems} }";
@@ -246,6 +300,8 @@ in
           ${unknown "jump quarantine_in   # not named yet"}
           ${on nonAdmin ''tcp dport { ${trapPorts} } ip saddr != @trapped add @trapped { ip saddr } log prefix "heliopause-trap: " level warn''}
           ${on nonAdmin "tcp dport { ${trapPorts} } drop"}
+          ${render deviceIn}
+          ${deviceInDrop}
           ${render inputRules}
         }
 
@@ -290,11 +346,18 @@ in
           # change (reach, internet, quarantine, a port forward, remote access)
           # applies to connections that are already open, in both directions.
           ct state invalid drop
+          # A dynamic mapping obtained during Apply cannot use a reserved
+          # public port, including replies carrying an older UPnP tag.
+          ${lib.optionalString (I.manualPublicPorts != [ ]) ''
+          iifname "wan" ct direction original ${reservedForward} jump manual_port_owner
+          oifname "wan" ct direction reply ${reservedForward} jump manual_port_owner
+          ''}
           # ICMP errors about a connection only along that connection's path: a
           # forged one quoting another network's connection doesn't cross over
           ${lib.optionalString (fwdRelated != [ ]) "ct state related ct mark . iifname . oifname ${set fwdRelated} accept"}
           ct state related drop
           ct direction reply ct state established ct mark ${set ([ "0x0" ] ++ fwdTags)} accept
+          ct direction reply ct state established drop
           ct direction original ct mark set ${revoked}
 
           # Devices not named yet on "quarantine" networks
@@ -307,16 +370,38 @@ in
           ${on filtered "ip6 daddr @doh_v6 reject"}
           ${on filtered "ip6 daddr @warp_v6 reject"}
           ${on filtered "udp dport 2408 reject"}
+          ${onDevices "meta l4proto { tcp, udp } th dport 853 reject"}
+          ${onDevices "ip daddr @doh_v4 reject"}
+          ${onDevices "ip daddr @warp_v4 reject"}
+          ${onDevices "ip6 daddr @doh_v6 reject"}
+          ${onDevices "ip6 daddr @warp_v6 reject"}
+          ${onDevices "udp dport 2408 reject"}
 
+          ${render userFwd}
+          ${render manualFwd}
+          iifname "wan" ct label & ${manualLabel} == ${manualLabel} drop
           ${render forwardRules}
         }
+        ${lib.optionalString (I.manualPublicPorts != [ ]) ''
+        chain manual_port_owner {
+          ct label & ${manualLabel} == ${manualLabel} return
+          drop
+        }
+        ''}
       }
 
       table inet heliopause-nat {
         set known_macs { type ether_addr; ${macElems} }
+        ${lib.optionalString (I.manualMappings != [ ]) ''
+        chain manual_prerouting {
+          type nat hook prerouting priority dstnat - 10;
+          ${manualNat}
+        }
+        ''}
         chain prerouting {
           type nat hook prerouting priority dstnat;
-          # Published VLAN ports preserve client addresses and reuse tier listeners.
+          # Device DNS tiers first, then published VLAN ports (client addresses preserved, tier listeners reused).
+          ${deviceNat}
           ${aliases (network: ports: on [ network ] (dnsAlias network ports))}
           ${aliases (network: ports: lib.optionalString (ports ? web) (on adminIfs (webAlias network ports)))}
           # Magnetosphere: hijack hard-coded DNS on filtered networks (and from unnamed devices) back to AdGuard

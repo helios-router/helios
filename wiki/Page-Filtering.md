@@ -1,6 +1,6 @@
-# Filtering (Advanced)
+# DNS & filtering (Advanced)
 
-This tab is shown only in Advanced mode (gear button), under the Traffic tab. It manages **filtering profiles**: named sets of DNS-filtering rules (ads and trackers, malware, adult content, Safe Search, blocked services). Each named device uses one profile, and each network can have a default profile for devices that are not named yet.
+This section (called "DNS & filtering" in Photosphere) is shown only in Advanced mode, under the Networks tab. It manages **filtering profiles**: named sets of DNS-filtering rules (ads and trackers, malware, adult content, Safe Search, blocked services). Each named device uses one profile, and each network can have a default profile for devices that are not named yet.
 
 The default AdGuard Home instance starts on every router and uses HeliOS filtering profiles. In **Networks → DNS tiers**, use **Add DNS tier** to choose a resolver for a VLAN. Apply starts a dedicated AdGuard container for a saved AdGuard tier. It gets its own block lists, query history, and login, stored in `/var/lib/helios/adguard-<tier-id>.json`. Quad9 and Cloudflare use shared host forwarders over DNS-over-HTTPS. Local HeliOS hostnames resolve in all tiers.
 

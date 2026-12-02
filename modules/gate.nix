@@ -181,8 +181,9 @@ in
       };
       session = {
         name = "helios_gate";
-        expiration = "12h";
-        inactivity = "1h";
+        # Same limits as Cockpit's (admin-session.nix)
+        expiration = "${toString config.helios.admin.session.maxMinutes}m";
+        inactivity = "${toString config.helios.admin.session.idleMinutes}m";
         remember_me = -1;   # a number: Authelia reads -1 as "off" (the string "-1" fails)
         cookies = [ {
           domain = fqdn;

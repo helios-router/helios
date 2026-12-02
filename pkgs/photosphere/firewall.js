@@ -1,0 +1,608 @@
+/* Firewall navigation and policy editor. The backend advertises policy support. */
+let firewallPolicy = false;
+let firewallDemo = false;
+
+const firewallDeviceLink = mac => `#firewall/device/${encodeURIComponent(mac)}`;
+const portForwardDeviceLink = mac => `#firewall/forwarding/${encodeURIComponent(mac)}`;
+const firewallSections = {
+  rules: "Rules", forwarding: "UPnP & Port Forwarding",
+};
+const firewallSectionAvailable = id => firewallPolicy || id !== "rules";
+function currentFirewallSection() {
+  const route = location.hash.split("/")[1];
+  return Object.hasOwn(firewallSections, route) && firewallSectionAvailable(route) ? route : firewallPolicy ? "rules" : "forwarding";
+}
+function firewallSectionLinks(advanced) {
+  return Object.entries(firewallSections)
+    .filter(([id]) => firewallSectionAvailable(id));
+}
+
+function viewFirewall(root) {
+  const [, , deviceId] = location.hash.slice(1).split("/");
+  const advanced = advancedOn();
+  const section = currentFirewallSection();
+  const host = h("div", { class: "grid" });
+  root.append(host);
+
+  if (section === "forwarding") {
+    if (!firewallPolicy) { viewUpnp(host, advanced); return; }
+    const forwards = h("div", { class: "grid" }), automatic = h("div", { class: "grid" });
+    host.append(h("div", { class: advanced ? "grid" : "grid g-2" }, forwards, automatic));
+    const reloadForwards = viewPortForwards(forwards, advanced, deviceId);
+    viewUpnp(automatic, advanced, reloadForwards);
+    return;
+  }
+
+  const policy = h("div", { class: "grid firewall-policy" }, h("div", { class: "loading" }, "Loading firewall policy…"));
+  if (firewallDemo) host.append(h("div", { class: "alert alert-warn small" }, "Demo policy · Changes apply to sample data."));
+  host.append(policy);
+  api("firewall-policy").then(data => firewallPolicyEditor(policy, data, advanced, deviceId))
+    .catch(error => policy.replaceChildren(h("div", { class: "alert alert-bad" }, error.message)));
+}
+
+const firewallProtocols = [["tcp", "TCP"], ["udp", "UDP"], ["both", "TCP & UDP"]];
+const firewallAction = action => action === "allow" ? "Allow" : "Block";
+const firewallEntries = entries => entries.map(({ proto, ports }) => `${ports}/${proto === "both" ? "tcp+udp" : proto}`).join(", ");
+const firewallFingerprint = value => JSON.stringify(value, (_, item) =>
+  item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+    : item);
+const firewallButton = (label, onclick, attrs = {}) =>
+  h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick, ...attrs }, label);
+let firewallFieldNumber = 0;
+function firewallField(title, input) {
+  const id = `firewall-field-${++firewallFieldNumber}`;
+  input.id = id;
+  return h("div", { class: "firewall-field" }, h("label", { for: id }, title), input);
+}
+
+function firewallSelect(options, value, onchange) {
+  const select = h("select", { onchange }, options.map(([id, label]) => h("option", { value: id }, label)));
+  select.value = value;
+  return select;
+}
+
+function firewallEntry(entry = { proto: "tcp", ports: "" }, single = false) {
+  const protocol = firewallSelect(firewallProtocols, entry.proto);
+  const ports = h("input", { type: "text", value: entry.ports, placeholder: single ? "8080" : "443 or 8000-8100",
+    required: true, inputmode: single ? "numeric" : "text" });
+  return {
+    fields: [firewallField("Protocol", protocol), firewallField(single ? "Device port" : "Port or range", ports)],
+    value() {
+      const range = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(ports.value.trim());
+      const first = range ? Number(range[1]) : 0;
+      const last = range?.[2] ? Number(range[2]) : first;
+      if (first < 1 || last > 65535 || first > last) throw new Error("Enter a port from 1 to 65535 or an ascending port range.");
+      if (single && range[2]) throw new Error("Enter one device port per row.");
+      return { proto: protocol.value, ports: first === last ? String(first) : `${first}-${last}` };
+    },
+  };
+}
+
+function portForwardConflictDialog(message, lease, reload = rerender) {
+  const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+  modal({ title: "UPnP lease holds a public port", body: [h("p", {}, message),
+    h("p", {}, "Closing the lease takes effect immediately. Apply your changes to reserve the port."), error],
+    foot: close => [firewallButton("Close lease", async ev => {
+      const button = ev.currentTarget;
+      button.disabled = true;
+      try {
+        await api("upnp-close", lease.proto, String(lease.ext_port));
+        close(); reload();
+        toast("UPnP lease closed");
+      } catch (e) {
+        error.hidden = false; error.textContent = e.message; button.disabled = false;
+      }
+    }, { class: "btn btn-primary" }), firewallButton("Cancel", close)],
+  });
+}
+
+function viewPortForwards(root, advanced, encodedDevice) {
+  let data;
+  async function load() {
+    try { data = await api("port-forwards"); draw(); }
+    catch (error) { root.replaceChildren(h("div", { class: "alert alert-bad" }, error.message)); }
+  }
+  async function change(operation, fields) {
+    data = await api("port-forward-set", JSON.stringify({ operation, revision: data.revision, ...fields }));
+    refreshPending();
+    draw();
+  }
+  function edit(forward, target) {
+    const name = h("input", { type: "text", maxlength: 100, value: forward?.name || "" });
+    const device = firewallSelect([["", "Pick a reserved device..."], ...data.devices.map(d =>
+      [d.mac, `${d.name} (${d.label})`])], forward?.device || target || "");
+    const apps = data.services.filter(app => app.entries.every(e => /^\d+$/.test(e.ports)));
+    const app = firewallSelect([["custom", "Specific ports"], ...apps.map(x => [x.id, `${x.name} (${firewallEntries(x.entries)})`])],
+      forward?.service.serviceId || "custom");
+    const publicPort = h("input", { type: "number", min: 1, max: 65535, step: 1,
+      placeholder: "Same as device port", value: forward?.externalPort });
+    const enabled = h("input", { type: "checkbox", checked: forward?.enabled ?? true });
+    const confirmed = h("input", { type: "checkbox", checked: forward?.confirmAdmin });
+    const adminCheck = h("label", { class: "switch" }, confirmed, "Confirm public access to this device on an admin network");
+    const entries = [], rows = h("div", { class: "grid" });
+    const custom = h("div", { class: "grid" }, rows, h("div", {}, firewallButton("Add port", () => addPort())));
+    function addPort(value) {
+      const entry = firewallEntry(value, true);
+      const remove = firewallButton("Remove port", () => {
+        entries.splice(entries.indexOf(entry), 1);
+        row.remove();
+        updateRemove();
+      });
+      entry.remove = remove;
+      const row = h("div", { class: "firewall-entry" }, entry.fields, remove);
+      entries.push(entry);
+      rows.append(row);
+      updateRemove();
+    }
+    function updateRemove() { entries.forEach(entry => { entry.remove.disabled = entries.length === 1; }); }
+    const update = () => {
+      custom.hidden = app.value !== "custom";
+      adminCheck.hidden = !data.devices.find(d => d.mac === device.value)?.admin;
+    };
+    device.addEventListener("change", () => { confirmed.checked = false; update(); });
+    app.addEventListener("change", update);
+    (forward?.service.entries || [undefined]).forEach(addPort);
+    update();
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    modal({ title: forward ? "Edit port forward" : "New port forward",
+      body: h("div", { class: "grid" }, error, firewallField("Name", name), firewallField("Device", device),
+        firewallField("App or port", app), custom, firewallField("Public port (optional)", publicPort),
+        h("div", { class: "muted small" }, "Leave blank to use the device ports. A custom public port needs a single device port."),
+        adminCheck, h("label", { class: "switch" }, enabled, "Enabled")),
+      foot: close => [firewallButton("Save port forward", async ev => {
+        const button = ev.currentTarget;
+        button.disabled = true;
+        try {
+          if (!name.value.trim() || !device.value) throw new Error("Enter a name and choose a reserved device.");
+          if (!publicPort.validity.valid) throw new Error("Enter a public port from 1 to 65535.");
+          const service = app.value === "custom" ? { type: "custom", entries: entries.map(entry => entry.value()) }
+            : { type: "serviceObject", serviceId: app.value };
+          await change("save", { forward: { ...(forward?.id ? { id: forward.id } : {}), name: name.value, device: device.value,
+            service, enabled: enabled.checked, confirmAdmin: !adminCheck.hidden && confirmed.checked,
+            externalPort: publicPort.value === "" ? null : publicPort.valueAsNumber } });
+          close();
+        } catch (e) {
+          error.hidden = false; error.textContent = e.message; button.disabled = false;
+        }
+      }, { class: "btn btn-primary" }), firewallButton("Cancel", close)],
+    });
+    name.focus();
+  }
+  async function act(operation, fields) {
+    try { await change(operation, fields); }
+    catch (error) { toast(error.message, true); }
+  }
+  function draw() {
+    const focus = data.devices.find(d => encodeURIComponent(d.mac) === encodedDevice);
+    const items = data.forwards.filter(f => !focus || f.device === focus.mac);
+    const rows = items.map(f => {
+      const target = data.devices.find(d => d.mac === f.device);
+      const ports = f.mappings.map(m => `${m.publicPort}/${m.proto}${m.publicPort !== m.devicePort ? ` to ${m.devicePort}` : ""}`).join(", ");
+      const details = h("span", {}, f.enabled ? "Enabled" : "Disabled",
+        f.pending ? h("span", { class: "muted small" }, " · Pending apply") : null);
+      const actions = h("div", { class: "firewall-row-actions" },
+        firewallButton("Edit", () => edit(f), { "aria-label": `Edit ${f.name}` }),
+        firewallButton(f.enabled ? "Disable" : "Enable", () => act("save", { forward: { ...f, enabled: !f.enabled } }),
+          { "aria-label": `${f.enabled ? "Disable" : "Enable"} ${f.name}` }),
+        firewallButton("Delete", async () => {
+          if (await confirmDialog(`Delete ${f.name}?`, "The public ports close when pending changes are applied.", "Delete port forward", true))
+            act("delete", { id: f.id });
+        }, { "aria-label": `Delete ${f.name}` }));
+      return advanced ? h("tr", {}, h("td", {}, f.name), h("td", {}, target.name, h("div", { class: "mono small muted" }, target.ip)),
+        h("td", {}, ports), h("td", {}, details), h("td", {}, actions))
+        : h("li", {}, h("div", {}, h("strong", {}, f.name), h("div", { class: "muted small" }, `${target.name} · ${ports}`), details), actions);
+    });
+    const conflict = data.conflict;
+    root.replaceChildren(card("Port forwards", firewallButton("Add port forward", () => edit(null, focus?.mac)),
+      focus ? h("p", {}, focus.name, " · ", h("a", { href: "#firewall/forwarding" }, "Show all port forwards")) : null,
+      conflict ? h("div", { class: "alert alert-warn" }, h("p", {}, conflict.error),
+        firewallButton("Resolve UPnP conflict", () => portForwardConflictDialog(conflict.error, conflict.lease))) : null,
+      !rows.length ? h("div", { class: "empty" }, "No manual port forwards.")
+        : advanced ? h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Name", "Device", "Public ports", "State", "Actions"].map(label => h("th", {}, label)))),
+          h("tbody", {}, rows))) : h("ul", { class: "list port-forward-list" }, rows)));
+  }
+  root.append(h("div", { class: "loading" }, "Loading port forwards..."));
+  load();
+  return load;
+}
+
+function firewallPolicyEditor(root, data, advanced, encodedDevice) {
+  const deviceId = data.devices.find(d => encodeURIComponent(d.mac) === encodedDevice)?.mac || "";
+  const focus = data.devices.find(d => d.mac === deviceId);
+  const endpointChoices = () => [
+    ["any:", "Any LAN"],
+    ...data.devices.map(d => [`device:${d.mac}`, `${d.name} (${data.networks.find(n => n.name === d.vlan)?.label || d.vlan})`]),
+    ...data.networks.map(n => [`network:${n.name}`, n.label]),
+    ...data.groups.map(g => [`group:${g.id}`, g.name]),
+  ];
+  const endpointValue = key => {
+    const colon = key.indexOf(":");
+    const id = key.slice(colon + 1);
+    return { type: key.slice(0, colon), ids: id ? [id] : [] };
+  };
+  const endpointLabel = endpoint => {
+    const labels = new Map([...endpointChoices(), ["wan:", "WAN"]]);
+    return (endpoint.ids.length ? endpoint.ids : [""])
+      .map(id => labels.get(`${endpoint.type}:${id}`) || "Unavailable").join(", ");
+  };
+  function ruleEndpoint(label, current, quick, destination) {
+    if (quick) {
+      const select = firewallSelect([["", destination ? "Pick a destination…" : "Pick a source…"], ...endpointChoices(), ...(destination ? [["wan:", "WAN"]] : [])],
+        current ? `${current.type}:${current.ids[0] || ""}` : "");
+      return { field: firewallField(label, select), input: select, value: () => select.value ? endpointValue(select.value) : null };
+    }
+    const kinds = [["", "Pick a selector…"], ["any", "Any LAN"], ["device", "Devices"], ["network", "Networks"], ["group", "Groups"]];
+    if (destination) kinds.push(["wan", "WAN"]);
+    const type = firewallSelect(kinds, current?.type || "");
+    const ids = h("select", { multiple: true, size: 4 });
+    const members = firewallField(`${label} members`, ids);
+    const field = h("div", { class: "firewall-field" }, firewallField(label, type), members);
+    const load = (selected = []) => {
+      const prefix = type.value + ":";
+      const choices = endpointChoices().filter(([key]) => key.startsWith(prefix) && key !== prefix);
+      ids.replaceChildren(...choices.map(([key, text]) => {
+        const value = key.slice(prefix.length);
+        return h("option", { value, selected: selected.includes(value) }, text);
+      }));
+      members.hidden = !["device", "network", "group"].includes(type.value);
+    };
+    type.addEventListener("change", () => load());
+    load(current?.ids);
+    return { field, input: type, value: () => {
+      const selected = [...ids.selectedOptions].map(option => option.value);
+      return type.value && (members.hidden || selected.length)
+        ? { type: type.value, ids: selected }
+        : null;
+    } };
+  }
+  const serviceLabel = service => {
+    if (service.type === "any") return "Any port";
+    if (service.type === "custom") return firewallEntries(service.entries);
+    return data.services.find(s => s.id === service.serviceId)?.name || "Unavailable service";
+  };
+  const change = async (operation, body, message) => {
+    const result = await api("firewall-policy-set", JSON.stringify({ operation, revision: data.revision, ...body }));
+    data = result.policy;
+    refreshPending();
+    toast(message);
+    return result.id;
+  };
+  const action = async (operation, body, message) => {
+    try { await change(operation, body, message); draw(); }
+    catch (error) { toast(error.message, true); }
+  };
+  const previewMigration = async () => {
+    try {
+      const migration = await api("firewall-media-migration");
+      const services = new Map([...data.services, ...migration.services].map(service => [service.id, service.name]));
+      const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+      modal({ title: "Migrate legacy media access", wide: true,
+        body: [error, h("p", {}, "These rules preserve the media access configured today. Future media servers use explicit rules. Existing casting assignments stay in place."),
+          migration.rules.length ? h("ul", { class: "list" }, migration.rules.map(rule => h("li", {},
+            `${endpointLabel(rule.source)} → ${endpointLabel(rule.destination)} · ${services.get(rule.service.serviceId)}`)))
+            : h("p", {}, "There are no legacy media grants to carry forward.")],
+        foot: close => [
+          firewallButton("Stage migration", async event => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+              await api("firewall-media-migration", "--revision", migration.revision);
+              close(); refreshPending(); rerender();
+              toast("Media migration staged");
+            } catch (e) {
+              error.textContent = e.message; error.hidden = false; button.disabled = false;
+            }
+          }, { class: "btn btn-primary" }),
+          firewallButton("Cancel", close),
+        ] });
+    } catch (error) { toast(error.message, true); }
+  };
+  const entryList = values => {
+    const rows = h("div", { class: "grid" });
+    const entries = [];
+    const updateRemove = () => entries.forEach(entry => { entry.remove.disabled = entries.length === 1; });
+    const add = value => {
+      const entry = firewallEntry(value);
+      const remove = firewallButton("Remove entry", () => {
+        rows.removeChild(row);
+        entries.splice(entries.indexOf(entry), 1);
+        updateRemove();
+      });
+      const row = h("div", { class: "firewall-entry" }, entry.fields, remove);
+      entry.remove = remove;
+      entries.push(entry);
+      rows.append(row);
+      updateRemove();
+    };
+    (values || [undefined]).forEach(add);
+    return { fields: h("div", { class: "grid" }, rows, h("div", {}, firewallButton("Add port entry", () => add()))),
+      value: () => entries.map(entry => entry.value()) };
+  };
+  const editService = (service, saved) => {
+    const name = h("input", { type: "text", value: service?.name || "", required: true, maxlength: 100 });
+    const entries = entryList(service?.entries);
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    modal({ title: service ? "Edit app or port" : "New app or port",
+      body: h("div", { class: "grid" }, error, firewallField("Name", name), entries.fields),
+      foot: close => [
+        firewallButton("Save app or port", async event => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          try {
+            if (!name.value.trim()) throw new Error("Enter a service name.");
+            const fields = { name: name.value.trim(), entries: entries.value() };
+            if (service) fields.id = service.id;
+            const id = await change("save-service", { service: fields }, "App or port staged");
+            close();
+            saved(id);
+          } catch (e) {
+            error.textContent = e.message;
+            error.hidden = false;
+            button.disabled = false;
+          }
+        }, { class: "btn btn-primary" }),
+        firewallButton("Cancel", close),
+      ],
+    });
+    name.focus();
+  };
+
+  function ruleFields(rule, quick) {
+    const name = h("input", { type: "text", value: rule?.name || "", maxlength: 100 });
+    const source = ruleEndpoint(quick ? "From" : "Source", rule?.source || (focus ? { type: "device", ids: [focus.mac] } : null), quick, false);
+    const destination = ruleEndpoint(quick ? "To" : "Destination", rule?.destination, quick, true);
+    const decision = firewallSelect([["allow", "Allow"], ["block", "Block"]], rule?.action || "allow");
+    // Basic: Allow/Block as two buttons driving the same value
+    const decisionButtons = h("div", { class: "segmented", role: "group", "aria-label": "Action" }, [["allow", "Allow"], ["block", "Block"]].map(([value, text]) =>
+      h("button", { type: "button", class: "seg-" + value, "aria-pressed": String(decision.value === value), onclick: event => {
+        decision.value = value;
+        for (const b of event.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === event.currentTarget));
+        update();
+      } }, text)));
+    const inline = quick ? firewallEntry() : entryList(rule?.service?.entries);
+    const inlineFields = quick ? h("div", { class: "firewall-entry" }, inline.fields) : inline.fields;
+    const serviceOptions = () => [["", "Pick an app or port…"], ["any", "Any port"], ["custom", "One-off port or range"],
+      ...data.services.map(s => [s.id, `${s.name} (${firewallEntries(s.entries)})`])];
+    const service = firewallSelect(serviceOptions(), rule?.service?.serviceId || rule?.service?.type || "");
+    const enabled = h("input", { type: "checkbox", checked: rule?.enabled ?? true });
+    const log = h("input", { type: "checkbox", checked: rule?.log ?? false });
+    const preview = h(quick ? "div" : "p", { class: quick ? "firewall-preview" : "muted small", "aria-live": "polite" });
+    const direction = (from, to) => `${firewallAction(decision.value)} ${endpointLabel(from)} → ${endpointLabel(to)}`;
+    const update = () => {
+      inlineFields.hidden = service.value !== "custom";
+      const from = source.value(), to = destination.value();
+      if (!from || !to) {
+        preview.replaceChildren(quick ? `Pick who and what. New rules go in as rule ${data.rules.length + 1}; the first matching rule wins.` : "");
+        return;
+      }
+      const covers = (previous, selected) => (previous.type === selected.type && selected.ids.every(id => previous.ids.includes(id)))
+        || (previous.type === "any" && selected.type !== "wan");
+      const earlier = quick && data.rules.find(other => other.enabled &&
+        covers(other.source, from) && covers(other.destination, to) &&
+        (other.service.type === "any" || other.service.serviceId === service.value));
+      if (!quick) { preview.textContent = direction(from, to); return; }
+      // Basic: say what the rule does in plain words
+      const svc = service.value === "any" || !service.value ? "any port" : service.value === "custom" ? "the port below"
+        : (() => { const s = data.services.find(x => x.id === service.value); return s ? `${s.name} (${firewallEntries(s.entries)})` : "that service"; })();
+      const a = endpointLabel(from), b = endpointLabel(to);
+      const sentence = decision.value === "allow"
+        ? `${a} can open connections to ${b} on ${svc}. Replies come back; ${b} can't open connections to ${a} unless another rule allows it.`
+        : `${a} can't open connections to ${b} on ${svc}.`;
+      const n = data.rules.length + 1;
+      preview.replaceChildren(h("div", {}, sentence),
+        h("div", { class: earlier ? "small warn-text" : "muted small" }, earlier
+          ? `Rule ${data.rules.indexOf(earlier) + 1}, “${earlier.name}”, matches this traffic first, so this rule would change nothing.`
+          : `Goes in as rule ${n} of ${n}. The first matching rule wins.`));
+    };
+    [source.field, destination.field, decision, service].forEach(input => input.addEventListener("change", update));
+    update();
+    const newService = firewallButton("+ Add an app or port", () => editService(null, id => {
+      service.replaceChildren(...serviceOptions().map(([key, label]) => h("option", { value: key }, label)));
+      service.value = id;
+      update();
+      service.focus();
+    }));
+    const form = h("div", { class: "grid" },
+      quick ? null : firewallField("Rule name", name),
+      h("div", { class: "firewall-rule-fields" }, source.field,
+        quick ? h("div", { class: "firewall-field" }, h("span", { class: "firewall-field-label" }, "Action"), decisionButtons) : firewallField("Action", decision),
+        destination.field, firewallField("App or port", service)),
+      inlineFields,
+      quick ? null : h("div", { class: "firewall-checks" }, h("label", {}, enabled, " Enabled"), h("label", {}, log, " Log matches")),
+      quick ? h("div", { class: "firewall-form-foot" }, newService) : h("div", { class: "firewall-form-foot" }, preview, newService),
+      quick ? preview : null);
+    return { form, source: source.input, value() {
+      const from = source.value(), to = destination.value();
+      if (!from || !to) throw new Error("Choose a source and destination.");
+      const type = service.value;
+      if (!type) throw new Error("Choose a service.");
+      return {
+        ...(rule?.id ? { id: rule.id } : {}),
+        name: name.value.trim() || direction(from, to).slice(0, 100),
+        enabled: enabled.checked, log: log.checked, action: decision.value,
+        source: from, destination: to,
+        service: type === "any" ? { type } : type === "custom" ? { type, entries: quick ? [inline.value()] : inline.value() } :
+          { type: "serviceObject", serviceId: type },
+      };
+    } };
+  }
+
+  function saveRule(label, fields, error, saved) {
+    return firewallButton(label, async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await change("save-rule", { rule: fields.value() }, "Rule staged");
+        saved?.();
+        draw();
+      } catch (e) {
+        error.textContent = e.message;
+        error.hidden = false;
+        button.disabled = false;
+      }
+    }, { class: "btn btn-primary" });
+  }
+
+  function quickRule() {
+    const fields = ruleFields(null, true);
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    return card("Add a rule", null, fields.form, error, h("div", { class: "card-actions" }, saveRule("Add rule", fields, error),
+      h("span", { class: "muted small" }, "Staged until you Apply.")));
+  }
+
+  function editRule(rule) {
+    const fields = ruleFields(rule, false);
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    modal({ title: rule?.id ? "Edit firewall rule" : "New firewall rule", wide: true, body: [error, fields.form],
+      foot: close => [saveRule("Save rule", fields, error, close), firewallButton("Cancel", close)] });
+    fields.source.focus();
+  }
+
+  function describesDevice(endpoint, device) {
+    switch (endpoint.type) {
+    case "any": return true;
+    case "device": return endpoint.ids.includes(device.mac);
+    case "network": return endpoint.ids.includes(device.vlan);
+    case "group": return (device.groups || []).some(group => endpoint.ids.includes(group));
+    default: return false;
+    }
+  }
+
+  function matchesFocus(rule) {
+    return !focus || describesDevice(rule.source, focus) || describesDevice(rule.destination, focus);
+  }
+
+  function rulePending(rule, index) {
+    const applied = data.appliedRules.find(r => r.id === rule.id);
+    const serviceId = rule.service.serviceId;
+    return firewallFingerprint(applied) !== firewallFingerprint(rule) || data.appliedRules.indexOf(applied) !== index ||
+      (serviceId && firewallFingerprint(data.services.find(s => s.id === serviceId)) !==
+        firewallFingerprint(data.appliedServices.find(s => s.id === serviceId)));
+  }
+
+  // Devices a rule names directly or through a group; network-wide rules show under Networks
+  function reachCards() {
+    const named = endpoint => endpoint.type === "device" || endpoint.type === "group";
+    const lines = (device, own, other, yes, no) => data.rules
+      .filter(rule => rule.enabled && named(rule[own]) && describesDevice(rule[own], device))
+      .map(rule => `${rule.action === "allow" ? yes : no} ${endpointLabel(rule[other])} · ${serviceLabel(rule.service)}`);
+    const cards = data.devices.map(device => {
+      const out = lines(device, "source", "destination", "Reaches", "Blocked from");
+      const inc = lines(device, "destination", "source", "Reached by", "Blocked:");
+      if (!out.length && !inc.length) return null;
+      const net = data.networks.find(n => n.name === device.vlan);
+      return h("div", { class: "card reach-card" },
+        h("div", { class: "reach-head" }, h("strong", {}, device.name), h("span", { class: "muted small" }, net?.label || device.vlan)),
+        h("ul", { class: "reach-lines" }, [...out, ...inc].map(text => h("li", { class: "small" }, text))),
+        h("a", { class: "small", href: firewallDeviceLink(device.mac) }, `Rules for ${device.name}`));
+    }).filter(Boolean);
+    const pick = firewallSelect([["", "Another device…"], ...data.devices.map(d => [d.mac, d.name])], "",
+      event => { if (event.target.value) location.hash = firewallDeviceLink(event.target.value); });
+    pick.setAttribute("aria-label", "Show rules for a device");
+    return h("section", { class: "reach" },
+      h("div", { class: "reach-title" }, h("h2", {}, "What each device can reach"), pick),
+      h("p", { class: "muted small" }, "Devices named in rules. Everything else follows each network's access settings (Networks → Who can reach whom)."),
+      cards.length ? h("div", { class: "reach-grid" }, cards) : h("div", { class: "card empty" }, "No rules name a device yet."));
+  }
+
+  function deviceSummary() {
+    const select = firewallSelect([["", "Pick a device…"], ...data.devices.map(d => [d.mac, d.name])], deviceId,
+      event => { location.hash = event.target.value ? firewallDeviceLink(event.target.value) : "#firewall"; });
+    const list = (label, own, other) => {
+      const rules = data.rules.filter(rule => describesDevice(rule[own], focus));
+      return h("div", {}, h("h3", {}, label),
+        rules.length ? h("ul", { class: "list" }, rules.map(rule => h("li", {},
+          `${firewallAction(rule.action)} ${endpointLabel(rule[other])} · ${serviceLabel(rule.service)}`,
+          !rule.enabled ? h("span", { class: "muted small" }, "Disabled") : null))) :
+          h("p", { class: "muted small" }, "No matching rules."));
+    };
+    return card("Device rules", null, firewallField("Device", select),
+      focus ? h("div", { class: "grid g-2 card-section" }, list("Outgoing", "source", "destination"), list("Incoming", "destination", "source")) : null,
+      focus ? h("p", { class: "muted small" }, "Network defaults still apply. Same-subnet traffic can stay on the switch or access point.") : null);
+  }
+
+  function ruleTable() {
+    let dragged;
+    const move = async (id, index, focusId) => {
+      const ids = data.rules.map(rule => rule.id);
+      const from = ids.indexOf(id);
+      if (from < 0 || from === index) return;
+      ids.splice(from, 1);
+      ids.splice(index, 0, id);
+      await action("reorder-rules", { ids }, "Rule order staged");
+      if (focusId) document.getElementById(focusId)?.focus();
+    };
+    const rows = data.rules.map((rule, index) => {
+      if (!matchesFocus(rule)) return null;
+      const name = rule.name;
+      const up = `firewall-${rule.id}-up`, down = `firewall-${rule.id}-down`;
+      const moveButton = (label, delta, id, disabled, nextDisabled) => firewallButton(delta < 0 ? "↑" : "↓",
+        () => move(rule.id, index + delta, nextDisabled ? (delta < 0 ? down : up) : id),
+        { id, disabled, "aria-label": `Move ${name} ${label}`, title: `Move ${label}` });
+      const pending = rulePending(rule, index), isNew = !data.appliedRules.some(r => r.id === rule.id);
+      return h("tr", { class: pending ? "pending-row" : null,
+        ondragover: event => { if (dragged) event.preventDefault(); },
+        ondrop: event => { if (dragged) { event.preventDefault(); move(dragged, index); } },
+      },
+        h("td", { class: "rule-order" }, focus ? index + 1 : [h("span", { class: "firewall-drag", draggable: true, title: "Drag to reorder",
+          ondragstart: event => { dragged = rule.id; event.dataTransfer.setData("text/plain", rule.id); },
+          ondragend: () => { dragged = null; } }, index + 1),
+          h("div", { class: "firewall-reorder" }, moveButton("up", -1, up, index === 0, index === 1),
+            moveButton("down", 1, down, index === data.rules.length - 1, index === data.rules.length - 2))]),
+        h("td", { "data-label": "On" }, h("input", { type: "checkbox", checked: rule.enabled, "aria-label": `Enable ${name}`,
+          onchange: async event => {
+            const input = event.currentTarget;
+            input.disabled = true;
+            try { await change("save-rule", { rule: { ...rule, enabled: input.checked } }, "Rule staged"); draw(); }
+            catch (error) { input.checked = rule.enabled; input.disabled = false; toast(error.message, true); }
+          } })),
+        h("td", { class: "rule-name" }, h("strong", {}, name), isNew ? h("span", { class: "badge new" }, "New") : null,
+          pending ? h("div", { class: "small muted" }, "Pending apply") : null),
+        h("td", { "data-label": "From" }, endpointLabel(rule.source)),
+        h("td", { "data-label": "To" }, endpointLabel(rule.destination)),
+        h("td", { "data-label": "App or port" }, serviceLabel(rule.service)),
+        h("td", { "data-label": "Action" }, statusEl(rule.action === "allow" ? "ok" : "bad", firewallAction(rule.action))),
+        h("td", { class: "muted", "data-label": "Log" }, rule.log ? "On" : "Off"),
+        h("td", { class: "rule-actions" }, h("div", { class: "firewall-row-actions" },
+          firewallButton("Edit", () => editRule(rule), { "aria-label": `Edit ${name}` }),
+          firewallButton("Clone", () => editRule({ ...rule, id: undefined, name: `${name} (copy)` }), { "aria-label": `Clone ${name}` }),
+          firewallButton("Delete", async () => {
+            if (await confirmDialog(`Delete ${name}?`, "This removes the rule when pending changes are applied.", "Delete rule", true))
+              action("delete-rule", { id: rule.id }, "Rule removal staged");
+          }, { "aria-label": `Delete ${name}` }))));
+    }).filter(Boolean);
+    return card("Rules", firewallButton("New rule", () => editRule(), { class: "btn btn-primary btn-sm" }),
+      h("p", { class: "muted small" }, "First match wins, top to bottom."),
+      data.legacyMedia && !data.mediaMigrated ? h("div", { class: "card-actions" },
+        firewallButton("Preview media migration", previewMigration)) : null,
+      rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "rules-table" },
+        h("thead", {}, h("tr", {}, ["#", "On", "Name", "From", "To", "App or port", "Action", "Log", "Actions"].map(label => h("th", { scope: "col" }, label)))),
+        h("tbody", {}, rows, h("tr", { class: "rules-fallback" }, h("td", { colspan: 9, class: "muted small" },
+          "No rule matched: each network's access settings apply (Networks → Who can reach whom).")))))
+        : h("div", { class: "empty" }, "No firewall rules."));
+  }
+
+  function serviceList() {
+    const list = h("ul", { class: "list firewall-service-list" }, data.services.map(service =>
+      h("li", {}, h("div", {}, h("strong", {}, service.name), h("div", { class: "muted small mono" }, firewallEntries(service.entries)),
+        h("div", { class: "muted small" }, (n => n ? `${n} rule${n === 1 ? "" : "s"}` : service.builtin ? "Built-in" : "Not used")(
+          data.rules.filter(rule => rule.service.serviceId === service.id).length))),
+        !service.builtin ? h("div", { class: "firewall-row-actions" },
+          firewallButton("Edit", () => editService(service, draw), { "aria-label": `Edit ${service.name}` }),
+          firewallButton("Delete", async () => {
+            if (await confirmDialog(`Delete ${service.name}?`, "This removes it when pending changes are applied.", "Delete app or port", true))
+              action("delete-service", { id: service.id }, "Removal staged");
+          }, { "aria-label": `Delete ${service.name}` })) : null)));
+    return card("Apps & ports", firewallButton("+ Add", () => editService(null, draw), { "aria-label": "+ Add an app or port" }), list);
+  }
+
+  function draw() {
+    if (advanced && focus) root.replaceChildren(deviceSummary(), ruleTable());
+    else if (advanced) root.replaceChildren(h("div", { class: "grid firewall-advanced" }, ruleTable(), serviceList()));
+    else if (focus) root.replaceChildren(quickRule(), deviceSummary());
+    else root.replaceChildren(quickRule(), reachCards());
+  }
+  draw();
+}

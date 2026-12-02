@@ -1,10 +1,10 @@
 # Hardware (Advanced)
 
-This tab is shown only in Advanced mode (gear button), under the Overview tab. It is where HeliOS learns about the equipment around the router: the router's own spare Ethernet ports, switches and access points, and a USB UPS. HeliOS does not configure switches or access points itself. It tells you what to set up on them.
+This section is shown only in Advanced mode, under the Devices tab. It is where HeliOS learns about the equipment around the router: the router's own spare Ethernet ports, switches and access points, and a USB UPS. HeliOS does not configure switches or access points itself. It tells you what to set up on them.
 
 Related pages: [Networks](Page-Networks), [Overview](Page-Overview), [Notifications](Page-Notifications) (UPS alerts arrive there).
 
-The tab has up to four cards: Found on your network, This router's ports, Switches and access points, and UPS (only when a UPS is set up or UPS support is turned on). The driver list and security scan are not on this tab: they are on the Advanced tab.
+This section (Devices -> Hardware) has up to four cards: Found on your network, This router's ports, Switches and access points, and UPS (only when a UPS is set up or UPS support is turned on). The driver list and security scan are not on this tab: they are on the Advanced tab.
 
 ## How detection works
 
