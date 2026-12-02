@@ -12,6 +12,8 @@
 "use strict";
 
 const CTL = "/run/current-system/sw/bin/helios-ctl";
+// helios-ctl as root while signed in, without Cockpit's administrative access (admin-session.nix)
+const ADMIN = "/run/current-system/sw/bin/helios-admin";
 // Networks and roles come from helios-ctl (state.json + pkgs/networks.json)
 let NETWORKS = [];
 let ROLES = {};
@@ -154,13 +156,19 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 function api(...args) { return apiInput(null, ...args); }
 // Like api(), but feeds `input` to the command's stdin (keeps secrets out of argv / ps).
 function apiInput(input, ...args) {
-  const proc = cockpit.spawn([CTL, ...args], { superuser: "require", err: "message" });
-  if (input != null) proc.input(input);
-  return proc
+  const run = (argv, opts) => {
+    const proc = cockpit.spawn(argv, { err: "message", ...opts });
+    proc.input(input ?? "");   // always ends stdin: helios-admin reads it to the end
+    return proc;
+  };
+  // Exit 126 or no helper: not a Cockpit sign-in it will serve; use administrative access instead
+  return run([ADMIN, ...args])
+    .catch(ex => ex && (ex.exit_status === 126 || ex.problem === "not-found")
+      ? run([CTL, ...args], { superuser: "require" }) : Promise.reject(ex))
     .then(out => {
       $("#access").hidden = true;
       const data = JSON.parse(out);
-      if (!data.ok) throw new Error(data.error || "helios-ctl failed");
+      if (!data.ok) throw Object.assign(new Error(data.error || "helios-ctl failed"), { lease: data.lease });
       return data;
     }, ex => {
       if (ex && (ex.problem === "access-denied" || ex.problem === "not-authorized")) $("#access").hidden = false;
@@ -338,11 +346,16 @@ function legend(items) {
 
 /* ------------------------------------------------------------ pending bar */
 let pendingState = { dirty: false, changes: [], apply: {} };
+let pendingOpen = false;   // the full pending list, opened from the header pill
 function refreshPending() {
   return api("pending").then(p => {
     pendingState = p;
-    const bar = $("#pending");
-    bar.hidden = !p.dirty;
+    const bar = $("#pending"), pill = $("#head-pending");
+    pill.hidden = $("#head-apply").hidden = !p.dirty;
+    $("#head-pending-count").textContent = p.changes.length;
+    if (!p.dirty) pendingOpen = false;
+    bar.hidden = !p.dirty || !pendingOpen;
+    pill.setAttribute("aria-expanded", String(!bar.hidden));
     $("#pending-title").textContent = p.changes.length === 1 ? "1 pending change" : `${p.changes.length} pending changes`;
     const items = p.changes.slice(0, 6).map(c => h("li", {}, c));
     if (p.changes.length > 6) items.push(h("li", { class: "muted" }, `…and ${p.changes.length - 6} more`));
@@ -352,12 +365,22 @@ function refreshPending() {
   }).catch(() => {});
 }
 setInterval(refreshPending, 5000);
+// The header pill opens the full list (with Discard); Apply sits next to it
+$("#head-pending").addEventListener("click", () => {
+  pendingOpen = !pendingOpen;
+  $("#pending").hidden = !pendingOpen;
+  $("#head-pending").setAttribute("aria-expanded", String(pendingOpen));
+});
+$("#head-apply").addEventListener("click", () => $("#pending-apply").click());
 $("#pending-discard").addEventListener("click", () => {
   confirmDialog("Discard pending changes?", "Your edits since the last apply are thrown away. Nothing on the router changes.",
     "Discard", true).then(ok => ok && api("discard").then(() => { toast("Pending changes discarded"); refreshPending(); rerender(); }));
 });
 $("#pending-apply").addEventListener("click", () => {
-  api("apply-start").then(() => openApplyModal()).catch(e => toast(e.message, true));
+  api("apply-start").then(() => openApplyModal()).catch(e => {
+    if (e.lease) portForwardConflictDialog(e.message, e.lease);
+    else toast(e.message, true);
+  });
 });
 
 /* ---------------------------------------------------------------- modals */
@@ -413,8 +436,8 @@ function openApplyModal() {
           h("div", {}, h("strong", {}, "Keep these changes?"),
             h("div", { class: "small" }, "If you don't confirm, the router rolls back on its own — so a change that cuts you off fixes itself."))));
       setFoot(
-        h("button", { class: "btn btn-primary", onclick: () => api("confirm").then(() => { toast("Changes kept and saved to history"); done(); }) }, "Keep changes"),
-        h("button", { class: "btn btn-link", onclick: () => api("rollback").then(() => { toast("Rolled back"); }) }, "Revert now"));
+        h("button", { class: "btn btn-primary", onclick: () => api("confirm").then(() => { toast("Changes kept and saved to history"); done(); }).catch(e => toast(e.message, true)) }, "Keep changes"),
+        h("button", { class: "btn btn-link", onclick: () => api("rollback").then(() => { toast("Rolled back"); }).catch(e => toast(e.message, true)) }, "Revert now"));
     } else if (st.state === "failed") {
       status.replaceChildren(h("div", { class: "alert alert-bad" }, h("strong", {}, "The rebuild failed. "),
         "Nothing on the router changed. Your edits are still pending — fix them or discard them."));
@@ -449,14 +472,16 @@ const card = (title, right, ...body) => h("section", { class: "card" },
 /* ----------------------------------------------------------- Overview */
 function viewOverview(root) {
   const tiles = h("div", { class: "tiles" });
-  const chartHost = h("div");
   const left = h("div", { class: "grid" }), right = h("div", { class: "grid" });
   const rebootBox = h("div");
-  root.append(rebootBox, tiles, h("div", { class: "grid g-main" }, left, right));
+  root.append(rebootBox, tiles, h("div", { class: "grid g-2" }, left, right));
   const drawReboot = () => api("reboot-status").then(r => rebootBox.replaceChildren(rebootBanner(r))).catch(() => {});
   drawReboot();
   const liveDown = h("span"), liveUp = h("span");
   let lastSt = null, upsInfo = null;      // upsInfo: {device, info} once `hardware` reports a UPS
+  let load = () => Promise.resolve();
+  // Built once, so a re-render (UPS tile) doesn't wipe a half-pasted key
+  const tsLogin = tailscaleLoginForm(() => load());
 
   const tile = (label, value, foot, sw) => h("div", { class: "tile" },
     h("div", { class: "label" }, sw ? h("i", { class: "swatch", style: `background:${sw}` }) : null, label),
@@ -473,8 +498,8 @@ function viewOverview(root) {
         st.uplink.since ? `${up ? "for" : "since"} ${fmtDur(Date.now() / 1000 - st.uplink.since)}` : ""),
       tile("Devices", h("span", {}, String(online), h("small", {}, `on ${st.vlans.filter(v => v.clients).length} VLANs`)),
         st.devices.new ? h("span", {}, h("span", { class: "badge new" }, `${st.devices.new} new`), " waiting to be named") : `${st.devices.named} named`),
-      tile("Download now", liveDown, `QoS cap ${fmtRate(parseRate(st.qos.down))}`, "var(--rx)"),
-      tile("Upload now", liveUp, `QoS cap ${fmtRate(parseRate(st.qos.up))}`, "var(--tx)"),
+      tile("Download now", liveDown, st.qos.enabled ? `QoS cap ${fmtRate(parseRate(st.qos.down))}` : "QoS off", "var(--rx)"),
+      tile("Upload now", liveUp, st.qos.enabled ? `QoS cap ${fmtRate(parseRate(st.qos.up))}` : "QoS off", "var(--tx)"),
       tile("Outages (24 h)", String(st.uplink.outages_24h),
         st.uplink.last_outage ? `last: ${fmtAgo(st.uplink.last_outage.up_at)}, ${fmtDur(st.uplink.last_outage.duration)}` : "none recorded"),
       upsInfo ? (() => { const s = upsState(upsInfo.info), i = upsInfo.info;
@@ -487,19 +512,21 @@ function viewOverview(root) {
 
     const wan = st.wan;
     left.replaceChildren(
-      card("Internet throughput", legend([["Download", "var(--rx)"], ["Upload", "var(--tx)"]]), chartHost),
-      h("div", { class: "grid g-2" },
-        card("Internet", null, h("dl", { class: "kv" },
-          h("dt", {}, "Status"), h("dd", {}, statusEl(wan.up ? "ok" : "bad", wan.up ? "Link up" : "Link down")),
-          h("dt", {}, "IPv4"), h("dd", { class: "mono" }, wan.ipv4 || "—"),
-          h("dt", {}, "IPv6"), h("dd", { class: "mono" }, wan.ipv6 || "—"),
-          h("dt", {}, "Gateway"), h("dd", { class: "mono" }, wan.gateway || "—"),
-          h("dt", {}, "Last outage"), h("dd", {}, st.uplink.last_outage
-            ? `${fmtTime(st.uplink.last_outage.down_at)} · ${fmtDur(st.uplink.last_outage.duration)}` : "None recorded"))),
-        card("Networks", h("a", { href: "#devices" }, "Devices →"),
-          h("ul", { class: "list" }, st.vlans.map(v => h("li", {},
-            h("span", { class: "lhs" }, vlanPill(v.name), h("span", { class: "muted mono" }, `VLAN ${v.id} · ${v.gateway}`)),
-            h("span", { class: "num" }, `${v.clients} ${v.clients === 1 ? "device" : "devices"}`)))))),
+      card("Internet", h("a", { href: "#traffic" }, "Live traffic →"), h("dl", { class: "kv" },
+        h("dt", {}, "Status"), h("dd", {}, statusEl(wan.up ? "ok" : "bad", wan.up ? "Link up" : "Link down")),
+        h("dt", {}, "IPv4"), h("dd", { class: "mono" }, wan.ipv4 || "—"),
+        h("dt", {}, "IPv6"), h("dd", { class: "mono" }, wan.ipv6 || "—"),
+        h("dt", {}, "Gateway"), h("dd", { class: "mono" }, wan.gateway || "—"),
+        h("dt", {}, "Last outage"), h("dd", {}, st.uplink.last_outage
+          ? `${fmtTime(st.uplink.last_outage.down_at)} · ${fmtDur(st.uplink.last_outage.duration)}` : "None recorded"),
+        h("dt", {}, "UPnP"), h("dd", {}, h("a", { href: "#firewall/forwarding" },
+          st.upnp.enabled ? `${st.upnp.mappings} open port${st.upnp.mappings === 1 ? "" : "s"}` : "Off")))),
+      card("System", null,
+        h("dl", { class: "kv" },
+          h("dt", {}, "Uptime"), h("dd", {}, fmtDur(st.uptime)),
+          h("dt", {}, "Load"), h("dd", { class: "num" }, st.load.map(x => x.toFixed(2)).join("  ")),
+          h("dt", {}, "Memory"), h("dd", {}, `${fmtBytes(st.memory.used)} of ${fmtBytes(st.memory.total)}`)),
+        h("div", { class: "meter", style: "margin-top:10px" }, h("i", { style: `width:${(st.memory.used / st.memory.total * 100).toFixed(0)}%` }))),
     );
     const svc = st.services.filter(x => x.loaded || x.active !== "inactive");
     const bad = svc.filter(x => x.active === "failed").length;
@@ -512,32 +539,22 @@ function viewOverview(root) {
             h("button", { class: "btn btn-plain btn-sm", title: `Restart ${x.unit}`,
               onclick: () => systemctl("restart", x.unit).then(() => toast(`Restarted ${x.label}`), e => toast(e.message, true)) }, "Restart"));
         }))),
-      card("Tailscale", null, h("dl", { class: "kv" },
-        h("dt", {}, "Admin exit"), h("dd", {}, statusEl(st.tailscale.online ? "ok" : "warn", st.tailscale.online ? `${st.tailscale.name} online` : "offline")),
+      card("Admin Tailscale", null, h("dl", { class: "kv" },
+        h("dt", {}, "Admin exit"), h("dd", {}, statusEl(st.tailscale.online ? "ok" : "warn",
+          st.tailscale.online ? `${st.tailscale.name} online` : st.tailscale.state === "NeedsLogin" ? "not logged in" : "offline")),
         h("dt", {}, "Address"), h("dd", { class: "mono" }, (st.tailscale.ips || [])[0] || "—"),
-        h("dt", {}, "Peers"), h("dd", {}, `${st.tailscale.peers_online} of ${st.tailscale.peers} online`),
-        h("dt", {}, "Family exit"), h("dd", {}, (() => { const c = st.services.find(x => x.unit === "container@heliosphere");
-          return statusEl(c && c.active === "active" ? "ok" : "warn", c && c.active === "active" ? "heliosphere running" : "heliosphere stopped"); })()))),
-      card("System", null,
-        h("dl", { class: "kv" },
-          h("dt", {}, "Uptime"), h("dd", {}, fmtDur(st.uptime)),
-          h("dt", {}, "Load"), h("dd", { class: "num" }, st.load.map(x => x.toFixed(2)).join("  ")),
-          h("dt", {}, "Memory"), h("dd", {}, `${fmtBytes(st.memory.used)} of ${fmtBytes(st.memory.total)}`)),
-        h("div", { class: "meter", style: "margin-top:10px" }, h("i", { style: `width:${(st.memory.used / st.memory.total * 100).toFixed(0)}%` }))),
-      card("QoS & UPnP", h("a", { href: "#qos" }, "Tune →"), h("dl", { class: "kv" },
-        h("dt", {}, "Smart queue"), h("dd", {}, statusEl(st.qos.enabled ? "ok" : "warn", st.qos.enabled ? `CAKE · ${fmtRate(parseRate(st.qos.down))} ↓ / ${fmtRate(parseRate(st.qos.up))} ↑` : "Off")),
-        h("dt", {}, "UPnP"), h("dd", {}, st.upnp.enabled ? `${st.upnp.mappings} open port${st.upnp.mappings === 1 ? "" : "s"}` : "Off"))),
+        h("dt", {}, "Peers"), h("dd", {}, `${st.tailscale.peers_online} of ${st.tailscale.peers} online`)),
+        st.tailscale.enabled !== false ? tsLogin.show(st.tailscale) : null),
     );
-    drawChart();
+    updateRates();
   };
-  const drawChart = () => {
+  const updateRates = () => {
     const d = samples.wan || [];
-    lineChart(chartHost, d, { height: 240 });
     const last = d[d.length - 1];
     const set = (el, v) => { const [n, u] = rateParts(v); el.replaceChildren(n, h("small", {}, u)); };
     set(liveDown, last ? last.down : null); set(liveUp, last ? last.up : null);
   };
-  const load = () => api("status").then(render).catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  load = () => api("status").then(render).catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   root.append(h("div", { class: "loading" }, "Loading…"));
   load().then(() => root.querySelector(".loading")?.remove());
   // One extra call on load: show a UPS tile if a UPS is set up. Failures are ignored.
@@ -548,7 +565,7 @@ function viewOverview(root) {
     if (lastSt) render(lastSt);
   }).catch(() => {});
   every(10000, load);
-  onSamples(drawChart);
+  onSamples(updateRates);
 }
 
 /* ------------------------------------------------------------ Devices */
@@ -564,13 +581,15 @@ function viewDevices(root) {
   const restrictBox = h("div");
   root.append(restrictBox, h("section", { class: "card" },
     h("div", { class: "toolbar" }, chipsBox, h("span", { class: "spacer" }), newToggle, search),
-    h("div", { class: "table-wrap" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", { class: "pause-col", "aria-label": "Pause" }), h("th", {}, "Device"), h("th", {}, "Network"), h("th", {}, "IP address"),
-        h("th", {}, "MAC"), h("th", {}, "Filtering"), h("th", {}, "Seen"), h("th", { class: "actions" }, ""))),
+    h("div", { class: "table-wrap" }, h("table", { class: "devices-table" },
+      h("thead", {}, h("tr", {}, h("th", { class: "pause-col", "aria-label": "Pause" }), h("th", {}, "Device"), h("th", {}, "Network"), h("th", {}, "Address"),
+        h("th", {}, "Filtering"), h("th", {}, "DNS tier"), h("th", {}, "Seen"), h("th", { class: "actions" }, ""))),
       body)),
     h("div", { class: "card-foot" }, countEl,
       h("span", { class: "muted small" }, "Name a device to give it a fixed IP, a filtering profile and a ", h("span", { class: "mono" }, `name.${DOMAIN}`), " address."))));
   let devices = [];
+  let firewallGroups = [], mediaMigrated = false;
+  let dns = {};
 
   const draw = () => {
     const counts = { all: devices.length };
@@ -607,16 +626,19 @@ function viewDevices(root) {
               !d.known ? h("span", { class: "badge new" }, "NEW") : null,
               d.blocked ? h("span", { class: "badge paused" }, "PAUSED") : null,
               d.restricted ? h("span", { class: "badge restricted", title: "Not named yet: filtered internet only, no other networks or admin pages. Name it and apply to lift this." }, "RESTRICTED") : null,
-              d.media ? h("span", { class: "badge media", title: "May reach media servers" }, "Media") : null,
+              d.media ? h("span", { class: "badge media", title: mediaMigrated ? "Existing casting target" : "Legacy media client and casting target" }, mediaMigrated ? "Casting" : "Media") : null,
               d.mediaServer ? h("span", { class: "badge media", title: "Serves media: " + describePorts(d.mediaServer) }, "Media server") : null),
-            h("div", { class: "secondary" }, d.known ? (d.notes || d.hostname || "") : "Not named yet")))),
-        h("td", {}, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null),
-        h("td", { class: "mono" }, d.current_ip || "—", d.known && d.ip ? h("div", { class: "muted small" }, d.ip === d.current_ip ? "fixed" : `fixed ${d.ip}`) : h("div", { class: "muted small" }, "DHCP")),
-        h("td", { class: "mono muted" }, d.mac),
-        h("td", {}, PROFILES[d.profile] ? PROFILES[d.profile].label : d.profile),
-        h("td", { class: "muted small" }, d.online ? "Now" : d.lease_since ? fmtAgo(d.lease_since) : "—"),
+            h("div", { class: "secondary" }, d.known ? (d.notes || d.hostname || "") : "Not named yet"),
+            h("div", { class: "secondary mono" }, d.mac)))),
+        h("td", { "data-label": "Network" }, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null),
+        h("td", { class: "mono", "data-label": "Address" }, d.current_ip || "—", d.known && d.ip ? h("div", { class: "muted small" }, d.ip === d.current_ip ? "fixed" : `fixed ${d.ip}`) : h("div", { class: "muted small" }, "DHCP")),
+        h("td", { "data-label": "Filtering" }, PROFILES[d.profile] ? PROFILES[d.profile].label : d.profile),
+        h("td", { "data-label": "DNS tier" }, dns.tiers ? [deviceDnsTierLabel(dns, d.vlan || v, d.dnsTier),
+          h("div", { class: "muted small" }, d.dnsTier ? "Device override" : "Inherited")] : "—"),
+        h("td", { class: "muted small", "data-label": "Seen" }, d.online ? "Now" : d.lease_since ? fmtAgo(d.lease_since) : "—"),
         h("td", { class: "actions" },
-          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load) }, d.known ? "Edit" : "Name it")));
+          firewallPolicy && d.known && d.ip && netInfo(d.vlan).role !== "mgmt" ? h("a", { class: "btn btn-link btn-sm", href: firewallDeviceLink(d.mac), "aria-label": `Firewall for ${d.name}` }, "Firewall") : null,
+          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load, firewallGroups, dns) }, d.known ? "Edit" : "Name it")));
     }));
     if (!rows.length) body.replaceChildren(h("tr", {}, h("td", { colspan: 8 }, h("div", { class: "empty" }, "No devices match."))));
   };
@@ -643,44 +665,27 @@ function viewDevices(root) {
     restrictBox.replaceChildren(h("div", { class: "muted small", style: "margin:0 0 10px" }, `Unnamed devices on ${nets} only get filtered internet until you name them. `,
       h("button", { class: "btn btn-link btn-sm", style: "padding:0", onclick: () => set(false) }, "Turn off")));
   };
-  const load = () => api("devices").then(r => { devices = r.devices; setProfiles(r.profiles); draw(); drawRestrict(r.restrictUnnamed); }).catch(e => toast(e.message, true));
+  const load = () => api("devices").then(r => {
+    devices = r.devices; firewallGroups = r.firewallGroups || []; mediaMigrated = r.mediaMigrated === true; dns = r.dns || {};
+    setProfiles(r.profiles); draw(); drawRestrict(r.restrictUnnamed);
+  }).catch(e => toast(e.message, true));
   load();
   every(15000, load);
 }
 
-// Common media-server ports (defaults; change them if you remapped a port).
-// Discovery ports are left out: their broadcasts never cross networks, so
-// clients have to be pointed at the server by address anyway.
-const MEDIA_PRESETS = [
-  ["Video", [
-    { label: "Jellyfin", tcp: [8096, 8920], udp: [] },
-    { label: "Emby", tcp: [8096, 8920], udp: [] },
-    { label: "Plex", tcp: [32400], udp: [] },
-  ]],
-  ["Music & books", [
-    { label: "Navidrome", tcp: [4533], udp: [] },
-    { label: "Lyrion (Squeezebox)", tcp: [9000, 3483], udp: [] },
-    { label: "Audiobookshelf", tcp: [13378], udp: [] },
-    { label: "MPD", tcp: [6600], udp: [] },
-  ]],
-  ["Live TV", [
-    { label: "HDHomeRun", tcp: [80, 5004, 65001], udp: [65001] },
-    { label: "Channels DVR", tcp: [8089], udp: [] },
-    { label: "Tvheadend", tcp: [9981, 9982], udp: [] },
-  ]],
-];
-const parsePorts = s => [...new Set(s.split(/[\s,]+/).filter(Boolean).map(Number))];
 const describePorts = m => [m.tcp.length ? "TCP " + m.tcp.join(", ") : "", m.udp.length ? "UDP " + m.udp.join(", ") : ""]
   .filter(Boolean).join(" · ") + " — for media devices" + ((m.networks || []).length ? " + " + m.networks.map(n => netInfo(n).label).join(", ") : "");
 
-function editDevice(d, all, reload) {
+function deviceDnsTierLabel(dns, network, override) {
+  const id = override ?? dns.networkTiers?.[network] ?? "default";
+  return dns.tiers?.[id]?.label || id;
+}
+
+function editDevice(d, all, reload, groups, dns) {
   const vlan0 = d.vlan || d.lease_vlan || (NETWORKS.find(n => !n.access.admin) || NETWORKS[0]).name;
   const netDefault = n => netInfo(n).defaultProfile || (PROFILES.default ? "default" : Object.keys(PROFILES)[0]);
   const model = { mac: d.mac, name: d.name || "", vlan: vlan0, profile: d.known ? d.profile : netDefault(vlan0),
-    media: !!d.media, notes: d.notes || "", mediaServers: d.mediaServers ? [...d.mediaServers] : null,
-    mediaServer: d.mediaServer ? { tcp: [...d.mediaServer.tcp], udp: [...d.mediaServer.udp], networks: [...(d.mediaServer.networks || [])] } : null };
-  const serverDevs = all.filter(x => x.known && x.mediaServer && x.mac !== d.mac);
-  const servers = serverDevs.map(x => x.name);
+    notes: d.notes || "" };
   const used = new Set([...all.filter(x => x.known && x.mac !== d.mac).map(x => x.name), ...RESERVED]);
   const nameIn = h("input", { type: "text", value: model.name, placeholder: "e.g. pluto", autocomplete: "off",
     oninput: ev => { model.name = ev.target.value.trim().toLowerCase(); } });
@@ -692,59 +697,41 @@ function editDevice(d, all, reload) {
       ...pool.slice(0, 7).map(n => h("button", { type: "button", onclick: () => { nameIn.value = n; model.name = n; } }, n)));
   };
   const vlanSel = h("select", { onchange: ev => { const was = model.vlan; model.vlan = ev.target.value;
-      if (!d.known && model.profile === netDefault(was)) { model.profile = netDefault(model.vlan); drawProf(); } drawSuggest(); drawMedia(); } },
+      if (!d.known && model.profile === netDefault(was)) { model.profile = netDefault(model.vlan); drawProf(); }
+      drawSuggest(); drawGroups(); updateDnsTier(); } },
     NETWORKS.map(n => h("option", { value: n.name, selected: n.name === model.vlan }, `${n.label} (VLAN ${n.vlan})`)));
   const profBox = h("div", { class: "radio-cards" });
   const drawProf = () => profBox.replaceChildren(...Object.entries(PROFILES).map(([k, p]) => h("label", { class: "radio-card" + (model.profile === k ? " on" : "") },
     h("input", { type: "radio", name: "profile", value: k, checked: model.profile === k, onchange: () => { model.profile = k; drawProf(); } }),
     h("div", {}, h("strong", {}, p.label), h("span", {}, p.desc)))));
-  // Two different roles: a media DEVICE plays (TV, stick, speaker); a media SERVER serves (Plex, Jellyfin…).
-  // Admin networks already reach everything, so "media device" only means something elsewhere.
-  const mediaOpt = (checked, label, sub, desc, onchange) => h("div", { class: "opt" },
-    h("label", { class: "switch" }, h("input", { type: "checkbox", checked, onchange }), h("span", {}, h("strong", {}, label), h("span", { class: "muted small" }, " · " + sub))),
-    h("div", { class: "opt-desc" }, desc));
-  const mediaBox = h("div");
-  const drawMedia = () => {
-    if (netInfo(model.vlan).access.admin) return mediaBox.replaceChildren();
-    const pick = model.media && serverDevs.length ? h("div", { class: "opt-more" },
-      h("div", { class: "radio-row" },
-        h("label", {}, h("input", { type: "radio", name: "ms-scope", checked: model.mediaServers === null, onchange: () => { model.mediaServers = null; drawMedia(); } }), " Every media server, including future ones"),
-        h("label", {}, h("input", { type: "radio", name: "ms-scope", checked: model.mediaServers !== null, onchange: () => { model.mediaServers = [...servers]; drawMedia(); } }), " Only these:")),
-      model.mediaServers === null ? null : h("div", { class: "net-grid", style: "margin-top:8px" }, ...serverDevs.map(sv => {
-        const on = model.mediaServers.includes(sv.name);
-        return h("label", { class: "net-chip" + (on ? " on" : ""), title: describePorts(sv.mediaServer) }, h("input", { type: "checkbox", checked: on, onchange: ev => {
-          const set = new Set(model.mediaServers); ev.target.checked ? set.add(sv.name) : set.delete(sv.name); model.mediaServers = servers.filter(x => set.has(x)); drawMedia(); } }),
-          h("strong", {}, sv.name), h("span", { class: "muted small mono" }, (sv.mediaServer.tcp || []).join(", ")));
-      }))) : null;
-    mediaBox.replaceChildren(
-      mediaOpt(model.media, "Media device", "plays media",
-        serverDevs.length ? "A TV, streaming stick, console or speaker. It can stream from your media servers, and phones on networks that allow casting can cast to it."
-          : "A TV, streaming stick, console or speaker. Phones on networks that allow casting can cast to it. There's no media server yet: turn on “Media server” on the device that runs Plex, Jellyfin or similar.",
-        ev => { model.media = ev.target.checked; drawMedia(); }),
-      pick);
+  const inheritTier = h("option", { value: "" });
+  const selectedTier = h("select", { "aria-label": "DNS tier", onchange: event => {
+    model.dnsTier = event.target.value || null;
+    updateDnsTier();
+  } }, inheritTier, Object.entries(dns.tiers || {}).map(([id, tier]) => h("option", { value: id }, tier.label)));
+  selectedTier.value = d.dnsTier ?? "";
+  const tierHelp = h("span", { class: "help" });
+  function updateDnsTier() {
+    if (!dns.deviceOverrides) return;
+    inheritTier.textContent = `Inherit from network (${deviceDnsTierLabel(dns, model.vlan)})`;
+    const effective = selectedTier.value || dns.networkTiers?.[model.vlan] || "default";
+    tierHelp.textContent = effective === "default"
+      ? "The Default tier uses this device’s filtering profile."
+      : "This tier uses its own resolver settings.";
+  }
+  const groupBox = h("fieldset", { class: "field" });
+  const drawGroups = () => {
+    groupBox.hidden = !firewallPolicy || !groups.length || netInfo(model.vlan).role === "mgmt";
+    groupBox.replaceChildren(h("legend", {}, "Firewall groups"), h("div", { class: "suggest" }, groups.map(group =>
+      h("label", { class: "switch" }, h("input", { type: "checkbox", checked: (model.groups || d.groups || []).includes(group.id),
+        onchange: event => {
+          const selected = new Set(model.groups || d.groups || []);
+          if (event.target.checked) selected.add(group.id);
+          else selected.delete(group.id);
+          model.groups = [...selected];
+        } }), group.name))));
   };
-  const serverBox = h("div");
-  const portsIn = proto => h("input", { type: "text", class: "mono", value: model.mediaServer[proto].join(", "), placeholder: proto === "tcp" ? "e.g. 8096, 8920" : "usually empty",
-    oninput: ev => { model.mediaServer[proto] = parsePorts(ev.target.value); } });
-  const drawServer = () => serverBox.replaceChildren(
-    mediaOpt(!!model.mediaServer, "Media server", "serves media",
-      "This device runs Plex, Jellyfin, Emby or a music/TV server. Media devices can reach it on the ports below, and nothing else of theirs can reach this device.",
-      ev => { model.mediaServer = ev.target.checked ? { tcp: [8096, 8920], udp: [], networks: [] } : null; drawServer(); }),
-    !model.mediaServer ? "" : h("div", { style: "margin:0 0 18px 4px" },
-      ...MEDIA_PRESETS.map(([group, list]) => h("div", { class: "suggest", style: "margin-bottom:6px" }, h("span", { class: "muted small", style: "min-width:92px" }, group + ":"),
-        ...list.map(p => h("button", { type: "button", title: describePorts({ ...p, networks: [] }).split(" — ")[0], onclick: () => {
-          model.mediaServer.tcp = [...p.tcp]; model.mediaServer.udp = [...p.udp]; drawServer(); } }, p.label)))),
-      h("label", { class: "field", style: "margin-top:10px" }, h("span", {}, "TCP ports"), portsIn("tcp")),
-      h("label", { class: "field" }, h("span", {}, "UDP ports"), portsIn("udp"),
-        h("span", { class: "help" }, "Auto-discovery uses broadcasts that don't cross networks, so enter this server's address (",
-          h("span", { class: "mono" }, `${model.name || "name"}.${DOMAIN}`), ") in the app by hand.")),
-      h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Whole networks that may use it too"),
-        h("div", { class: "suggest" }, ...NETWORKS.filter(n => n.access.reach !== "all").map(n => h("label", { class: "switch", style: "margin-right:14px" },
-          h("input", { type: "checkbox", checked: model.mediaServer.networks.includes(n.name), onchange: ev => {
-            const set = new Set(model.mediaServer.networks); ev.target.checked ? set.add(n.name) : set.delete(n.name); model.mediaServer.networks = [...set]; } }),
-          vlanPill(n.name)))),
-        h("span", { class: "help" }, "e.g. Family, so phones and laptops can stream. Networks that reach everything aren't listed."))));
-  drawSuggest(); drawProf(); drawMedia(); drawServer();
+  drawSuggest(); drawProf(); drawGroups(); updateDnsTier();
   const err = h("div", { class: "alert alert-bad", hidden: true });
   const body = [
     h("div", { class: "muted", style: "margin-bottom:14px" }, h("span", { class: "mono" }, d.mac),
@@ -755,8 +742,8 @@ function editDevice(d, all, reload) {
     h("label", { class: "field" }, h("span", {}, "Network"), vlanSel,
       h("span", { class: "help" }, "Where the device connects (switch port or Wi-Fi network). Its fixed IP is reserved on this VLAN.")),
     h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Filtering profile"), profBox),
-    mediaBox,
-    serverBox,
+    dns.deviceOverrides ? h("label", { class: "field" }, h("span", {}, "DNS tier"), selectedTier, tierHelp) : null,
+    groupBox,
     h("label", { class: "field" }, h("span", {}, "Notes"), h("input", { type: "text", value: model.notes, placeholder: "Optional",
       oninput: ev => { model.notes = ev.target.value; } })),
   ];
@@ -766,10 +753,13 @@ function editDevice(d, all, reload) {
       h("button", { class: "btn btn-primary", onclick: () => api("device-set", JSON.stringify(model)).then(r => {
         close(); toast(`${r.device.name} saved as ${r.device.ip} — apply to activate`); reload(); refreshPending();
       }).catch(e => { err.hidden = false; err.textContent = e.message; }) }, d.known ? "Save" : "Save device"),
+      firewallPolicy && d.known && d.ip && netInfo(d.vlan).role !== "mgmt" ?
+        h("a", { class: "btn btn-link", href: portForwardDeviceLink(d.mac), onclick: close }, "Port forwards") : null,
       h("button", { class: "btn btn-link", onclick: close }, "Cancel"),
       h("span", { class: "spacer" }),
       d.known ? h("button", { class: "btn btn-link", style: "color:var(--bad)", onclick: () => api("device-remove", d.mac).then(() => {
-        close(); toast(`${d.name} removed — apply to activate`); reload(); refreshPending(); }) }, "Forget device") : null,
+        close(); toast(`${d.name} removed — apply to activate`); reload(); refreshPending();
+      }).catch(e => { err.hidden = false; err.textContent = e.message; }) }, "Forget device") : null,
     ],
   });
   setTimeout(() => nameIn.focus(), 50);
@@ -926,31 +916,34 @@ function viewQos(root) {
 }
 
 /* --------------------------------------------------------------- UPnP */
-function viewUpnp(root) {
+function viewUpnp(root, advanced, onLeaseChange) {
   const host = h("div", { class: "grid" });
   root.append(host);
   let devices = [];
-  const act = (p, okMsg) => p.then(r => { toast(okMsg(r)); refreshPending(); load(); }).catch(e => toast(e.message, true));
+  const act = (p, okMsg) => p.then(r => {
+    toast(okMsg(r)); refreshPending(); load(); onLeaseChange?.();
+  }).catch(e => toast(e.message, true));
   const block = what => confirmDialog(what.device ? `Block ${what.device}?` : `Block port ${what.port}?`,
     what.device ? `${what.device} can't open ports with UPnP or NAT-PMP any more. Ports it has open now close right away; the block itself takes effect when you apply.`
       : `No device can open public port ${what.port} with UPnP or NAT-PMP. If it's open now it closes right away; the block itself takes effect when you apply.`, "Block", true)
     .then(ok => ok && act(api("upnp-block", JSON.stringify(what)), r => `Blocked${r.closed ? ` · ${r.closed} port${r.closed === 1 ? "" : "s"} closed` : ""} — apply to keep it blocked`));
-  const load = () => Promise.all([api("upnp"), api("devices").catch(() => ({ devices: [] })), loadNetworks().catch(() => {})]).then(([r, dv]) => {
-    devices = dv.devices.filter(d => d.known && d.ip);
+  const load = () => Promise.all([api("upnp"), advanced ? api("devices").catch(() => null) : null, loadNetworks().catch(() => {})]).then(([r, dv]) => {
+    devices = (dv?.devices || []).filter(d => d.known && d.ip);
     const enabled = r.enabled, nets = (r.networks || []).map(n => netInfo(n).label);
     const rows = r.mappings.map(m => h("tr", {},
       h("td", {}, h("div", { class: "name-cell" }, h("div", { class: "primary" }, m.device || h("span", { class: "unnamed" }, "Unnamed device"),
-        m.blocked ? h("span", { class: "badge paused", title: m.blocked + " — closes when you apply" }, "blocked") : null), h("div", { class: "secondary mono" }, m.ip))),
+        m.blocked ? h("span", { class: "badge paused", title: m.blocked + " — closes when you apply" }, "blocked") : null),
+        advanced ? h("div", { class: "secondary mono" }, m.ip) : null)),
       h("td", {}, m.proto),
       h("td", { class: "num mono", style: "text-align:right" }, m.ext_port),
-      h("td", { class: "num mono", style: "text-align:right" }, m.int_port),
-      h("td", {}, m.desc || "—"),
-      h("td", { class: "muted" }, m.expires ? fmtAgo(m.expires) : "Until reboot"),
+      advanced ? h("td", { class: "num mono", style: "text-align:right" }, m.int_port) : null,
+      advanced ? h("td", {}, m.desc || "—") : null,
+      advanced ? h("td", { class: "muted" }, m.expires ? fmtAgo(m.expires) : "Until reboot") : null,
       h("td", { class: "actions" },
         h("button", { class: "btn btn-secondary btn-sm", title: "Close it now. The app may ask for it again.",
           onclick: () => act(api("upnp-close", m.proto, String(m.ext_port)), () => `${m.proto} ${m.ext_port} closed`) }, "Close"),
-        m.device ? h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", title: `Stop ${m.device} opening ports`, onclick: () => block({ device: m.device }) }, "Block device") : null,
-        h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", title: `Stop any device opening public port ${m.ext_port}`, onclick: () => block({ port: String(m.ext_port) }) }, "Block port"))));
+        advanced && m.device ? h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", title: `Stop ${m.device} opening ports`, onclick: () => block({ device: m.device }) }, "Block device") : null,
+        advanced ? h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", title: `Stop any device opening public port ${m.ext_port}`, onclick: () => block({ port: String(m.ext_port) }) }, "Block port") : null)));
     const mapCard = h("section", { class: "card" },
       h("div", { class: "toolbar" },
         h("label", { class: "switch" }, h("input", { type: "checkbox", checked: enabled, onchange: ev => api("settings-set", "--upnp", ev.target.checked ? "on" : "off")
@@ -961,9 +954,11 @@ function viewUpnp(root) {
           onclick: () => confirmDialog("Close all UPnP ports?", "Every open port mapping is removed. Apps that still need one will ask again within a few minutes.", "Close all", true)
             .then(ok => ok && act(api("upnp-clear"), x => `${x.removed} port${x.removed === 1 ? "" : "s"} closed`)) }, "Close all")),
       h("div", { class: "table-wrap" }, h("table", {},
-        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Protocol"), h("th", { style: "text-align:right" }, "Public port"), h("th", { style: "text-align:right" }, "Device port"),
-          h("th", {}, "Requested by"), h("th", {}, "Expires"), h("th", { class: "actions" }, ""))),
-        h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: 7 }, h("div", { class: "empty" }, enabled ? "No open ports right now." : "UPnP is off.")))))));
+        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Protocol"), h("th", { style: "text-align:right" }, "Public port"),
+          advanced ? h("th", { style: "text-align:right" }, "Device port") : null,
+          advanced ? [h("th", {}, "Requested by"), h("th", {}, "Expires")] : null, h("th", { class: "actions" }, ""))),
+        h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: advanced ? 7 : 4 }, h("div", { class: "empty" }, enabled ? "No open ports right now." : "UPnP is off.")))))));
+    if (!advanced) { host.replaceChildren(mapCard); return; }
     // Block list
     const sel = hwSelect([["", "Pick a device…"], ...devices.filter(d => !r.blockedDevices.includes(d.name)).map(d => [d.name, `${d.name} (${netInfo(d.vlan).label})`])], "", () => {});
     const portIn = h("input", { type: "text", class: "mono", placeholder: "e.g. 3389 or 6000-6100", style: "width:14em" });
@@ -988,6 +983,7 @@ function viewHistory(root) {
   const host = h("div", { class: "grid g-main" });
   root.append(host);
   const load = () => api("history").then(r => {
+    const backup = r.backup || {};
     const days = [...Array(7)].map((_, i) => {
       const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - (6 - i));
       const t0 = start / 1000, t1 = t0 + 86400;
@@ -1010,10 +1006,15 @@ function viewHistory(root) {
           r.outages.length ? h("ul", { class: "list" }, r.outages.slice(0, 8).map(o => h("li", {},
             h("span", { class: "lhs" }, icon("bad"), fmtTime(o.down_at)), h("span", { class: "num" }, fmtDur(o.duration)))))
             : h("div", { class: "empty" }, "No outages recorded.")),
-        card("Backups", h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("backup").then(b => { toast(b.changed ? "Backup saved" : "Nothing changed since the last backup"); load(); }).catch(e => toast(e.message, true)) }, "Back up now"),
+        card("Backups", h("button", { class: "btn btn-secondary btn-sm", onclick: ev => {
+          const button = ev.currentTarget;
+          button.disabled = true;
+          api("backup").then(b => { toast(b.changed ? "Backup saved" : "Nothing changed since the last backup"); return load(); })
+            .catch(e => toast(e.message, true)).finally(() => { button.disabled = false; });
+        } }, "Back up now"),
           h("dl", { class: "kv" },
-            h("dt", {}, "Last backup"), h("dd", {}, r.backup.time ? `${fmtTime(r.backup.time)} (${fmtAgo(r.backup.time)})` : "Never"),
-            h("dt", {}, "Off-site copy"), h("dd", {}, r.backup.pushed === true ? statusEl("ok", "Pushed to git remote") : r.backup.pushed === false ? statusEl("bad", "Push failed") : statusEl("warn", "No git remote set")),
+            h("dt", {}, "Last backup"), h("dd", {}, backup.time ? `${fmtTime(backup.time)} (${fmtAgo(backup.time)})` : "Never"),
+            h("dt", {}, "Off-site copy"), h("dd", {}, backup.pushed === true ? statusEl("ok", "Pushed to git remote") : backup.pushed === false ? statusEl("bad", "Push failed") : statusEl("warn", "No git remote set")),
             h("dt", {}, "Includes"), h("dd", {}, "/etc/nixos and AdGuard's settings"))),
         card("System generations", h("span", { class: "muted small" }, "NixOS keeps every build"),
           h("ul", { class: "list" }, r.generations.slice(0, 6).map(g => h("li", {},
@@ -1023,6 +1024,45 @@ function viewHistory(root) {
       ));
   }).catch(e => toast(e.message, true));
   load();
+}
+
+/* ----------------------------------------------------- Tailscale login */
+// Overview → Tailscale: paste an auth key. Shown open while the router needs a
+// login, behind "Log in with a new key" once it's online. The key goes over stdin.
+function tailscaleLoginForm(reload, heliosphere = false) {
+  const key = h("input", { type: "password", autocomplete: "off", spellcheck: false, placeholder: "tskey-auth-…", class: "login-field" });
+  const err = h("div", { class: "alert alert-bad", hidden: true });
+  const showErr = m => { err.textContent = m; err.hidden = !m; };
+  let ts = {};
+  const login = force => {
+    go.disabled = true; go.textContent = "Logging in…";
+    apiInput(key.value.trim(), "tailscale-login", ...(heliosphere ? ["--heliosphere"] : []), ...(force ? ["--force"] : []))
+      .then(() => { key.value = ""; form.hidden = true; toast("Tailscale is logged in"); reload(); })
+      .catch(e => showErr(e.message))
+      .finally(() => { go.disabled = false; go.textContent = "Log in"; });
+  };
+  const go = h("button", { class: "btn btn-primary btn-sm", onclick: () => {
+    showErr("");
+    if (!key.value.trim()) return showErr("Paste an auth key first");
+    if (!/^[A-Za-z0-9_-]{16,256}$/.test(key.value.trim())) return showErr("That doesn't look like an auth key. Copy the whole key, e.g. tskey-auth-…");
+    if (ts.state !== "Running") return login(false);
+    confirmDialog("Log in again?", "The router logs out of Tailscale and back in with this key. If you're connected over Tailscale, you'll drop for a moment.", "Log in again")
+      .then(ok => ok && login(true));
+  } }, "Log in");
+  const form = h("div", { style: "margin-top:12px" },
+    h("p", { class: "muted small", style: "margin-top:0" }, "In the Tailscale admin console, apply your tailnet policy first, then go to Settings → Keys → Generate auth key and tick the tag ",
+      h("span", { class: "mono", "data-ts-tag": "" }), ". Paste the key here. It's stored on the router for logging in again later."),
+    h("label", { class: "field" }, h("span", {}, "Auth key"), key), err, go);
+  const toggle = h("button", { class: "btn btn-plain btn-sm", style: "margin-top:8px", onclick: () => { form.hidden = !form.hidden; } }, "Log in with a new key");
+  const box = h("div", {}, toggle, form);
+  return { show(t) {
+    ts = t || {};
+    form.querySelector("[data-ts-tag]").textContent = ts.tag || "tag:helios";
+    const needs = ts.state !== "Running";
+    toggle.hidden = needs;
+    if (needs) form.hidden = false; else if (!key.value) form.hidden = true;
+    return box;
+  } };
 }
 
 /* ---------------------------------------------------------- Solar Wind */
@@ -1108,10 +1148,85 @@ const ACCESS_UI = [
 const reachText = n => n.access.reach === "all" ? "Every network"
   : n.access.reach.length ? n.access.reach.map(r => netInfo(r).label).join(", ") : "No other network";
 
+function dnsTierFields(dns, key = null) {
+  const tier = dns.tiers[key];
+  const id = h("input", { value: key || "", disabled: !!key, maxlength: 24, pattern: "[a-z][a-z0-9-]{0,23}" });
+  const label = h("input", { value: tier?.label || "", maxlength: 96 });
+  const resolver = hwSelect(Object.entries(dns.resolvers).map(([id, item]) => [id, item.label]),
+    tier?.resolver || "adguard", () => {});
+  return {
+    body: [
+      h("label", { class: "field" }, h("span", {}, "Tier ID"), id),
+      h("label", { class: "field" }, h("span", {}, "Tier label"), label),
+      h("label", { class: "field" }, h("span", {}, "Resolver"), resolver),
+    ],
+    value: () => ({ id: id.value.trim(), label: label.value.trim(), resolver: resolver.value }),
+  };
+}
+
+function editDnsTier(dns, reload, key = null) {
+  const fields = dnsTierFields(dns, key), error = hwErr();
+  modal({ title: key ? "Edit DNS tier" : "Add DNS tier", body: [error, ...fields.body],
+    foot: close => [
+      h("button", { class: "btn btn-primary", onclick: ev => {
+        const button = ev.currentTarget;
+        button.disabled = true;
+        api("podman-tier-set", JSON.stringify({ ...fields.value(), create: !key }))
+          .then(() => { close(); hwSaved("DNS tier saved", reload); })
+          .catch(e => hwShowErr(error, e)).finally(() => { button.disabled = false; });
+      } }, "Save"),
+      h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
+}
+
+function networkAdguardLink(dns, id, text = "Open AdGuard ↗", network = null) {
+  const port = network ? dns.networkPorts?.[network]?.web : dns.appliedTiers?.[id]?.web;
+  return port && dns.adminGateway ? h("a", { href: `http://${dns.adminGateway}:${port}/`,
+    target: "_blank", rel: "noopener noreferrer", title: `Login file /var/lib/helios/adguard-${id}.json` }, text) : null;
+}
+
+function dnsTierManager(r, reload) {
+  if (!Object.keys(r.resolvers || {}).length) return null;
+  return card("DNS tiers", h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload) }, "Add DNS tier"),
+    h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Tier", "Resolver", "Actions"].map(label => h("th", {}, label)))),
+    h("tbody", {}, Object.entries(r.tiers).map(([id, tier]) => {
+      const isDefault = id === "default";
+      const active = r.appliedTiers[id], saved = r.savedTiers.includes(id);
+      const status = active ? (active.resolver !== tier.resolver || active.label !== tier.label ? "Pending apply" : "")
+        : saved ? "Pending apply" : "Starts when assigned";
+      return h("tr", {}, h("td", {}, h("strong", {}, tier.label),
+        status ? h("div", { class: "muted small" }, status) : null),
+        h("td", {}, isDefault ? "Shared AdGuard Home" : r.resolvers[tier.resolver]?.label || tier.resolver),
+        h("td", { class: "actions" },
+          networkAdguardLink(r, id),
+          isDefault ? null : h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload, id) }, "Edit"),
+          saved && !isDefault ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog(
+            `Remove ${tier.label}?`, "Apply removes the tier from service. Saved AdGuard data stays on disk.", "Remove tier")
+            .then(ok => ok && api("podman-tier-remove", id).then(() => hwSaved("DNS tier removed", reload)))
+            .catch(e => toast(e.message, true)) }, "Remove") : null));
+    })))));
+}
+
 function viewNetworks(root) {
-  const load = () => Promise.all([loadNetworks(), api("profiles").then(r => setProfiles(r.profiles)).catch(() => {})]).then(draw)
+  const load = () => Promise.all([loadNetworks(), api("profiles").then(r => setProfiles(r.profiles)).catch(() => {})])
+    .then(([data]) => draw(data.dns || {}))
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
-  const draw = () => {
+  const draw = dns => {
+    const tiers = dns.tiers || {};
+    const hasVlanPorts = Object.keys(dns.networkPorts || {}).length > 0;
+    const dnsCell = n => {
+      const chosen = n.dnsTier || dns.siteNetworkTiers?.[n.name] || "default";
+      const active = dns.networkTiers?.[n.name] || "default";
+      const ports = dns.networkPorts?.[n.name];
+      const changed = (hasVlanPorts && ports?.vlan !== n.vlan) || active !== chosen ||
+        (dns.appliedTiers?.[active]?.resolver != null && dns.appliedTiers[active].resolver !== tiers[chosen]?.resolver);
+      const webLabel = changed ? "Open active AdGuard" : "Open AdGuard";
+      return h("td", {}, tiers[chosen]?.label || chosen,
+        changed ? h("div", { class: "secondary small" }, "Pending apply") : null,
+        ports ? h("div", { class: "small mono" }, `DNS :${ports.dns}`) : null,
+        networkAdguardLink(dns, active, ports?.web ? `${webLabel} :${ports.web} ↗` : `${webLabel} ↗`,
+          hasVlanPorts ? n.name : null));
+    };
     const rows = NETWORKS.map(n => h("tr", {},
       h("td", {}, vlanPill(n.name), h("div", { class: "secondary mono small" }, n.name)),
       h("td", { class: "mono" }, String(n.vlan)),
@@ -1119,31 +1234,33 @@ function viewNetworks(root) {
       h("td", {}, (ROLES[n.role] || {}).label || n.role, n.overrides.length ? h("div", { class: "secondary small", title: n.overrides.join(", ") }, "customised") : null),
       h("td", {}, h("div", { class: "chips" }, ...ACCESS_UI.filter(([k]) => n.access[k]).map(([k, l]) => h("span", { class: "badge", title: ACCESS_HELP[k] || "" }, l))),
         h("div", { class: "secondary small" }, "Reaches: " + reachText(n))),
+      dnsCell(n),
       h("td", { class: "num" }, String(n.devices)),
-      h("td", { class: "actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: () => editNetwork(n, load) }, "Edit"))));
+      h("td", { class: "actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: () => editNetwork(n, load, dns) }, "Edit"))));
     // Who may open connections to whom (internet and casting shown separately)
     const cell = (from, to) => {
       if (from.name === to.name) return h("td", { class: "muted", style: "text-align:center" }, "·");
       const ok = from.access.reach === "all" || from.access.reach.includes(to.name);
       return h("td", { style: "text-align:center", title: `${from.label} → ${to.label}` },
-        ok ? h("span", { style: "color:var(--ok)" }, "✓") : from.access.cast ? h("span", { class: "muted small", title: "Only devices marked “Media device”" }, "TVs") : h("span", { class: "muted" }, "—"));
+        ok ? h("span", { style: "color:var(--ok)" }, "✓") : from.access.cast ? h("span", { class: "muted small", title: "Existing casting targets" }, "TVs") : h("span", { class: "muted" }, "—"));
     };
     root.replaceChildren(h("div", { class: "grid" },
-      card("Networks", h("button", { class: "btn btn-primary btn-sm", onclick: () => editNetwork(null, load) }, "Add network"),
+      card("Networks", h("button", { class: "btn btn-primary btn-sm", onclick: () => editNetwork(null, load, dns) }, "Add network"),
         h("div", { class: "alert alert-info small" }, "Each network is a VLAN on the trunk. HeliOS sets up the router side; your switch ports and Wi-Fi SSIDs must carry the same VLAN ids."),
-        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "VLAN"), h("th", {}, "Subnet"), h("th", {}, "Role"),
-          h("th", {}, "Access"), h("th", { class: "num" }, "Devices"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows))),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "VLAN"), h("th", {}, "Subnet"), h("th", {}, "Role"),
+          h("th", {}, "Access"), h("th", {}, "DNS tier"), h("th", { class: "num" }, "Devices"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows)))),
+      dnsTierManager(dns, load),
       card("Who can reach whom", h("span", { class: "muted small" }, "rows open connections to columns"),
         h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "From ↓  To →"), ...NETWORKS.map(n => h("th", { style: "text-align:center" }, vlanPill(n.name))),
           h("th", { style: "text-align:center" }, "Internet"))),
           h("tbody", {}, ...NETWORKS.map(f => h("tr", {}, h("td", {}, vlanPill(f.name)), ...NETWORKS.map(t => cell(f, t)),
             h("td", { style: "text-align:center" }, f.access.internet ? h("span", { style: "color:var(--ok)" }, "✓") : h("span", { class: "muted" }, "—")))))),
-        h("div", { class: "muted small", style: "margin-top:8px" }, "Replies always flow back. Admin networks and Tailscale can also manage the router. Media servers add their own pinholes (Devices → edit → Media server)."))));
+        h("div", { class: "muted small", style: "margin-top:8px" }, "Replies always flow back. Admin networks and Tailscale can also manage the router. Manage service access in Firewall."))));
   };
   load();
 }
 
-function editNetwork(n, reload) {
+function editNetwork(n, reload, dns) {
   const isNew = !n;
   const freeVlan = () => { for (let v = 60; v < 4094; v += 10) if (v !== 60 && !NETWORKS.some(x => x.vlan === v)) return v; return 2; };
   const firstRole = Object.keys(ROLES).includes("guest") ? "guest" : Object.keys(ROLES)[0];
@@ -1188,6 +1305,27 @@ function editNetwork(n, reload) {
     model.ipv6 ? h("label", { class: "field" }, h("span", {}, "IPv6 subnet id"), text("ipv6", { class: "mono", style: "width:8em" }),
       h("span", { class: "help" }, "Which /64 of the ISP's delegated /56 (0x0–0xff).")) : "");
   drawRoles(); drawAccess(); drawV6();
+  const profilesBox = h("div");
+  const tiers = Object.entries(dns.tiers || {}).map(([key, tier]) => [key, tier.label]);
+  const newTier = Object.keys(dns.resolvers || {}).length ? dnsTierFields(dns) : null;
+  const createBox = newTier ? h("div", { class: "card-section", hidden: true }, ...newTier.body) : null;
+  const siteTier = dns.siteNetworkTiers?.[n?.name] || "default";
+  let chosenTier = n?.dnsTier || "";
+  const showDnsOptions = () => {
+    if (createBox) createBox.hidden = chosenTier !== "__new";
+    profilesBox.hidden = (chosenTier || siteTier) !== "default";
+  };
+  const tierSelect = hwSelect([["", `Follow site.nix (${dns.tiers?.[siteTier]?.label || siteTier})`], ...tiers,
+    ...(newTier ? [["__new", "Create a DNS tier…"]] : [])], chosenTier, value => {
+    chosenTier = value;
+    showDnsOptions();
+  });
+  if (Object.keys(PROFILES).length) profilesBox.append(h("label", { class: "field" },
+    h("span", {}, "Filtering for unnamed devices"),
+    hwSelect([["", "AdGuard's global settings"], ...Object.values(PROFILES).map(pr => [pr.name, pr.label])],
+      model.defaultProfile || "", value => { model.defaultProfile = value || null; }),
+    h("span", { class: "help" }, "Named devices use their own profile. Edit profiles on the Filtering tab.")));
+  showDnsOptions();
   const body = [
     err,
     h("div", { style: "display:grid;grid-template-columns:2fr 1fr auto;gap:0 16px" },
@@ -1200,9 +1338,10 @@ function editNetwork(n, reload) {
         text("prefix", { class: "mono", placeholder: "10.70.0", style: "width:10em" }), h("span", { class: "mono muted" }, ".0/24")),
         h("span", { class: "help" }, "Router is .1, fixed IPs .20–.99, DHCP .100–.250. Changing it moves this network's fixed IPs."))),
     v6Box,
-    Object.keys(PROFILES).length ? h("label", { class: "field", style: "max-width:24em" }, h("span", {}, "Filtering for unnamed devices"),
-      hwSelect([["", "AdGuard's global settings"], ...Object.values(PROFILES).map(pr => [pr.name, pr.label])], model.defaultProfile || "", v => { model.defaultProfile = v || null; }),
-      h("span", { class: "help" }, "Named devices use their own profile. Edit profiles on the Filtering tab.")) : null,
+    tiers.length ? h("label", { class: "field" }, h("span", {}, "DNS tier"), tierSelect,
+      h("span", { class: "help" }, "A dedicated AdGuard tier starts its container when you apply.")) : null,
+    createBox,
+    profilesBox,
     h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Role"), roleBox,
       h("span", { class: "help" }, "Picking a role resets the switches below to its defaults; anything you change afterwards is kept even if the role's defaults change later.")),
     accessBox,
@@ -1212,6 +1351,8 @@ function editNetwork(n, reload) {
     foot: close => [
       h("button", { class: "btn btn-primary", onclick: () => {
         const payload = { ...model, label: model.label || model.name }; delete payload.colorTouched; if (isNew) delete payload.from;
+        if (chosenTier === "__new") payload.newDnsTier = newTier.value();
+        else if (tiers.length) payload.dnsTier = chosenTier || null;
         api("network-set", JSON.stringify(payload)).then(r => {
           close(); toast(`${r.network.label} saved — apply to activate`); reload(); refreshPending();
         }).catch(e => { err.hidden = false; err.textContent = e.message; err.scrollIntoView({ block: "nearest" }); });
@@ -1347,7 +1488,12 @@ function viewHardware(root) {
       : `${(sg.device || {}).label || "Device"} (${(HW_KIND[sg.device && sg.device.kind] || "device").toLowerCase()})`;
     const items = hw.suggestions.map(sg => h("li", {},
       h("span", { class: "lhs" }, h("span", { class: "dot warn" }), h("span", {}, h("strong", {}, title(sg)), h("div", { class: "muted small" }, sg.reason))),
-      h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up")));
+      sg.guess
+        // Network gear of unknown kind: let the user say which
+        ? h("span", {}, h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up as switch"), " ",
+            h("button", { class: "btn btn-secondary btn-sm", onclick: () => setUp({ ...sg, device: { ...sg.device, kind: "ap", ssids: [],
+              ports: [{ port: "uplink", mode: "access", network: sg.network }] } }, hw) }, "as access point"))
+        : h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up")));
     return card("Found on your network", scan,
       h("div", { class: "muted small", style: "margin-bottom:8px" }, det && det.time ? `Last scan ${fmtAgo(det.time)} (${fmtTime(det.time)}).` : "The scan hasn't run yet — press “Scan again”."),
       items.length ? h("ul", { class: "list" }, items)
@@ -1546,7 +1692,7 @@ function editManual(d, hw, reload) {
   modal({ title: isNew ? title : `${title}: ${d.label}`, body, wide: true, foot: close => [
     h("button", { class: "btn btn-primary", onclick: () => {
       err.hidden = true;
-      const payload = { ...(isNew ? {} : d), id: model.id || hwSlug(model.label), kind, driver: "manual", label: model.label.trim() || model.id, notes: model.notes,
+      const payload = { ...(isNew ? {} : d), ...(d.mac ? { mac: d.mac } : {}), id: model.id || hwSlug(model.label), kind, driver: "manual", label: model.label.trim() || model.id, notes: model.notes,
         ports: model.ports.map(p => hwCleanPort(p)) };
       if (kind === "ap") payload.ssids = model.ssids.filter(s => s.ssid.trim()).map(s => ({ ssid: s.ssid.trim(), network: s.network }));
       if (model.from && model.from !== payload.id) payload.from = model.from;
@@ -1659,6 +1805,7 @@ function viewRemote(root) {
       h("p", { class: "muted small", style: "margin-top:0" }, "For devices that run Tailscale. Nothing to forward on your router."), tsE,
       h("dl", { class: "kv" }, h("dt", {}, "Status"), h("dd", {}, tss && tss.online !== null ? statusEl(tss.online ? "ok" : "warn", tss.online ? "Online" : "Offline") : "—"),
         h("dt", {}, "Address"), h("dd", { class: "mono" }, (tss && tss.ip) || "—")),
+      ing.tailscale && ing.tailscale.enabled !== false && tss ? tailscaleLoginForm(load, true).show(tss) : null,
       section("Options",
         opt(ts, "exitNode", "Exit node", `Devices can send all their internet traffic through home, with your DNS filtering. In the Tailscale app, pick “${ts.hostname}” as the exit node.`),
         h("label", { class: "field", style: "max-width:22em" }, h("span", {}, "Name on your tailnet"),
@@ -1856,7 +2003,7 @@ function viewRemote(root) {
 // Magnetosphere (AdGuard Home) as people see it: profiles, network defaults, AdGuard itself
 const PROFILE_UI = [["filtering", "Ads and trackers"], ["safeBrowsing", "Malware and phishing"], ["parental", "Adult content"],
   ["safeSearch", "Safe Search"], ["youtubeRestricted", "YouTube Restricted"]];
-const adguardUrl = () => { const a = NETWORKS.find(n => n.access && n.access.admin); return a ? `http://${a.prefix}.1:3000` : null; };
+const adguardUrl = (port = 3000) => { const a = NETWORKS.find(n => n.access && n.access.admin); return a ? `http://${a.prefix}.1:${port}` : null; };
 const netPayload = (n, extra) => ({ from: n.name, name: n.name, label: n.label, vlan: n.vlan, prefix: n.prefix, ipv6: n.ipv6, role: n.role,
   ...(n.color && ROLES[n.role] && n.color !== ROLES[n.role].color ? { color: n.color } : {}), access: n.access, defaultProfile: n.defaultProfile ?? null, ...extra });
 const profileSummary = p => p.global ? [h("span", { class: "badge" }, "AdGuard's global settings")]
@@ -1870,15 +2017,22 @@ function viewFiltering(root) {
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   const draw = () => {
     const ag = data.adguard || {}, url = adguardUrl();
+    const { tiers = {}, networkTiers = {} } = data.dns || {};
+    const tierLinks = Object.entries(tiers).filter(([id, tier]) => id !== "default" && tier.web).map(([id, tier]) => {
+      const networks = Object.entries(networkTiers).filter(([, selected]) => selected === id).map(([name]) => netInfo(name).label);
+      return h("li", {}, h("a", { href: adguardUrl(tier.web), target: "_blank", rel: "noopener noreferrer" }, tier.label),
+        h("span", { class: "muted small" }, networks.join(", ") || "No networks assigned"));
+    });
     const agStatus = ag.configured === false ? statusEl("warn", "HeliOS has no AdGuard login yet")
       : ag.reachable ? statusEl("ok", `Running${ag.version ? ` · ${ag.version}` : ""}${ag.protection === false ? " · protection paused" : ""}`) : statusEl("bad", "Not reachable");
     const agCard = card("AdGuard Home", agStatus,
-      h("p", { class: "muted small", style: "margin-top:0" }, "Every network's DNS goes through AdGuard Home on the router. HeliOS keeps one AdGuard client per named device (its profile) and one per network default below. Block lists, upstream DNS servers and the query log live in AdGuard itself."),
-      ag.configured === false ? h("div", { class: "alert alert-warn small" }, "Create /var/lib/helios/adguard.json with AdGuard's URL, user and password so HeliOS can sync profiles (see the README).") : null,
+      h("p", { class: "muted small", style: "margin-top:0" }, "AdGuard Home filters DNS on the router. The default instance uses device and network profiles. A network with an assigned DNS tier uses that tier’s resolver for every device."),
+      ag.configured === false ? h("div", { class: "alert alert-warn small" }, "Check adguardhome.service and /var/lib/helios/adguard-default.json on the router.") : null,
       h("div", { class: "card-actions", style: "margin-top:6px" },
-        url ? h("a", { class: "btn btn-primary btn-sm", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open AdGuard Home ↗") : null,
+        url ? h("a", { class: "btn btn-primary btn-sm", href: url, target: "_blank", rel: "noopener noreferrer" }, "Open default AdGuard Home ↗") : null,
         h("button", { class: "btn btn-secondary btn-sm", onclick: ev => { ev.target.disabled = true; api("adguard-sync").then(r => toast(r.message || "Synced")).catch(e => toast(e.message, true)).finally(() => { ev.target.disabled = false; }); } }, "Sync profiles now"),
-        url ? h("span", { class: "muted small mono" }, url) : null));
+        url ? h("span", { class: "muted small mono" }, url) : null),
+      url && tierLinks.length ? h("ul", { class: "list" }, ...tierLinks) : null);
     const rows = data.profiles.map(p => h("tr", {},
       h("td", {}, h("strong", {}, p.label), h("div", { class: "secondary small" }, p.desc || ""), h("div", { class: "secondary mono small" }, p.name)),
       h("td", {}, h("div", { class: "chips" }, ...profileSummary(p))),
@@ -1886,13 +2040,13 @@ function viewFiltering(root) {
         ...p.networks.map(n => `${netInfo(n).label} default`)].filter(Boolean).join(" · ") || h("span", { class: "muted" }, "unused")),
       h("td", { class: "actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: () => editProfile(p) }, "Edit"))));
     const profCard = card("Filtering profiles", h("button", { class: "btn btn-primary btn-sm", onclick: () => editProfile(null) }, "Add profile"),
-      h("p", { class: "muted small", style: "margin-top:0" }, "Each named device uses one profile (Devices → edit). Rename, change or remove these to fit your household or business; a profile in use can't be removed."),
+      h("p", { class: "muted small", style: "margin-top:0" }, "On the default AdGuard instance, named devices use their own profile (Devices → edit)."),
       h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Profile"), h("th", {}, "Blocks"), h("th", {}, "Used by"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows)));
     const defRows = NETWORKS.map(n => h("tr", {}, h("td", {}, vlanPill(n.name)),
-      h("td", {}, hwSelect([["", "AdGuard's global settings"], ...data.profiles.map(p => [p.name, p.label])], n.defaultProfile || "", v =>
+      h("td", {}, networkTiers[n.name] ? `${tiers[networkTiers[n.name]]?.label || networkTiers[n.name]} (VLAN tier)` : hwSelect([["", "AdGuard's global settings"], ...data.profiles.map(p => [p.name, p.label])], n.defaultProfile || "", v =>
         api("network-set", JSON.stringify(netPayload(n, { defaultProfile: v || null }))).then(() => hwSaved(`${n.label}: default filtering saved`, load)).catch(e => toast(e.message, true))))));
     const defCard = card("Defaults for unnamed devices", null,
-      h("p", { class: "muted small", style: "margin-top:0" }, "Devices you haven't named yet get their network's default. Named devices always use their own profile. New devices start with it too."),
+      h("p", { class: "muted small", style: "margin-top:0" }, "These defaults apply to unnamed devices using the default DNS instance. Manage VLAN-wide resolver assignments on the Networks tab."),
       h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "Default profile"))), h("tbody", {}, ...defRows)));
     root.replaceChildren(h("div", { class: "grid" }, agCard, profCard, defCard));
   };
@@ -2015,8 +2169,11 @@ function logwatchCard(r, reload) {
     h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => confirmDialog(`Delete ${f}?`, "Frees the disk space. You can download it again later.", "Delete", true)
       .then(ok => ok && api("logwatch-model-remove", f).then(() => { toast(`${f} deleted`); reload(); }).catch(e => toast(e.message, true))) }, "Delete"))))) : null;
   // Where it runs
-  const bk = [["site", "site.nix default", `Currently: ${(r.site && r.site.backend) || "?"}`], ["vulkan", "Built-in GPU", "Fastest on this router when it has an iGPU (Vulkan)."],
-    ["cpu", "CPU", "Works everywhere; slower, and it competes with routing for CPU (the limits below keep that in check)."],
+  const bk = [["site", "site.nix default", `Currently: ${(r.site && r.site.backend) || "?"}`],
+    ["vulkan", "Vulkan", "llama.cpp container for Vulkan-capable GPUs (including Intel and AMD)."],
+    ["cuda", "CUDA (NVIDIA)", "llama.cpp CUDA container. Requires NVIDIA drivers and a Podman CDI device."],
+    ["rocm", "ROCm (AMD)", "llama.cpp ROCm container for supported AMD GPUs on x86-64."],
+    ["cpu", "CPU", "llama.cpp container that runs without a GPU."],
     ["remote", "Another machine", "A llama.cpp server elsewhere (set helios.logwatch.remoteUrl in site.nix). Lets you run big models on a PC with a GPU."]];
   const bkBox = h("div"); const drawBk = () => bkBox.replaceChildren(h("div", { class: "radio-cards auto" }, ...bk.map(([k, l, d]) => h("label", { class: "radio-card" + (S.backend === k ? " on" : "") },
     h("input", { type: "radio", name: "lw-backend", checked: S.backend === k, onchange: () => { S.backend = k; drawBk(); } }), h("div", {}, h("strong", {}, l), h("span", {}, d)))))); drawBk();
@@ -2110,8 +2267,18 @@ function viewPrinting(root) {
   const stateEl = x => !x.live ? h("span", { class: "muted small" }, data.running ? "Not set up yet: apply" : "—")
     : statusEl(x.live.state === "paused" ? "warn" : "ok", x.live.state === "paused" ? "Paused" : x.live.state === "printing" ? "Printing" : "Ready");
   const draw = () => {
+    const drvState = Object.fromEntries(data.drivers.map(d => [d.id, d.enabled]));
+    const drivers = card("Drivers", null,
+      h("p", { class: "muted small", style: "margin-top:0" }, "Enable any driver packages your printers need. Apply installs the selected packages in the CUPS container. For printers that support IPP Everywhere, choose “Driverless” when adding the queue."),
+      h("div", {}, ...data.drivers.map(d => h("div", { class: "opt" }, h("label", { class: "switch" }, h("input", { type: "checkbox", checked: d.enabled, onchange: ev => { drvState[d.id] = ev.target.checked; } }), h("strong", {}, d.label)),
+        h("div", { class: "opt-desc" }, d.desc)))),
+      data.siteDrivers.length ? h("div", { class: "muted small", style: "margin:0 0 10px" }, "Also installed from site.nix: ", data.siteDrivers.map(x => h("span", { class: "mono", style: "margin-right:8px" }, x))) : null,
+      h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: () =>
+        api("printing-drivers", JSON.stringify(Object.keys(drvState).filter(k => drvState[k]))).then(() => { toast("Drivers saved"); refreshPending(); load(); }).catch(e => toast(e.message, true)) }, "Save drivers")));
     if (!data.enabled) {
-      root.replaceChildren(serviceOffCard("printing", "Print server", "Share USB and network printers with your networks, including AirPrint for phones and tablets.", load));
+      root.replaceChildren(h("div", { class: "grid" },
+        serviceOffCard("printing", "Print server", "Share USB and network printers with your networks, including AirPrint for phones and tablets.", load),
+        drivers));
       return;
     }
     const a = NETWORKS.find(n => n.access && n.access.admin), cupsUrl = a ? `http://${a.prefix}.1:631/` : null;
@@ -2121,7 +2288,7 @@ function viewPrinting(root) {
         : "No network has printing access yet (Networks → access)."),
       h("div", { class: "card-actions", style: "margin-top:4px" },
         cupsUrl ? h("a", { class: "btn btn-secondary btn-sm", href: cupsUrl, target: "_blank", rel: "noopener noreferrer" }, "Open CUPS ↗") : null,
-        h("span", { class: "muted small" }, "CUPS has every advanced option (paper, trays, quality, access lists). Its admin pages ask for a router login.")));
+        h("span", { class: "muted small" }, "CUPS has every advanced option (paper, trays, quality, access lists). Sign in as print-admin with the password in /var/lib/helios/cups-password.")));
     const prow = x => h("tr", {},
       h("td", {}, h("strong", {}, x.description || x.name), x.default ? h("span", { class: "badge", style: "margin-left:6px" }, "default") : null,
         h("div", { class: "secondary mono small" }, x.name), x.location ? h("div", { class: "secondary small" }, x.location) : null),
@@ -2146,14 +2313,6 @@ function viewPrinting(root) {
       h("tbody", {}, ...data.jobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer), h("td", {}, j.user), h("td", {}, j.size ? fmtBytes(j.size) : "—"), h("td", { class: "muted" }, j.submitted),
         h("td", { class: "actions" }, h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => act(api("print-cancel", j.id), `${j.id} cancelled`) }, "Cancel"))))))
       : h("div", { class: "muted small" }, "Nothing waiting."));
-    const drvState = Object.fromEntries(data.drivers.map(d => [d.id, d.enabled]));
-    const drivers = card("Drivers", null,
-      h("p", { class: "muted small", style: "margin-top:0" }, "Most printers made in the last ten years need none: pick “Driverless” when adding them. Turn a driver on only for an older printer that isn't driverless."),
-      h("div", {}, ...data.drivers.map(d => h("div", { class: "opt" }, h("label", { class: "switch" }, h("input", { type: "checkbox", checked: d.enabled, onchange: ev => { drvState[d.id] = ev.target.checked; } }), h("strong", {}, d.label)),
-        h("div", { class: "opt-desc" }, d.desc)))),
-      data.siteDrivers.length ? h("div", { class: "muted small", style: "margin:0 0 10px" }, "Also installed from site.nix: ", data.siteDrivers.map(x => h("span", { class: "mono", style: "margin-right:8px" }, x))) : null,
-      h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: () =>
-        api("printing-drivers", JSON.stringify(Object.keys(drvState).filter(k => drvState[k]))).then(() => { toast("Drivers saved — apply to install"); refreshPending(); load(); }).catch(e => toast(e.message, true)) }, "Save drivers")));
     root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, drivers));
   };
   function editPrinter(x, found) {
@@ -2200,23 +2359,26 @@ function viewPrinting(root) {
 /* ------------------------------------------------------- Admin account */
 // The router login (Cockpit, sudo): change its password, and two-factor sign-in
 // for Cockpit with an authenticator app (TOTP). Takes effect at once: no apply.
-function accountCard(r, reload) {
+function accountCard(r, reload, g) {
   const err = hwErr();
   const on = r.totp, enforced = r.totpEnforced !== false;
-  return card("Admin account", on && enforced ? statusEl("ok", "Two-factor on") : on ? statusEl("bad", "Two-factor not enforced") : statusEl("warn", "Password only"),
+  const gated = g && g.enforced;   // the passkey gate asks for the second factor instead
+  return card("Admin account", gated ? statusEl("ok", "Passkey sign-in") : on && enforced ? statusEl("ok", "Two-factor on") : on ? statusEl("bad", "Two-factor not enforced") : statusEl("warn", "Password only"),
     h("dl", { class: "kv" },
       h("dt", {}, "Login"), h("dd", { class: "mono" }, r.user),
       h("dt", {}, "Password set"), h("dd", {}, r.passwordChanged ? new Date(r.passwordChanged * 1000).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }) : "—"),
-      h("dt", {}, "Two-factor sign-in"), h("dd", {}, !on ? "Off" : enforced ? "On: Cockpit asks for a code from your app" : "Set up, but not asked for"),
+      h("dt", {}, "Second factor"), h("dd", {}, gated ? "At the sign-in gate: passkey (or code fallback)" : !on ? "None" : enforced ? "A code from your app, at Cockpit sign-in" : "Code set up, but not asked for"),
       h("dt", {}, "SSH keys"), h("dd", {}, `${r.sshKeys || 0} (set in site.nix)`)),
-    h("p", { class: "muted small" }, "Two-factor sign-in covers Cockpit (and so these pages). SSH only takes keys, and the console and Cockpit's administrative access keep the password alone, so a lost phone can't lock you out of the router itself."),
+    gated ? null : h("div", { class: "alert alert-info small" }, h("strong", {}, "Recommended: a passkey. "),
+      "Use Passkey sign-in (below) for the strongest second factor with the fewest prompts. A code at Cockpit sign-in (here) is the simpler fallback."),
+    h("p", { class: "muted small" }, "The second factor covers these pages. SSH only takes keys, and the console, the rescue port and Cockpit's administrative access keep the password alone, so a lost key or phone can't lock you out of the router itself."),
     on && !enforced ? h("div", { class: "alert alert-bad small" }, h("strong", {}, "Cockpit isn't asking for the code. "),
       "This system version doesn't have two-factor sign-in (a rollback to an older generation?). Update or roll forward to turn it back on.") : null,
     r.mutableUsers === false ? h("div", { class: "alert alert-info small" }, "Passwords on this router are set in its Nix configuration (users.mutableUsers = false), so change them there.") : null,
     err,
     h("div", { class: "card-actions" },
       r.mutableUsers === false ? null : h("button", { class: "btn btn-secondary btn-sm", onclick: () => passwordDialog(r.user, reload) }, "Change password"),
-      on
+      gated ? null : on
         ? [h("button", { class: "btn btn-secondary btn-sm", onclick: () => currentCodeDialog({ title: "Move to a new phone",
               intro: "First, a current code from the app on your old phone (or a recovery code).", okLabel: "Next",
               submit: code => totpSetup(r.user, reload, code) }) }, "Move to a new phone"),
@@ -2224,7 +2386,196 @@ function accountCard(r, reload) {
               intro: "Cockpit will ask for the password only. The app's codes and the recovery codes stop working. Enter a current code from the app (or a recovery code) to confirm.",
               okLabel: "Turn off", danger: true,
               submit: code => apiInput(code, "account-2fa-disable").then(() => { toast("Two-factor sign-in is off"); reload(); }) }) }, "Turn off")]
-        : h("button", { class: "btn btn-primary btn-sm", onclick: () => totpSetup(r.user, reload, null) }, "Turn on two-factor sign-in")));
+        : h("button", { class: "btn btn-secondary btn-sm", onclick: () => totpSetup(r.user, reload, null) }, "Use a code at Cockpit sign-in")));
+}
+
+/* -------------------------------------------------- Passkey sign-in (gate) */
+// Authelia in front of Cockpit (modules/gate.nix). Passkeys are the preferred
+// second factor: one that checks its PIN gets you past the gate on its own, so the
+// admin password is typed once (in Cockpit). A code is the fallback: password and
+// code at the gate, then the password again in Cockpit.
+const PASSKEY_WHY = [h("strong", {}, "Passkeys are HeliOS's recommended second factor. "),
+  "Any passkey works: the one built into your phone or computer, a password manager like Bitwarden, or a hardware key (YubiKey, pico-fido…). It can't be phished and lets you type the admin password just once. ",
+  "A 6-digit code works as a fallback, but then you type the password twice (at the gate and in Cockpit), and codes can be phished."];
+
+function askPassword({ title, intro, okLabel, danger = false, submit }) {
+  const pw = h("input", { type: "password", autocomplete: "current-password" });
+  const err = hwErr();
+  const m = modal({ title, body: [intro ? h("p", {}, intro) : null, err, h("label", { class: "field" }, h("span", {}, "Admin password"), pw)],
+    foot: close => [
+      h("button", { class: "btn " + (danger ? "btn-danger" : "btn-primary"), onclick: ev => {
+        err.hidden = true; ev.target.disabled = true;
+        Promise.resolve().then(() => submit(pw.value)).then(close).catch(e => hwShowErr(err, e))
+          .finally(() => { ev.target.disabled = false; });
+      } }, okLabel),
+      h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
+  pw.addEventListener("keydown", ev => { if (ev.key === "Enter") m.root.querySelector(".modal-foot .btn").click(); });
+  pw.focus();
+}
+
+function downloadText(text, filename, type = "application/x-x509-ca-cert") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = h("a", { href: url, download: filename });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function gateStep(done, title, ...body) {
+  return h("li", { class: "gate-step" + (done ? " done" : "") },
+    statusEl(done ? "ok" : "warn", title), h("div", { class: "gate-step-body" }, body));
+}
+
+const GATE_GUIDE = "https://github.com/helios-router/helios/wiki/Passkey-Sign-In";
+const guideLink = text => h("a", { href: GATE_GUIDE, target: "_blank", rel: "noopener noreferrer" }, text);
+
+function passkeyCard(g, reload, user) {
+  const err = hwErr();
+  const show = e => hwShowErr(err, e);
+  if (!g.enabled) {
+    return card("Passkey sign-in", h("span", { class: "muted small" }, "Off"),
+      h("div", { class: "alert alert-info small" }, PASSKEY_WHY),
+      h("p", {}, "Adds a sign-in page in front of these pages. Optional: it downloads Authelia (about 50 MB) at the next Apply; then set it up here, step by step."),
+      h("p", { class: "muted small" }, h("strong", {}, "You'll need: "), "somewhere to keep a passkey: your phone or computer (Windows Hello, Apple, Google), a password manager (Bitwarden, 1Password…), or a hardware key with a PIN. About 10 minutes. ", guideLink("Read the full guide")),
+      err,
+      h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: () =>
+        api("service-set", "gate", "on").then(() => { toast("Passkey sign-in turned on — apply to download and start it"); refreshPending(); reload(); }).catch(show) },
+        "Turn on passkey sign-in")));
+  }
+  const keys = g.passkeys || [], gatePage = `${g.url}/auth/`;
+  const pwAct = (title, intro, okLabel, cmd, extra = {}, after = null, danger = false) => askPassword({ title, intro, okLabel, danger,
+    submit: pw => apiInput(JSON.stringify({ current: pw, ...extra }), cmd).then(r => { if (after) after(r); reload(); }) });
+  const canEnforce = g.synced && (keys.length > 0 || g.totp);
+  return card("Passkey sign-in",
+    g.enforced ? statusEl("ok", "Required at sign-in") : statusEl("warn", "Set up, not required yet"),
+    h("div", { class: "alert alert-info small" }, PASSKEY_WHY),
+    h("p", { class: "muted small" }, "Work through the steps in order; each turns green when it's done. ", guideLink("Full guide, with screenshots of each step and what to do if something goes wrong.")),
+    g.error ? h("div", { class: "alert alert-warn small" }, `The sign-in service isn't answering yet (${g.error}). If you just applied, give it a minute.`) : null,
+    err,
+    h("ol", { class: "gate-steps" },
+      gateStep(g.synced, "The gate knows the admin password",
+        h("p", { class: "muted small" }, "The sign-in page uses the same admin password as Cockpit. Copy it there once; changing the password here keeps both in step."),
+        g.synced ? null : h("button", { class: "btn btn-secondary btn-sm", onclick: () =>
+          pwAct("Copy the admin password to the sign-in page", "Enter the current admin password.", "Copy", "gate-sync", {}, () => toast("Password copied to the sign-in page")) }, "Copy password")),
+      certStep(g, reload, show),
+      gateStep(keys.length > 0, `Passkeys (${keys.length}) — recommended`,
+        keys.length ? h("ul", { class: "list" }, keys.map(k => h("li", {},
+          h("span", {}, k.description, k.discoverable ? null : h("span", { class: "muted small" }, " (not stored on the key)")),
+          h("span", { class: "muted small" }, k.lastUsed ? `last used ${fmtAgo(Date.parse(k.lastUsed) / 1000)}` : "not used yet"),
+          h("button", { class: "btn btn-link btn-sm", onclick: () => pwAct(`Remove "${k.description}"?`, "It won't open the sign-in page any more.", "Remove", "gate-passkey-remove", { kid: k.kid }, () => toast("Passkey removed"), true) }, "Remove"))))
+          : h("p", { class: "muted small" }, "None yet. Register two if you can (two devices, or a key and your phone), so losing one isn't a problem."),
+        h("button", { class: "btn btn-primary btn-sm", disabled: !g.synced, title: g.synced ? null : "Copy the password first",
+          onclick: () => addPasskeyDialog(gatePage, reload, user) }, "Add passkey")),
+      gateStep(!!g.totp, "Code from an app — fallback",
+        h("p", { class: "muted small" }, "For when you don't have a passkey to hand. With a code you type the admin password twice: at the gate and in Cockpit."),
+        g.totp
+          ? h("button", { class: "btn btn-link btn-sm", onclick: () => pwAct("Remove the code?", "The gate will only take passkeys.", "Remove", "gate-totp-remove", {}, () => toast("Code removed"), true) }, "Remove code")
+          : h("button", { class: "btn btn-secondary btn-sm", disabled: !g.synced, onclick: () => askPassword({ title: "Set up a code (fallback)", intro: "Enter the current admin password.", okLabel: "Next",
+              submit: pw => apiInput(JSON.stringify({ current: pw }), "gate-totp-begin").then(b => gateTotpDialog(b, reload)) }) }, "Set up code")),
+      gateStep(g.enforced, "Try it",
+        h("p", { class: "muted small" }, "Before requiring it, check your passkey works: open the ",
+          h("a", { href: gatePage, target: "_blank", rel: "noopener noreferrer" }, "sign-in page"),
+          " in a private window, choose “Sign in with a passkey” and confirm it (fingerprint, face, PIN or master password). If you land on a “signed in” page, you're ready.")),
+      gateStep(g.enforced, "Require it at sign-in",
+        h("p", { class: "muted small" }, `Then sign in at ${g.url} (other addresses go there).`, g.rescue ? " The rescue port skips it: admin password only." : "",
+          g.legacyTotp ? " The code Cockpit asks for now is retired at the same time; the gate takes over." : ""),
+        g.enforced
+          ? h("button", { class: "btn btn-danger btn-sm", onclick: () => pwAct("Stop requiring passkey sign-in?", "Cockpit will ask for the admin password only. Your passkeys and code stay registered.", "Stop requiring", "gate-enforce", { on: false }, () => toast("No longer required"), true) }, "Stop requiring")
+          : h("button", { class: "btn btn-primary btn-sm", disabled: !canEnforce, title: canEnforce ? null : "Copy the password and add a passkey (or code) first",
+              onclick: () => pwAct("Require passkey sign-in?", "Make sure you've signed in at the gate once with your passkey. If anything goes wrong: the rescue port, or `sudo helios-ctl gate-off` over SSH or on the console.", "Require", "gate-enforce", { on: true },
+                r => toast(r.retiredCockpitCode ? "Required — the old Cockpit code is retired" : "Required at sign-in")) }, "Require at sign-in"))),
+    h("p", { class: "muted small" }, `Authelia ${g.autheliaVersion || ""}. Locked out? Use the rescue port, or run sudo helios-ctl gate-off over SSH or on the console.`));
+}
+
+// Browsers only allow passkeys on a page with a trusted certificate: either the
+// owner's domain (Let's Encrypt, nothing to install) or the router's own (install once)
+const DNS_HELP = {
+  cloudflare: ["Cloudflare", "In the Cloudflare dashboard: My Profile → API Tokens → Create Token → “Create Custom Token”. Permissions: Zone · DNS · Edit, and Zone · Zone · Read. Zone Resources: Include · Specific zone · your domain. Create it and copy the token (Cloudflare shows it once)."],
+  desec: ["deSEC", "At desec.io (free names like yourname.dedyn.io, or your own domain): log in → Token management → create a token and copy it. Safer: give it a policy that only allows writing TXT records under _acme-challenge (see the guide). deSEC is slow to publish records, so the first certificate takes about 4 minutes."],
+};
+function certStep(g, reload, show) {
+  const c = g.certificate || {};
+  const dl = h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("gate-ca").then(r => downloadText(r.pem, r.filename)).catch(show) },
+    c.domain ? "Download router certificate (backup)" : "Download certificate");
+  if (!c.domain) {
+    return gateStep(!!g.ca, "Your browser trusts the router",
+      h("p", { class: "muted small" }, "Browsers only allow passkeys on pages with a trusted certificate. Download the router's certificate and install it as a trusted authority, once per device (on a phone: Settings → Security → install a certificate)."),
+      dl,
+      h("p", { class: "muted small", style: "margin-top:8px" }, "No installing: give the sign-in page a name under your own domain on Cloudflare, or a free one from deSEC (yourname.dedyn.io). Set helios.gate.domain (and helios.gate.acme.dnsProvider) in site.nix; the router then gets a certificate every browser trusts."));
+  }
+  const [prov, help] = DNS_HELP[c.provider] || [c.provider, ""];
+  const le = c.issuer === "letsencrypt";
+  const fallback = !le && c.tokenSet && g.enforced;
+  return gateStep(le, `Certificate for ${c.domain}`,
+    fallback ? h("div", { class: "alert alert-warn small" }, h("strong", {}, "Using the router's own certificate for now. "),
+      "Devices that haven't installed it can't use passkeys until Let's Encrypt works again; the code fallback still works on them. Check the token and the internet connection.") : null,
+    h("p", { class: "muted small" }, le
+      ? `Let's Encrypt, renewed automatically (valid until ${new Date(c.expires * 1000).toLocaleDateString()}). Browsers trust it: nothing to install.`
+      : c.tokenSet
+        ? "Waiting for Let's Encrypt (usually a minute). Until then, and if renewal keeps failing, the router's own certificate is used."
+        : `Needs a ${prov} API token so the router can prove the domain with a DNS record. Nothing is exposed to the internet; the token stays on the router.`),
+    c.tokenSet && le ? null : h("p", { class: "muted small" }, help),
+    h("div", { class: "card-actions" },
+      h("button", { class: "btn btn-" + (c.tokenSet ? "secondary" : "primary") + " btn-sm", onclick: () => dnsTokenDialog(prov, reload) }, c.tokenSet ? `Replace ${prov} token` : `Set ${prov} token`),
+      dl));
+}
+
+function dnsTokenDialog(prov, reload) {
+  const pw = h("input", { type: "password", autocomplete: "current-password" });
+  const tok = h("input", { type: "password", autocomplete: "off", spellcheck: false, class: "mono" });
+  const err = hwErr();
+  modal({ title: `${prov} API token`, body: [
+    h("p", {}, "Stored on the router only (root-only), never in git or backups."),
+    err,
+    h("label", { class: "field" }, h("span", {}, `${prov} API token`), tok),
+    h("label", { class: "field" }, h("span", {}, "Admin password"), pw)],
+  foot: close => [
+    h("button", { class: "btn btn-primary", onclick: ev => { err.hidden = true; ev.target.disabled = true;
+      apiInput(JSON.stringify({ current: pw.value, token: tok.value.trim() }), "gate-dns-token")
+        .then(() => { close(); toast("Token saved — the certificate usually arrives within a minute"); reload(); })
+        .catch(e => hwShowErr(err, e)).finally(() => { ev.target.disabled = false; }); } }, "Save"),
+    h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
+  tok.focus();
+}
+
+function addPasskeyDialog(gatePage, reload, user) {
+  const codeBox = h("div", { class: "mono", style: "font-size:1.3em;letter-spacing:.1em;margin:6px 0" }, "—");
+  const err = hwErr();
+  const fetchCode = () => api("gate-code").then(r => {
+    codeBox.textContent = r.code || "—";
+    if (!r.code && r.text) codeBox.textContent = r.text;
+  }).catch(e => hwShowErr(err, e));
+  modal({ title: "Add a passkey", wide: true, onClose: reload, body: [
+    h("p", {}, "Keep this window open: you'll need the code from step 3."),
+    h("ol", { class: "steps" },
+      h("li", {}, "Open the ", h("a", { href: gatePage, target: "_blank", rel: "noopener noreferrer" }, "sign-in page"),
+        " (it opens in a new tab). Sign in with username ", h("strong", { class: "mono" }, user || "your admin login"), " and the admin password."),
+      h("li", {}, "Open ", h("strong", {}, "Settings"), " (top right) → ", h("strong", {}, "Two-Factor Authentication"),
+        ". Under ", h("strong", {}, "WebAuthn Credentials"), " (that's what Authelia calls passkeys), choose ", h("strong", {}, "Add"),
+        " and give it a name you'll recognise, like “Bitwarden”, “Pixel” or “pico-fido”."),
+      h("li", {}, "It asks for a one-time code to confirm it's you. Press the button and type in the code:", codeBox,
+        h("button", { class: "btn btn-secondary btn-sm", onclick: fetchCode }, "Show latest code"),
+        h("div", { class: "muted small" }, "Codes last 5 minutes. No code? Ask for a new one on the sign-in page, then press the button again.")),
+      h("li", {}, "Your browser offers where to save it: this device, your password manager, your phone, or a security key (plug it in, enter its PIN, touch it). Confirm with your fingerprint, face, PIN or master password."),
+      h("li", {}, "Back here, press ", h("strong", {}, "Done"), ". The passkey shows in the list. Then do “Try it”.")),
+    h("p", { class: "muted small" }, "Your PIN, fingerprint or master password is checked by your device, password manager or key; the router never sees it. Browser says passkeys aren't available? The certificate step isn't done on this device."),
+    err],
+  foot: close => [h("button", { class: "btn btn-primary", onclick: close }, "Done")] });
+}
+
+function gateTotpDialog(b, reload) {
+  const qr = b.qrSvg ? safeSvg(b.qrSvg) : null;
+  const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 7, class: "mono", placeholder: "123456" });
+  const err = hwErr();
+  modal({ title: "Code (fallback)", wide: true, onClose: reload, body: [
+    h("p", {}, "Scan this into an authenticator app (or type the key), then enter the code it shows to check it worked."),
+    h("div", { class: "secret-grid" },
+      qr ? h("div", { class: "qr", role: "img", "aria-label": "QR code for the authenticator app" }, qr) : null,
+      h("div", {}, h("div", { class: "muted small" }, "Key"), h("div", { class: "mono", style: "word-break:break-all" }, b.secret.replace(/(.{4})/g, "$1 ").trim()))),
+    err, h("label", { class: "field" }, h("span", {}, "Code"), code)],
+  foot: close => [
+    h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true;
+      apiInput(code.value.trim(), "gate-totp-check").then(() => { close(); toast("Code works — it's ready as a fallback"); }).catch(e => hwShowErr(err, e)); } }, "Check"),
+    h("button", { class: "btn btn-link", onclick: close }, "Close")] });
 }
 
 // Asks for a current app code (or recovery code); submit(code) returns a promise,
@@ -2313,14 +2664,108 @@ function recoveryDialog(codes) {
     h("button", { class: "btn btn-link", onclick: close }, "I've saved them")] });
 }
 
+function mountPodman(host, reloadServices) {
+  const live = h("div"), settings = h("div"), notice = h("div", { role: "status", class: "small muted" });
+  const refresh = h("button", { class: "btn btn-secondary btn-sm", onclick: () => load(true) }, "Refresh");
+  let loading = false, request = 0;
+  host.replaceChildren(card("Podman", refresh, notice, live, settings));
+
+  const logs = x => {
+    const output = h("pre", { class: "log", tabindex: 0 }, "Loading…");
+    const loadLogs = () => api("podman-logs", x.name).then(r => {
+      output.textContent = r.text || "No journal entries.";
+      output.scrollTop = output.scrollHeight;
+    }).catch(e => { output.textContent = e.message; });
+    modal({ title: `${x.label} logs`, wide: true, body: [output], foot: close => [
+      h("button", { class: "btn btn-secondary", onclick: loadLogs }, "Refresh"),
+      h("button", { class: "btn btn-link", onclick: close }, "Close")] });
+    loadLogs();
+  };
+  const restart = (button, x) => {
+    button.disabled = true;
+    api("podman-restart", x.name).then(() => {
+      toast(`Restart requested for ${x.label}`);
+      load();
+    }).catch(e => toast(e.message, true)).finally(() => { button.disabled = false; });
+  };
+  const select = (options, value, label, change) => {
+    const input = hwSelect(options, value, next => {
+      input.disabled = true;
+      change(next).then(() => {
+        refreshPending();
+        return load(true);
+      }).catch(e => { input.value = value; toast(e.message, true); }).finally(() => { input.disabled = false; });
+    });
+    input.setAttribute("aria-label", label);
+    return input;
+  };
+  const table = (headers, rows) => h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, headers.map(label => h("th", {}, label)))), h("tbody", {}, rows)));
+
+  const render = (r, includeSettings) => {
+    notice.textContent = r.available ? "" : "Podman status is unavailable.";
+    const rows = r.containers.map(x => {
+      const active = x.state?.toLowerCase() === "running";
+      const failed = x.unitState === "failed" || x.state?.toLowerCase() === "exited";
+      const status = x.state || (!x.applied ? "Off" : x.unitState === "failed" ? "Failed"
+        : (x.service === "logwatch" || x.name === "helios-llama") && x.unitState === "inactive" ? "Idle between runs" : "Waiting for container");
+      return h("tr", {}, h("td", {}, h("strong", {}, x.label), h("div", { class: "small muted mono" }, x.image || x.name)),
+        h("td", {}, statusEl(failed ? "bad" : active ? "ok" : "warn", status)),
+        h("td", { class: "mono" }, x.cpu || "—"), h("td", { class: "mono" }, x.memory || "—"),
+        h("td", { class: "actions" },
+          h("button", { class: "btn btn-secondary btn-sm", onclick: () => logs(x) }, "Logs"),
+          x.applied && x.service !== "logwatch" ? h("button", { class: "btn btn-secondary btn-sm",
+            onclick: ev => restart(ev.currentTarget, x) }, "Restart") : null));
+    });
+    live.replaceChildren(rows.length ? table(["Container", "Status", "CPU", "Memory", "Actions"], rows) : "",
+      r.providers?.length ? h("ul", { class: "list" }, r.providers.map(p =>
+        h("li", {}, `${p.label} DNS forwarder`, statusEl(p.state === "active" ? "ok" : p.state === "failed" ? "bad" : "warn", p.state || "Unknown")))) : null);
+    if (!includeSettings || !rows.length) return;
+    const overrides = r.containers.filter(x => x.configuration).map(x => {
+      const service = x.configuration;
+      return h("li", {}, h("label", {}, x.label, x.applied !== service.enabled ? h("span", { class: "muted small" }, " · Pending apply") : null),
+        select([["default", "Follow site.nix"], ["on", "On"], ["off", "Off"]],
+          service.override == null ? "default" : service.override ? "on" : "off", x.label,
+          next => api("service-set", x.service, next).then(reloadServices)));
+    });
+    settings.replaceChildren(
+      h("div", { class: "card-section" }, h("h3", {}, "Optional containers"), h("ul", { class: "list" }, overrides)),
+      h("a", { href: "#networks" }, "Set up DNS tiers in Networks"));
+  };
+  async function load(includeSettings = false) {
+    if (loading && !includeSettings) return;
+    loading = true;
+    const current = ++request;
+    refresh.disabled = true;
+    try {
+      const data = await api("podman");
+      if (current === request) render(data, includeSettings);
+    } catch (e) {
+      if (current === request) notice.textContent = e.message;
+    } finally {
+      if (current === request) {
+        loading = false;
+        refresh.disabled = false;
+      }
+    }
+  }
+  load(true);
+  every(15000, () => {
+    if (!loading && !host.contains(document.activeElement) && !document.querySelector(".modal")) load(true);
+  });
+}
+
 function viewAdvanced(root) {
   const grid = h("div", { class: "grid" });
   root.append(h("div", { class: "alert alert-info small" }, "Administration and settings most people never need. Hide this page again with the gear button at the top right."), grid);
   const link = (href, label, ext) => h("a", { href, target: ext ? "_blank" : null, rel: ext ? "noopener noreferrer" : null,
     onclick: ev => { if (!ext && window.cockpit && cockpit.jump) { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } } }, label);
-  const svc = h("div"), lw = h("div"), mt = h("div"), sys = h("div"), bk = h("div"), drv = h("div"), sec = h("div"), acct = h("div");
-  grid.append(acct, svc, mt, lw, sys, bk, drv, sec);
-  const loadAcct = () => api("account").then(r => acct.replaceChildren(accountCard(r, loadAcct))).catch(e => acct.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  const svc = h("div"), lw = h("div"), mt = h("div"), sys = h("div"), drv = h("div"), sec = h("div"), acct = h("div", { class: "acct-stack" });
+  const containers = h("div");
+  grid.append(acct, svc, containers, mt, lw, sys, drv, sec);
+  const loadAcct = () => Promise.all([api("account"), api("gate").catch(() => null)])
+    .then(([r, g]) => acct.replaceChildren(accountCard(r, loadAcct, g), g ? passkeyCard(g, loadAcct, r.user) : ""))
+    .catch(e => acct.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   loadAcct();
   const loadMt = () => api("reboot-status").then(r => mt.replaceChildren(maintenanceCard(r, loadMt))).catch(e => mt.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   loadMt();
@@ -2337,6 +2782,7 @@ function viewAdvanced(root) {
     : lw.replaceChildren();
   const loadSvc = () => loadServices().then(r => { svc.replaceChildren(servicesCard(r, loadSvc)); loadLw(); }).catch(e => svc.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   loadSvc();
+  mountPodman(containers, loadSvc);
   api("status").then(st => {
     const admin = NETWORKS.find(n => n.access && n.access.admin);
     sys.replaceChildren(card("System", null,
@@ -2349,82 +2795,147 @@ function viewAdvanced(root) {
         h("li", {}, link("../updates", "Software updates"), h("span", { class: "muted small" }, "Cockpit")),
         admin ? h("li", {}, link(`http://${admin.prefix}.1:3000`, "AdGuard Home", true), h("span", { class: "muted small" }, "DNS filter settings, query log (admin networks only)")) : null)));
   }).catch(e => sys.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
-  const loadBackup = () => api("history").then(r => {
-    bk.replaceChildren(card("Backups", h("button", { class: "btn btn-secondary btn-sm", onclick: ev => { ev.target.disabled = true;
-        api("backup").then(b => { toast(b.changed ? "Backup saved" : "Nothing changed since the last backup"); loadBackup(); }).catch(e => { toast(e.message, true); ev.target.disabled = false; }); } }, "Back up now"),
-      h("dl", { class: "kv" }, h("dt", {}, "Last backup"), h("dd", {}, r.backup && r.backup.time ? `${fmtTime(r.backup.time)} (${fmtAgo(r.backup.time)})` : "Never"),
-        h("dt", {}, "Off-site copy"), h("dd", {}, !r.backup ? "—" : r.backup.pushed === true ? statusEl("ok", "Pushed to git remote") : r.backup.pushed === false ? statusEl("bad", "Push failed") : statusEl("warn", "No git remote set")))));
-  }).catch(e => bk.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
-  loadBackup();
   const loadHw = () => api("hardware").then(hw => { drv.replaceChildren(driversCard(hw, loadHw)); sec.replaceChildren(securityCard(hw)); })
     .catch(e => drv.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   loadHw();
 }
 
+/* ---------------------------------------------------------- More (phones) */
+// What the phone's bottom bar has no room for: Remote access, Insights and System
+function viewMore(root) {
+  const adv = advancedOn();
+  const group = (title, items) => card(title, null, h("ul", { class: "more-list" }, items.filter(Boolean).map(([href, label, note]) =>
+    h("li", {}, h("a", { href, onclick: href.startsWith("..") && window.cockpit && cockpit.jump
+      ? ev => { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } : null }, label),
+      note ? h("span", { class: "muted small" }, note) : null))));
+  root.append(h("div", { class: "grid g-2" },
+    !SERVICES.remote || serviceOff("remote") ? null : group("Remote access", [["#remote", "Tailscale, WireGuard, OpenVPN and proxy"]]),
+    group("Insights", [["#traffic", "Traffic"], ["#history", "Activity & history"]]),
+    group("System", [["#notifications", "Notifications"], ["#printing", "Printing", adv ? null : "Advanced"],
+      ["#hardware", "Hardware & drivers", adv ? null : "Advanced"],
+      ["#advanced", "Advanced settings", adv ? null : "Advanced"], ["../system/logs", "Logs", "Cockpit"], ["../system/terminal", "Terminal", "Cockpit"]])));
+}
+
 /* ---------------------------------------------------------- Advanced mode */
 const ADV_KEY = "photosphere-advanced";
-const ADV_TABS = new Set(["networks", "filtering", "printing", "hardware", "remote", "advanced"]);
+// Top tabs: Overview, Devices, Networks, Firewall, Remote access, Insights (traffic), System (notifications)
+const CHILD_PAGES = {
+  hardware: { parent: "devices", label: "Hardware", advanced: true },
+  filtering: { parent: "networks", label: "DNS & filtering", advanced: true },
+  qos: { parent: "networks", label: "Internet & QoS" },
+  history: { parent: "traffic", label: "Activity & history" },
+  printing: { parent: "notifications", label: "Printing", advanced: true },
+  advanced: { parent: "notifications", label: "Advanced", advanced: true },
+};
+// A tab's own page, where its label differs from the tab's
+const LANDING_LABELS = { devices: "Clients", traffic: "Traffic", notifications: "Notifications" };
+// Phones: tabs past the first four live under More
+const MORE_TABS = ["remote", "traffic", "notifications", "more"];
 const advancedOn = () => { try { return localStorage.getItem(ADV_KEY) === "1"; } catch (e) { return false; } };
 function setAdvanced(on) { try { on ? localStorage.setItem(ADV_KEY, "1") : localStorage.removeItem(ADV_KEY); } catch (e) { /* storage blocked */ } applyAdvanced(); }
 // Switchable services (Advanced → Services); tabs of services that are off stay hidden
 let SERVICES = {};
 const loadServices = () => api("services").then(r => { SERVICES = Object.fromEntries(r.services.map(x => [x.id, x])); applyAdvanced(); return r; });
 const serviceOff = id => SERVICES[id] && !SERVICES[id].enabled;
-// The phone dropdown mirrors whichever tabs are visible
 function syncTabMenu() {
-  const sel = $("#tab-menu");
-  if (!sel) return;
-  const cur = (location.hash || "#overview").slice(1).split("/")[0];
-  sel.replaceChildren(...[...document.querySelectorAll("#tabs a")].filter(a => !a.hidden).map(a => {
-    const badge = a.querySelector(".tab-badge");
-    const label = a.firstChild.textContent.trim() + (badge && !badge.hidden && badge.textContent ? ` (${badge.textContent})` : "");
-    return h("option", { value: a.dataset.tab, selected: a.dataset.tab === cur }, label);
-  }));
+  const category = categoryOf(currentTab());
+  const active = MORE_TABS.includes(category) ? "more" : category;
+  for (const a of document.querySelectorAll("#bottom-tabs a")) {
+    a.classList.toggle("active", a.dataset.tab === active);
+    if (a.dataset.tab === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  // Phones show the page's name in the header instead of the router's
+  $("#head-page").textContent = category === "more" ? "More" : tabLabel($(`#tabs a[data-tab="${category}"]`));
+  const badge = $("#tab-new"), bottom = $("#bottom-new");
+  bottom.hidden = badge.hidden; bottom.textContent = badge.textContent;
+  $('#tabs a[data-tab="remote"]').hidden = !SERVICES.remote || serviceOff("remote");
+}
+const tabLabel = link => link.firstChild.textContent.trim();
+const categoryOf = page => CHILD_PAGES[page]?.parent || page;
+function syncCategorySections() {
+  const page = currentTab(), category = categoryOf(page);
+  const nav = $("#category-sections");
+  const mode = $("#category-mode");
+  const advanced = advancedOn();
+  const label = category === "more" ? "More" : tabLabel($(`#tabs a[data-tab="${category}"]`));
+  const children = Object.entries(CHILD_PAGES).filter(([, child]) => child.parent === category);
+  const visible = children.filter(([, child]) => (!child.advanced || advanced) && (!child.service || !serviceOff(child.service)));
+  const isFirewall = category === "firewall";
+  const items = isFirewall ? firewallSectionLinks(advanced) : [[category, LANDING_LABELS[category] || label], ...visible.map(([id, child]) => [id, child.label])];
+  const active = isFirewall ? currentFirewallSection() : page;
+  const prefix = isFirewall ? "#firewall/" : "#";
+  nav.hidden = !isFirewall && visible.length === 0 && page === category;
+  nav.setAttribute("aria-label", `${label} sections`);
+  nav.replaceChildren(...(nav.hidden ? [] : items.map(([id, text]) =>
+    h("a", { href: prefix + id, "aria-current": id === active ? "page" : null }, text))));
+  mode.hidden = !isFirewall && !children.some(([, child]) => child.advanced);
+  for (const b of mode.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.dataset.mode === "advanced") === advanced));
+  $("#category-toolbar").hidden = nav.hidden && mode.hidden;
 }
 function applyAdvanced() {
   const on = advancedOn();
-  for (const a of document.querySelectorAll("#tabs a[data-adv]")) a.hidden = !on || (a.dataset.svc && serviceOff(a.dataset.svc));
-  // Hide empty second-row groups (plain JS rather than CSS :has(), for older Firefox)
-  for (const sub of document.querySelectorAll("#tabs .tab-sub")) sub.hidden = ![...sub.querySelectorAll("a")].some(a => !a.hidden);
   syncTabMenu();
-  const b = $("#adv-btn");
-  b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
-  b.title = on ? "Hide advanced settings" : "Show advanced settings";
-  b.setAttribute("aria-label", b.title);
+  syncCategorySections();
+  document.documentElement.classList.toggle("advanced", on);
 }
-$("#adv-btn").addEventListener("click", () => {
-  const on = !advancedOn(); setAdvanced(on);
-  if (!on && ADV_TABS.has(currentTab())) location.hash = "#overview"; else rerender();
-});
-$("#tab-menu").addEventListener("change", ev => { location.hash = "#" + ev.target.value; });
-window.addEventListener("hashchange", syncTabMenu);
-applyAdvanced();
-loadServices().catch(() => {});
-
-const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, filtering: viewFiltering, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, upnp: viewUpnp, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced }));
+function changeAdvancedMode(on) {
+  const page = currentTab();
+  setAdvanced(on);
+  if (!on && CHILD_PAGES[page]?.advanced) location.hash = "#" + categoryOf(page);
+  else rerender();
+}
+for (const button of document.querySelectorAll("#category-mode button")) {
+  button.addEventListener("click", () => { const on = button.dataset.mode === "advanced"; if (on !== advancedOn()) changeAdvancedMode(on); });
+}
+const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
 function rerender() {
+  const oldFirewallLinks = { "#firewall/filtering": "#filtering", "#upnp": "#firewall/forwarding",
+    "#firewall/services": "#firewall/rules" };
+  if (oldFirewallLinks[location.hash]) history.replaceState(null, "", oldFirewallLinks[location.hash]);
   cleanupView();
   const tab = currentTab();
-  for (const a of document.querySelectorAll("#tabs a")) a.classList.toggle("active", a.dataset.tab === tab);
-  const root = $("#view");
-  root.replaceChildren();
-  if (ADV_TABS.has(tab) && !advancedOn()) {
+  for (const a of document.querySelectorAll("#tabs a")) {
+    const active = a.dataset.tab === categoryOf(tab);
+    a.classList.toggle("active", active);
+    if (active) a.setAttribute("aria-current", a.dataset.tab === tab ? "page" : "location");
+    else a.removeAttribute("aria-current");
+  }
+  syncTabMenu();
+  syncCategorySections();
+  // Each render owns its container so a slow response from the previous tab
+  // cannot replace the current view.
+  const root = h("div", {});
+  $("#view").replaceChildren(root);
+  if (CHILD_PAGES[tab]?.advanced && !advancedOn()) {
     root.append(card("Advanced setting", null, h("p", {}, "This page is part of the advanced settings, which are hidden by default."),
-      h("button", { class: "btn btn-primary", onclick: () => { setAdvanced(true); rerender(); } }, "Show advanced settings")));
+      h("button", { class: "btn btn-primary", onclick: () => changeAdvancedMode(true) }, "Show advanced settings")));
     return;
   }
   VIEWS.get(tab)(root);
 }
+syncTabMenu();
+applyAdvanced();
+loadServices().catch(() => {});
+// Sessions end after helios.admin.session.maxMinutes (admin-session.nix): warn for the last 5
+const checkSession = () => cockpit.spawn(["helios-session-left"], { err: "ignore" }).then(out => {
+  const s = JSON.parse(out), warn = $("#session-warn");
+  warn.hidden = !(typeof s.remaining === "number" && s.remaining <= 300);
+  if (!warn.hidden) warn.textContent = `You'll be signed out in ${Math.max(1, Math.ceil(s.remaining / 60))} min (sign-ins last ${s.maxMinutes} min). Staged changes are kept; sign in again to carry on.`;
+}).catch(() => {});
+checkSession();
+setInterval(checkSession, 30000);
 window.addEventListener("hashchange", rerender);
 let resizeT = null;
 window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => document.dispatchEvent(new CustomEvent("helios-samples")), 150); });
 
-api("status").then(st => {
+const initialStatus = api("status").then(st => {
+  firewallPolicy = st.firewall?.policy === true;
+  firewallDemo = st.firewall?.demo === true;
   RESERVED = ["heliosphere", ...(st.reservedNames || [])];
   if (st.domain) DOMAIN = st.domain;
   $("#head-title").textContent = `HeliOS on ${st.hostname}`; $("#head-sub").textContent = `Up ${fmtDur(st.uptime)}`; document.title = `HeliOS on ${st.hostname}`;
   const tb = $("#tab-new"); tb.hidden = !st.devices.new; tb.textContent = st.devices.new; syncTabMenu();
 }).catch(() => {});
 refreshPending();
-loadNetworks().catch(e => toast(e.message, true)).finally(rerender);
+Promise.all([initialStatus, loadNetworks().catch(e => toast(e.message, true))]).then(rerender);

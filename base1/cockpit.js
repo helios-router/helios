@@ -30,16 +30,20 @@
   const T0 = Date.now() / 1000;
   // Services (pkgs/services.json): site.nix defaults + overrides; tabs follow the *applied* state
   const SCAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../services.json", false); x.send(); return JSON.parse(x.responseText); })();
-  const SVC_DEFAULTS = { notifications: true, vulnScan: true, printing: true, remote: true, logwatch: false };
+  const SVC_DEFAULTS = { notifications: true, vulnScan: true, printing: true, remote: true, logwatch: false, gate: false };
   let svcOver = {}, svcOver0 = {};
   let restrictUnnamed = false, restrictUnnamed0 = false;
   let maint = { rebootWindow: { enabled: false, days: ["sun"], time: "04:00" } }, maint0 = JSON.parse(JSON.stringify(maint));
   let account = { totp: false, pending: null };
+  let gate = { synced: false, enforced: false, passkeys: [], totp: false };
   let lwState = {}, lwState0 = {}, lwFiles = { "model.gguf": 1107409472 }, lwDl = null,
     lwPaused = { since: T0 - 3600, until: T0 + 5 * 3600, reason: "CPU pressure 52%" };
   const svcOn = (id, over = svcOver) => (over[id] ?? SVC_DEFAULTS[id]);
   // Printing (docs: modules/pioneer.nix). Live CUPS state is faked; the config part is state like the rest.
-  const PRN_CAT = { gutenprint: { label: "Gutenprint", desc: "Hundreds of inkjets and photo printers: Canon, Epson, HP, Lexmark and more." },
+  const PRN_CAT = {
+    "canon-ufr2": { label: "Canon UFR II 6.20", desc: "Supported imageRUNNER and imageCLASS models." },
+    "canon-ufr2lt": { label: "Canon UFR II LT 5.10", desc: "Supported LBP models, including the LBP6030w." },
+    gutenprint: { label: "Gutenprint", desc: "Hundreds of inkjets and photo printers: Canon, Epson, HP, Lexmark and more." },
     hplip: { label: "HP (HPLIP)", desc: "HP inkjets and LaserJets that don't print driverless." }, brlaser: { label: "Brother lasers", desc: "Brother monochrome laser printers (HL-, DCP-, MFC- series)." },
     foo2zjs: { label: "foo2zjs", desc: "ZjStream and similar lasers: older HP LaserJet, Minolta, Samsung, Oki, Xerox." }, splix: { label: "SpliX", desc: "Samsung and Xerox SPL laser printers." },
     "epson-escpr": { label: "Epson ESC/P-R", desc: "Most Epson inkjets." }, "epson-escpr2": { label: "Epson ESC/P-R 2", desc: "Newer Epson inkjets and EcoTank models." } };
@@ -61,6 +65,175 @@
   // Roles + default networks: the real pkgs/networks.json (demo.sh serves it next to the page)
   const CAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../networks.json", false); x.send(); return JSON.parse(x.responseText); })();
   let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
+  const firewallCatalog = (() => { const x = new XMLHttpRequest(); x.open("GET", "../firewall-catalog.json", false); x.send(); return JSON.parse(x.responseText); })();
+  const selector = (type, id) => ({ type, ids: id ? [id] : [] });
+  let firewallDraft = { services: [], portForwards: [], rules: [
+    { id: "media-access", name: "Allow Jellyfin", action: "allow", enabled: true, log: false,
+      source: selector("group", "tv"), destination: selector("device", devices[0].mac), service: { type: "serviceObject", serviceId: "jellyfin" } },
+    { id: "iot-egress", name: "Block IoT egress", action: "block", enabled: true, log: false,
+      source: selector("network", "iot"), destination: selector("wan"), service: { type: "any" } },
+  ] };
+  let firewallApplied = structuredClone(firewallDraft);
+  let firewallActive = firewallApplied, firewallRevision = 0, firewallNextId = 0;
+  const forwardServices = () => [...firewallCatalog.services, ...firewallDraft.services];
+  const forwardDevices = () => devices.flatMap(d => {
+    const network = networks.find(n => n.name === d.vlan && n.role !== "mgmt");
+    return d.ip && network ? [{ mac: d.mac, name: d.name, ip: d.ip, label: network.label, admin: access(network).admin }] : [];
+  });
+  function forwardMappings(f) {
+    const d = forwardDevices().find(d => d.mac === f.device);
+    const entries = f.service.type === "custom" ? f.service.entries :
+      forwardServices().find(s => s.id === f.service.serviceId)?.entries;
+    return (entries || []).flatMap(e => (e.proto === "both" ? ["tcp", "udp"] : [e.proto]).map(proto =>
+      ({ proto, publicPort: f.externalPort ?? Number(e.ports), devicePort: Number(e.ports), ip: d?.ip })));
+  }
+  function forwardConflict() {
+    for (const f of firewallDraft.portForwards.filter(f => f.enabled)) {
+      const lease = upnpMaps.find(lease => forwardMappings(f).some(m => m.publicPort === lease.ext_port));
+      if (lease) return { error: `UPnP lease ${lease.proto} ${lease.ext_port} to ${lease.ip}:${lease.int_port} holds the public port for ${f.name}`, lease };
+    }
+    return null;
+  }
+  function portForwardsView() {
+    return { ok: true, revision: firewallRevision, services: forwardServices(), devices: forwardDevices(), conflict: forwardConflict(),
+      forwards: firewallDraft.portForwards.map(f => ({ ...f, mappings: forwardMappings(f),
+        pending: JSON.stringify(f) !== JSON.stringify(firewallActive.portForwards.find(a => a.id === f.id)) })) };
+  }
+  function editPortForward({ revision, operation, forward, id }) {
+    const fail = error => ({ ok: false, error });
+    if (["running", "confirm"].includes(apply.state)) return fail("Finish applying changes before editing port forwards.");
+    if (revision !== firewallRevision) return fail("Port forward settings changed. Reload before editing.");
+    const list = firewallDraft.portForwards;
+    if (operation === "save") {
+      const { name, device, service, externalPort, enabled, confirmAdmin } = forward;
+      const target = forwardDevices().find(d => d.mac === device);
+      if (!target || !name.trim()) return fail("Enter a name and choose a reserved device.");
+      if (target.admin && !confirmAdmin) return fail("Confirm forwarding to this admin device.");
+      if (forward.id && !list.some(f => f.id === forward.id)) return fail("No such forward.");
+      id = forward.id || `port-forward-${++firewallNextId}`;
+      const item = { id, name: name.trim(), device, service, enabled };
+      if (externalPort != null) item.externalPort = externalPort;
+      if (confirmAdmin) item.confirmAdmin = true;
+      const mappings = forwardMappings(item);
+      if (!mappings.length || mappings.some(m => !Number.isInteger(m.devicePort) || m.devicePort < 1 || m.devicePort > 65535))
+        return fail("Choose individual device ports from 1 to 65535.");
+      if (externalPort != null && (new Set(mappings.map(m => m.devicePort)).size !== 1 ||
+          !Number.isInteger(externalPort) || externalPort < 1 || externalPort > 65535))
+        return fail("A custom public port requires a single device port.");
+      const ports = mappings.map(m => m.publicPort);
+      const reserved = [68, 546, 41641];
+      if (svcOn("remote")) {
+        const { wireguard, openvpn } = remote.ingress;
+        if (wireguard.enabled) reserved.push(wireguard.port);
+        if (openvpn.enabled) reserved.push(openvpn.port);
+      }
+      if (ports.some(port => reserved.includes(port))) return fail("That public port is reserved by the router or Remote access.");
+      const other = list.find(f => f.id !== id && f.enabled && forwardMappings(f).some(m => ports.includes(m.publicPort)));
+      if (enabled && other) return fail(`That public port is already used by ${other.name}.`);
+      const index = list.findIndex(f => f.id === id);
+      if (index < 0) list.push(item); else list[index] = item;
+    } else if (operation === "delete") {
+      if (!list.some(f => f.id === id)) return fail("No such forward.");
+      firewallDraft.portForwards = list.filter(f => f.id !== id);
+    } else return fail("Unknown port forward operation.");
+    firewallRevision++;
+    return portForwardsView();
+  }
+  function firewallView() {
+    return { revision: firewallRevision, groups: firewallCatalog.groups, networks: networks.map(netView),
+      devices: devices.filter(d => d.ip).map(d => ({ mac: d.mac, name: d.name, vlan: d.vlan, groups: d.media ? ["tv"] : [] })),
+      rules: firewallDraft.rules, services: [...firewallCatalog.services, ...firewallDraft.services],
+      appliedRules: firewallActive.rules, appliedServices: [...firewallCatalog.services, ...firewallActive.services] };
+  }
+  function editFirewall({ revision, operation, rule, service, id, ids }) {
+    const fail = error => ({ ok: false, error });
+    if (["running", "confirm"].includes(apply.state)) return fail("Finish applying changes before editing the firewall.");
+    if (revision !== firewallRevision) return fail("Firewall settings changed. Reopen this page to reload the latest changes.");
+    const { rules, services } = firewallDraft;
+    switch (operation) {
+      case "save-rule": {
+        const index = rules.findIndex(r => r.id === rule.id);
+        if (rule.id && index < 0) return fail("This rule no longer exists.");
+        id = rule.id || `rule-${++firewallNextId}`;
+        rules.splice(index < 0 ? rules.length : index, index < 0 ? 0 : 1, { ...rule, id });
+        break;
+      }
+      case "reorder-rules": {
+        const byId = new Map(rules.map(r => [r.id, r]));
+        if (ids.length !== rules.length || new Set(ids).size !== rules.length || ids.some(key => !byId.has(key)))
+          return fail("The new order must include every rule once.");
+        firewallDraft.rules = ids.map(key => byId.get(key));
+        break;
+      }
+      case "delete-rule":
+        firewallDraft.rules = rules.filter(r => r.id !== id);
+        break;
+      case "save-service": {
+        const index = services.findIndex(s => s.id === service.id);
+        if (service.id && index < 0) return fail("This service is unavailable for editing.");
+        if ([...firewallCatalog.services, ...services].some(s => s.id !== service.id && s.name.toLowerCase() === service.name.toLowerCase()))
+          return fail("A service already has that name.");
+        id = service.id || `service-${++firewallNextId}`;
+        services.splice(index < 0 ? services.length : index, index < 0 ? 0 : 1, { ...service, id, builtin: false });
+        break;
+      }
+      case "delete-service":
+        if (rules.some(r => r.service.serviceId === id)) return fail("Remove this service from its firewall rules before deleting it.");
+        if (firewallDraft.portForwards.some(f => f.service.serviceId === id)) return fail("Remove this app from its port forwards first.");
+        firewallDraft.services = services.filter(s => s.id !== id);
+        break;
+      default:
+        return fail("Unknown firewall operation.");
+    }
+    firewallRevision++;
+    return { ok: true, id, policy: firewallView() };
+  }
+  function firewallChanges() {
+    const changes = [];
+    for (const [collection, label] of [["services", "app or port"], ["rules", "firewall rule"], ["portForwards", "port forward"]]) {
+      const before = new Map(firewallApplied[collection].map(item => [item.id, item]));
+      for (const item of firewallDraft[collection]) {
+        const old = before.get(item.id);
+        if (JSON.stringify(old) !== JSON.stringify(item)) changes.push(`${old ? "Edit" : "Add"} ${label} ${item.name}`);
+        before.delete(item.id);
+      }
+      for (const item of before.values()) changes.push(`Remove ${label} ${item.name}`);
+    }
+    const retained = (from, other) => from.filter(rule => other.some(r => r.id === rule.id)).map(rule => rule.id).join(",");
+    if (retained(firewallDraft.rules, firewallApplied.rules) !== retained(firewallApplied.rules, firewallDraft.rules))
+      changes.push("Reorder firewall rules");
+    return changes;
+  }
+  function resetFirewallDraft() {
+    firewallDraft = structuredClone(firewallApplied);
+    firewallActive = firewallApplied;
+    firewallRevision++;
+  }
+  const dnsPresets = { default: { label: "Default", resolver: "adguard", web: 3000 },
+    family: { label: "Family", resolver: "adguard", web: 3001 },
+    kids: { label: "Kids", resolver: "adguard", web: 3002 },
+    strict: { label: "Strict", resolver: "adguard", web: 3003 } };
+  const dnsResolvers = { adguard: { label: "Dedicated AdGuard Home" }, quad9: { label: "Quad9" }, cloudflare: { label: "Cloudflare" } };
+  const dnsSite = { family: "family", strict: "strict" };
+  let dnsTiers = {}, dnsTiers0 = {};
+  const dnsSettings = () => {
+    const networkTiers = Object.fromEntries(networks0.map(n => [n.name, n.dnsTier || dnsSite[n.name] || "default"]));
+    const used = new Set(Object.values(networkTiers));
+    const appliedTiers = { ...Object.fromEntries(Object.entries(dnsPresets).filter(([id]) => used.has(id))), ...dnsTiers0 };
+    const networkPorts = Object.fromEntries(networks0.map(n => [n.name, {
+      vlan: n.vlan, dns: 5300 + n.vlan,
+      ...(appliedTiers[networkTiers[n.name]].web ? { web: 3000 + n.vlan } : {})
+    }]));
+    return { tiers: { ...dnsPresets, ...dnsTiers }, resolvers: dnsResolvers, savedTiers: Object.keys(dnsTiers),
+      appliedTiers, siteNetworkTiers: dnsSite, networkTiers, networkPorts, adminGateway: "10.20.0.1" };
+  };
+  function saveDemoTier({ id, label, resolver, create }) {
+    if (!/^[a-z][a-z0-9-]{0,23}$/.test(id) || ["default", "site"].includes(id) || !label || !Object.hasOwn(dnsResolvers, resolver))
+      return { ok: false, error: "Enter a valid tier ID, label and resolver" };
+    if (create && Object.hasOwn(dnsTiers, id)) return { ok: false, error: "A DNS tier with this ID already exists" };
+    dnsTiers[id] = { label, resolver, ...(resolver === "adguard" ? { web: dnsPresets[id]?.web || 15401 } : {}) };
+    return { ok: true, dirty: true };
+  }
   const access = n => ({ ...CAT.roles[n.role].access, ...(n.access || {}) });
   // Filtering profiles: the real pkgs/profiles.json (demo.sh serves it next to the page)
   const PCAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../profiles.json", false); x.send(); return JSON.parse(x.responseText); })();
@@ -122,6 +295,14 @@
         device: { id: slug(n.chassis), kind: ap ? "ap" : "switch", driver: "manual", label: n.chassis, notes: `Found via LLDP on ${n.localPort}; management address ${n.mgmtIp}.`,
           ports: ap ? [{ port: "uplink", mode: "trunk", networks: "all", wan: false }] : [], ...(ap ? { ssids: [] } : {}) } });
     }
+    // Found from DHCP leases / neighbours (no LLDP): by hostname, or maker only
+    const lan = [
+      { mac: "24:4b:fe:09:da:c0", ip: "10.30.0.20", network: "family", kind: "ap", label: "RT-AX88U-DAC0", why: "10.30.0.20 on Family (named RT-AX88U-DAC0, made by ASUSTek Computer) looks like an access point." },
+      { mac: "74:83:c2:00:00:06", ip: "10.99.0.6", network: "mgmt", kind: null, label: "Ubiquiti 10.99.0.6", why: "10.99.0.6 on Mgmt (made by Ubiquiti Networks) looks like a switch or an access point." }];
+    for (const e of lan) if (!hardware.some(d => d.mac === e.mac))
+      out.push({ kind: e.kind || "switch", driver: "manual", guess: !e.kind, network: e.network, reason: e.why,
+        device: { id: slug(e.label), kind: e.kind || "switch", driver: "manual", label: e.label, mac: e.mac, notes: `Management address ${e.ip}`,
+          ports: e.kind === "ap" ? [{ port: "uplink", mode: "access", network: e.network }] : [], ...(e.kind === "ap" ? { ssids: [] } : {}) } });
     return out;
   }
   function validHw(d, others) {
@@ -279,15 +460,19 @@
     const od = Object.fromEntries(committed.map(d => [d.mac, d])), nd = Object.fromEntries(devices.map(d => [d.mac, d]));
     for (const [m, d] of Object.entries(nd)) {
       if (!od[m]) msgs.push(`Add ${d.name} (${d.vlan}, ${d.profile})`);
-      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
+      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "dnsTier", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
     }
     for (const [m, d] of Object.entries(od)) if (!nd[m]) msgs.push(`Remove ${d.name}`);
     const on = Object.fromEntries(networks0.map(n => [n.name, n])), nn = Object.fromEntries(networks.map(n => [n.name, n]));
     for (const [k, n] of Object.entries(nn)) {
       if (!on[k]) msgs.push(`Add network ${k} (VLAN ${n.vlan}, ${n.role})`);
-      else if (JSON.stringify(on[k]) !== JSON.stringify(n)) msgs.push(`Edit network ${k}: ${["label", "vlan", "prefix", "ipv6", "role", "color", "access", "defaultProfile"].filter(f => JSON.stringify(on[k][f]) !== JSON.stringify(n[f])).join(", ")}`);
+      else if (JSON.stringify(on[k]) !== JSON.stringify(n)) msgs.push(`Edit network ${k}: ${["label", "vlan", "prefix", "ipv6", "role", "color", "access", "defaultProfile", "dnsTier"].filter(f => JSON.stringify(on[k][f]) !== JSON.stringify(n[f])).join(", ")}`);
     }
     for (const k of Object.keys(on)) if (!nn[k]) msgs.push(`Remove network ${k}`);
+    for (const key of new Set([...Object.keys(dnsTiers0), ...Object.keys(dnsTiers)])) {
+      if (JSON.stringify(dnsTiers[key]) !== JSON.stringify(dnsTiers0[key])) msgs.push(
+        `${!dnsTiers[key] ? "Remove" : !dnsTiers0[key] ? "Add" : "Edit"} DNS tier ${key}`);
+    }
     if (JSON.stringify(qos) !== JSON.stringify(qos0)) msgs.push("Change qos settings");
     if (JSON.stringify(upnp) !== JSON.stringify(upnp0)) msgs.push("Change upnp settings");
     for (const n of Object.keys({ ...drivers0, ...drivers })) {
@@ -314,7 +499,7 @@
     if (JSON.stringify(lwState0) !== JSON.stringify(lwState)) msgs.push(Object.keys(lwState).length ? "Change AI log triage settings" : "AI log triage: back to defaults");
     if (JSON.stringify(maint0) !== JSON.stringify(maint)) msgs.push(maint.rebootWindow.enabled ? `Reboot window: ${maint.rebootWindow.days.join(", ")} ${maint.rebootWindow.time}` : "Reboot window off");
     if (restrictUnnamed !== restrictUnnamed0) msgs.push(`Restrict unnamed devices: ${restrictUnnamed ? "on" : "off"}`);
-    return msgs.concat(remoteChanges());
+    return msgs.concat(remoteChanges(), firewallChanges());
   }
   const tin = (rate, sent, avg, peak, drops, ecn) => ({ threshold_rate: rate, sent_bytes: sent, sent_packets: Math.round(sent / 900), drops, ecn_mark: ecn, ack_drops: 0, peak_delay_us: peak, avg_delay_us: avg, base_delay_us: 6, sparse_flows: 2, bulk_flows: 1, backlog_bytes: 0 });
 
@@ -327,7 +512,7 @@
         const list = devicesOut();
         const counts = Object.fromEntries(networks.map(n => [n.name, 0]));
         list.filter(d => d.online).forEach(d => counts[d.lease_vlan]++);
-        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"],
+        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"], firewall: { policy: true, demo: true },
           solarWind: { enabled: true, exposure: "proxy", url: "https://alerts.example.com", configured: true }, uptime: 86400 * 6 + 3600 * 4 + 1260, load: [0.42, 0.37, 0.31], memory: { total: 8.2e9, used: 3.1e9 },
           wan: { ifname: "wan", up: true, ipv4: "98.42.17.201/22", ipv6: "2600:6c50:7f:1a::1/128", gateway: "98.42.16.1" },
           uplink: { state: "up", since: outages[2].up_at, last_outage: outages[2], outages_24h: 1 },
@@ -337,10 +522,14 @@
             ["tailscaled", "Tailscale (admin exit)"], ["container@heliosphere", "Heliosphere (family exit)"], ["ntfy-sh", "Notifications (ntfy)"], ["cups", "Printing"], ["llama-cpp", "Log AI"],
             ["logwatch.timer", "Log watcher"], ["helios-uplink.timer", "Outage monitor"], ["helios-backup.timer", "Config backup"]].map(([u, l]) => ({
             unit: u, label: l, active: "active", sub: u.endsWith(".timer") ? "waiting" : u === "nftables" || u === "helios-sqm" ? "exited" : "running", loaded: true })),
-          qos, upnp: { ...upnp, mappings: 3 }, tailscale: { online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
+          qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
           pending: changes().length > 0, apply };
       }
-      case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10 };
+      case "firewall-policy": return { ok: true, ...firewallView() };
+      case "firewall-policy-set": return editFirewall(JSON.parse(rest[0]));
+      case "port-forwards": return portForwardsView();
+      case "port-forward-set": return editPortForward(JSON.parse(rest[0]));
+      case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10, dns: dnsSettings() };
       case "network-set": {
         const d = JSON.parse(rest[0]), from = d.from || d.name, old = networks.find(n => n.name === from);
         if (!/^[a-z][a-z0-9]{0,11}$/.test(d.name)) return { ok: false, error: "network name: 1-12 lowercase letters/digits, starting with a letter (it becomes the interface name)" };
@@ -360,6 +549,13 @@
         if (d.color) nn.color = d.color;
         if (Object.keys(acc).length) nn.access = acc;
         if (![...others, nn].some(n => access(n).admin)) return { ok: false, error: "at least one network must keep admin access, or you'd lock yourself out" };
+        let selectedTier = "dnsTier" in d ? d.dnsTier : old?.dnsTier;
+        if (d.newDnsTier) {
+          const saved = saveDemoTier({ ...d.newDnsTier, create: true });
+          if (!saved.ok) return saved;
+          selectedTier = d.newDnsTier.id;
+        }
+        if (selectedTier) nn.dnsTier = selectedTier;
         if (old) {
           devices.forEach(x => { if (x.vlan === from) { x.vlan = d.name; if (old.prefix !== d.prefix) x.ip = `${d.prefix}.${x.ip.split(".")[3]}`; } });
           networks[networks.indexOf(old)] = nn;
@@ -422,7 +618,7 @@
       case "remote": {
         const i = remote.ingress, t = T();
         return { ok: true, enabled: heliosphereOn && svcOn("remote", svcOver0), publicHost: "vpn.example.net", settings: JSON.parse(JSON.stringify(remote)), dirty: changes().length > 0,
-          status: { tailscale: i.tailscale.enabled ? { online: true, ip: "100.101.12.8" } : null,
+          status: { tailscale: i.tailscale.enabled ? { online: true, ip: "100.101.12.8", state: "Running", tag: "tag:heliosphere" } : null,
             wireguard: i.wireguard.enabled ? { publicKey: serverKey, peers: i.wireguard.peers.map((p, k) => ({ name: p.name, ip: p.ip, lastHandshake: k ? null : Math.floor(t - 95), rx: k ? null : 41e6, tx: k ? null : 3.2e6 })) } : null,
             openvpn: i.openvpn.enabled ? { clients: i.openvpn.clients.map(c => ({ name: c.name, connected: false })) } : null,
             proxy: i.proxy.enabled ? { running: true } : null,
@@ -511,6 +707,8 @@
       case "devices": {
         const qn = networks.filter(n => access(n).quarantine).map(n => n.name), armed = restrictUnnamed && devices.some(d => access(networks.find(n => n.name === d.vlan) || networks[0]).admin);
         return { ok: true, devices: devicesOut().map(d => ({ ...d, restricted: armed && !d.known && qn.includes(d.lease_vlan || d.vlan) })), dirty: changes().length > 0,
+          dns: { deviceOverrides: true, tiers: { ...dnsPresets, ...dnsTiers },
+            networkTiers: Object.fromEntries(networks.map(n => [n.name, n.dnsTier || dnsSite[n.name] || "default"])) },
           restrictUnnamed: { enabled: restrictUnnamed, armed, waitingForAdmin: restrictUnnamed && !armed, networks: qn }, profiles: profiles.map(({ name, label, desc }) => ({ name, label, desc })) };
       }
       case "profiles": return { ok: true, settings: PCAT.settings, dirty: changes().length > 0,
@@ -541,12 +739,23 @@
         const net = { trusted: "10.20.0", family: "10.30.0", iot: "10.40.0", strict: "10.50.0", mgmt: "10.99.0" }[d.vlan];
         let ip = ex && ex.vlan === d.vlan ? ex.ip : null;
         for (let i = 20; !ip && i < 100; i++) if (!devices.find(x => x.ip === `${net}.${i}`)) ip = `${net}.${i}`;
-        const nd = { mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media: !!d.media && !access(networks.find(n => n.name === d.vlan)).admin, notes: d.notes || "" };
-        if (nd.media && Array.isArray(d.mediaServers)) { if (!d.mediaServers.length) return { ok: false, error: "pick at least one media server, or allow all of them" }; nd.mediaServers = [...d.mediaServers]; }
-        else if (ex) delete ex.mediaServers;
+        const media = !!(d.media ?? ex?.media) && !access(networks.find(n => n.name === d.vlan)).admin;
+        const nd = { ...ex, mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media, notes: d.notes || "" };
+        if (d.dnsTier === null) delete nd.dnsTier;
+        else if (Object.hasOwn(d, "dnsTier")) {
+          if (!Object.hasOwn({ ...dnsPresets, ...dnsTiers }, d.dnsTier)) return { ok: false, error: "unknown DNS tier" };
+          nd.dnsTier = d.dnsTier;
+        }
+        if (!media || d.mediaServers === null) delete nd.mediaServers;
+        else if (Array.isArray(d.mediaServers)) {
+          if (!d.mediaServers.length) return { ok: false, error: "pick at least one media server, or allow all of them" };
+          nd.mediaServers = [...d.mediaServers];
+        }
         if (d.mediaServer && !d.mediaServer.tcp.length && !d.mediaServer.udp.length) return { ok: false, error: "a media server needs at least one port" };
-        if (d.mediaServer) nd.mediaServer = d.mediaServer; else if (ex) delete ex.mediaServer;
-        if (ex) Object.assign(ex, nd); else devices.push(nd);
+        if (d.mediaServer) nd.mediaServer = d.mediaServer;
+        else if (Object.hasOwn(d, "mediaServer")) delete nd.mediaServer;
+        if (ex) devices[devices.indexOf(ex)] = nd;
+        else devices.push(nd);
         return { ok: true, device: nd, dirty: true };
       }
       case "device-remove": { const i = devices.findIndex(x => x.mac === rest[0]); devices.splice(i, 1); return { ok: true }; }
@@ -562,15 +771,23 @@
         return { ok: true };
       }
       case "pending": { const c = changes(); return { ok: true, dirty: c.length > 0, changes: c, apply }; }
-      case "discard": restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
-      case "apply-start": apply = { state: "running", started: t, changes: changes() }; setTimeout(() => { apply = { ...apply, state: "confirm", deadline: T() + 120 }; }, 2500); return { ok: true };
+      case "discard": resetFirewallDraft(); dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
+      case "apply-start":
+        if (["running", "confirm"].includes(apply.state)) return { ok: false, error: "Apply already in progress." };
+        if (forwardConflict()) return { ok: false, ...forwardConflict() };
+        apply = { state: "running", started: t, changes: changes() };
+        setTimeout(() => {
+          firewallActive = structuredClone(firewallDraft);
+          apply = { ...apply, state: "confirm", deadline: T() + 120 };
+        }, 2500);
+        return { ok: true };
       case "apply-status": return { ok: true, apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined }, log: [
         "[10:41:02] nixos-rebuild switch …", "building the system configuration...", "these 4 derivations will be built:",
         "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
         "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
         ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] };
-      case "confirm": restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
-      case "rollback": apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
+      case "confirm": firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
+      case "rollback": resetFirewallDraft(); apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
       case "apply-dismiss": apply = {}; return { ok: true };
       case "counters": {
         const dt = t - lastT; lastT = t;
@@ -615,6 +832,51 @@
         if (d.time && !/^([01]\d|2[0-3]):[0-5]\d$/.test(d.time)) return { ok: false, error: "time must look like 04:00" };
         maint = { rebootWindow: { ...maint.rebootWindow, ...d } }; return { ok: true, dirty: true }; }
       case "reboot": return { ok: true };
+      case "podman": {
+        const tiers = { ...dnsPresets, ...dnsTiers };
+        const used = new Set(networks0.map(n => n.dnsTier || dnsSite[n.name] || "default"));
+        const appliedTiers = { ...Object.fromEntries(Object.entries(dnsPresets).filter(([id]) => used.has(id))), ...dnsTiers0 };
+        const backend = !lwState0.backend || lwState0.backend === "site" ? "vulkan" : lwState0.backend;
+        const containers = [
+          ...Object.entries(appliedTiers).filter(([, tier]) => tier.resolver === "adguard").map(([key, tier]) => ({
+            name: key === "default" ? "helios-adguardhome" : `helios-adguardhome-${key}`,
+            label: `AdGuard Home · ${tier.label}`, applied: true, unitState: "active", state: "running",
+            image: "localhost/helios-adguard:0.107.73", cpu: "0.21%", memory: "38 MB"
+          })),
+          ...[["printing", "cups", "CUPS"], ["logwatch", "logwatch", "Log watcher"],
+            ["notifications", "ntfy", "Notifications (ntfy)"]].map(([service, name, label]) => {
+            const applied = svcOn(service, svcOver0);
+            const running = applied && service !== "logwatch";
+            return { name: `helios-${name}`, label, service, applied,
+              configuration: { override: svcOver[service] ?? null, enabled: svcOn(service) },
+              unitState: running ? "active" : "inactive", state: running ? "running" : null };
+          }),
+          ...(svcOn("logwatch", svcOver0) && backend !== "remote" ? [{
+            name: "helios-llama", label: `llama.cpp (${backend})`, applied: true, unitState: "inactive"
+          }] : [])
+        ];
+        return { ok: true, available: true, tiers, appliedTiers, resolvers: dnsResolvers, savedTiers: Object.keys(dnsTiers),
+          adminGateway: "10.20.0.1", containers, networks: networks.map(n => ({
+          name: n.name, label: n.label, override: n.dnsTier, site: dnsSite[n.name] || "default",
+          applied: networks0.find(x => x.name === n.name)?.dnsTier || dnsSite[n.name] || "default"
+        })) };
+      }
+      case "podman-logs": return { ok: true, text: `Container ${rest[0]} started successfully.` };
+      case "podman-restart": return { ok: true };
+      case "podman-tier-set": return saveDemoTier(JSON.parse(rest[0]));
+      case "podman-tier-remove": {
+        const [id] = rest;
+        if (networks.some(n => n.dnsTier === id || dnsSite[n.name] === id) || devices.some(d => d.dnsTier === id))
+          return { ok: false, error: "Reassign this DNS tier first" };
+        delete dnsTiers[id];
+        return { ok: true, dirty: true };
+      }
+      case "podman-dns-set": {
+        const network = networks.find(n => n.name === rest[0]);
+        if (!network) return { ok: false, error: "unknown network" };
+        if (rest[1] === "site") delete network.dnsTier; else network.dnsTier = rest[1];
+        return { ok: true, dirty: changes().length > 0 };
+      }
       case "services": {
         const active = id => svcOn(id, svcOver0) ? "active" : "inactive";
         return { ok: true, dirty: changes().length > 0,
@@ -629,11 +891,12 @@
       }
       case "printing": {
         const used = new Set(printing.printers.map(x => x.deviceUri));
-        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], discovered: [], drivers: [], siteDrivers: [], networks: [] };
+        const drivers = Object.entries(PRN_CAT).map(([id, v]) => ({ id, ...v, enabled: printing.drivers.includes(id) }));
+        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], discovered: [], drivers, siteDrivers: [], networks: [] };
         return { ok: true, enabled: true, running: true, dirty: changes().length > 0,
           printers: printing.printers.map(x => ({ ...x, live: printing0.printers.some(y => y.name === x.name) ? { state: printLive[x.name] || "idle" } : null, jobs: printJobs.filter(j => j.printer === x.name) })),
-          jobs: printJobs, discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: ["canon-cups-ufr2"],
-          drivers: Object.entries(PRN_CAT).map(([id, v]) => ({ id, ...v, enabled: printing.drivers.includes(id) })),
+          jobs: printJobs, discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: [],
+          drivers,
           networks: networks.filter(n => access(n).printing).map(n => n.name) };
       }
       case "printer-models": { const q = (rest[0] || "").toLowerCase();
@@ -684,7 +947,7 @@
         const why = m => { const bd = (upnp.blockedDevices || []).find(n => ipName[m.ip] === n); if (bd) return `device ${bd} is blocked`;
           const bp = (upnp.blockedPorts || []).find(p_ => { const [lo, hi] = p_.split("-").map(Number); return m.ext_port >= lo && m.ext_port <= (hi || lo); }); return bp ? `port ${bp} is blocked` : null; };
         return { ok: true, enabled: upnp.enabled, blockedDevices: upnp.blockedDevices || [], blockedPorts: upnp.blockedPorts || [],
-          networks: networks.filter(n => access(n).upnp).map(n => n.name),
+          networks: networks.filter(n => n.role !== "mgmt" && access(n).upnp).map(n => n.name),
           mappings: upnp.enabled ? upnpMaps.map(m => ({ ...m, device: ipName[m.ip] || null, blocked: why(m) })) : [] };
       }
       case "upnp-clear": { const n = upnpMaps.length; upnpMaps = []; return { ok: true, removed: n }; }
@@ -714,6 +977,11 @@
         phone.user = user; phone.password = pw;
         return { ok: true, user, previous: "phone" };
       }
+      case "tailscale-login": {
+        const key = (stdin || "").trim();
+        if (!/^[A-Za-z0-9_-]{16,256}$/.test(key)) return { ok: false, error: "That doesn't look like an auth key. Copy the whole key, e.g. tskey-auth-…" };
+        return { ok: true, state: "Running" };
+      }
       case "notify-test": return { ok: true };
       case "notify-recent": return { ok: true, messages: [
         { kind: "aurora", time: t - 600, title: "Test from helios", message: "This is a test aurora notification from HeliOS.", priority: 3 },
@@ -737,6 +1005,38 @@
       case "account-2fa-enable": if (!account.pending) return { ok: false, error: "The setup expired: start again" };
         if (!/^\d{6}$/.test((stdin || "").trim())) return { ok: false, error: "Enter the 6-digit code from the app" };
         account = { totp: true, pending: null }; return { ok: true, user: "admin", recoveryCodes: ["40912377", "18350264", "77201946", "50388412", "93016655"] };
+      case "gate": {
+        const enabled = svcOn("gate");
+        return { ok: true, enabled, url: "https://helios.home.arpa:9090", fqdn: "helios.home.arpa", rescue: true, legacyTotp: account.totp,
+          enforced: enabled && gate.enforced, synced: enabled && gate.synced, passkeys: enabled ? gate.passkeys : [], totp: enabled && gate.totp,
+          error: null, autheliaVersion: "4.39.28", ca: true,
+          certificate: { domain: null, provider: null, tokenSet: false, issuer: "router", expires: null } };
+      }
+      case "gate-sync": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
+        gate.synced = true;
+        // the demo has no browser key ceremony: pretend one was registered later
+        setTimeout(() => { if (!gate.passkeys.length) gate.passkeys = [{ kid: "demo1", description: "pico-fido", created: new Date().toISOString(), lastUsed: null, discoverable: true, verified: true }]; }, 4000);
+        return { ok: true, user: "admin" }; }
+      case "gate-dns-token": return { ok: false, error: "No own domain set: helios.gate.domain in site.nix" };
+      case "gate-code": return { ok: true, code: "7XKQ2M9P", sent: new Date().toISOString().slice(0, 19).replace("T", " "), text: null };
+      case "gate-ca": return { ok: true, pem: "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n", filename: "helios-demo-ca.crt" };
+      case "gate-totp-begin": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
+        gate.totp = true;
+        return { ok: true, uri: "otpauth://totp/HeliOS:admin?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+          qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><path d="M0 0h7v7H0zM14 0h7v7h-7zM0 14h7v7H0zM9 9h3v3H9z"/></svg>' }; }
+      case "gate-totp-check": return /^\d{6}$/.test((stdin || "").trim()) ? { ok: true } : { ok: false, error: "That code doesn't match. Check the phone's clock is right and try the next code" };
+      case "gate-totp-remove": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
+        if (gate.enforced && !gate.passkeys.length) return { ok: false, error: "That's the last second factor: add a passkey first, or turn the gate off" };
+        gate.totp = false; return { ok: true }; }
+      case "gate-passkey-remove": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
+        if (gate.enforced && !gate.totp && gate.passkeys.length <= 1) return { ok: false, error: "That's the last second factor: add another passkey or a code first, or turn the gate off" };
+        gate.passkeys = gate.passkeys.filter(k => k.kid !== d.kid); return { ok: true }; }
+      case "gate-enforce": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
+        if (!d.on) { gate.enforced = false; return { ok: true, enforced: false }; }
+        if (!gate.synced) return { ok: false, error: "Copy the admin password to the gate first" };
+        if (!gate.passkeys.length && !gate.totp) return { ok: false, error: "Register a passkey (recommended) or a code first" };
+        const retired = account.totp; account = { totp: false, pending: null }; gate.enforced = true;
+        return { ok: true, enforced: true, retiredCockpitCode: retired }; }
       case "account-2fa-disable":
         if (account.totp && !/^(\d{6}|\d{8})$/.test((stdin || "").trim())) return { ok: false, error: "That code doesn't match. Enter the current code from the app, or a recovery code" };
         account = { totp: false, pending: null }; return { ok: true, user: "admin" };
@@ -747,7 +1047,7 @@
   function spawn(args, opts) {
     let stdin = "";
     const p = new Promise(res => setTimeout(() => {   // .input() is called synchronously, before this fires
-      if (!args[0].endsWith("helios-ctl")) return res("");
+      if (!args[0].endsWith("helios-ctl") && !args[0].endsWith("helios-admin")) return res("");
       Promise.resolve(solctl(args.slice(1), stdin)).then(r => res(JSON.stringify(r)));
     }, 30));
     p.input = data => { stdin += data; return p; };
