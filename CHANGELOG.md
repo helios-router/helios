@@ -124,6 +124,17 @@ track `main` through the flake, and the commit hash is the version.
   unfiltered) with parallel requests. Instances still on a stock single upstream,
   such as AdGuard's `dns10.quad9.net` that an ISP reset on every query, move over
   when they start; lists set in the dashboard are kept.
+- The WAN MAC no longer changes when router ports switch the layout. `wan` took
+  its parent's MAC, so moving it from the `lan0` bridge (a MAC networkd made up)
+  to `trunk0` (the NIC's MAC) left cable modems bound to the old MAC and the house
+  without IPv4. `wan` and `lan0` now always use the trunk NIC's MAC, and the new
+  `helios.interfaces.wanMac` option pins another (see wiki: Configuration).
+  **Power-cycle the modem (unplug it for 30 seconds) after updating** if any router
+  port is mapped as access or trunk (Photosphere → Hardware), since the WAN MAC
+  changes once. To skip that, note the MAC in `ip link show wan` before updating
+  and set `wanMac` to it in `site.nix` with the update. Power-cycle the modem whenever the WAN MAC must change later
+  (new trunk NIC, a WAN router port, or a new `wanMac`). Devices on bridged
+  layouts may take a minute to relearn the gateway's MAC after the update.
 - Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
   `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps
