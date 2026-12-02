@@ -17,6 +17,24 @@ let
   ];
   access = name: acc: map (n: if n.name == name then n // { access = (n.access or { }) // acc; } else n) template.networks;
   site = networks: devs: template // { inherit networks; devices = devs; };
+  selector = name: { type = "network"; ids = [ name ]; };
+  allowRange = {
+    id = "allow-range";
+    name = "Allow test ports";
+    enabled = true;
+    action = "allow";
+    log = true;
+    source = selector "family";
+    destination = selector "iot";
+    service = { type = "serviceObject"; serviceId = "test-range"; };
+  };
+  blockRange = allowRange // { id = "block-range"; name = "Block test ports"; action = "block"; log = false; };
+  policy = networks: rules: (site networks devices) // {
+    firewall = {
+      inherit rules;
+      services = [ { id = "test-range"; name = "Test ports"; entries = [ { proto = "both"; ports = "7300-7340"; } ]; } ];
+    };
+  };
   variants = {
     base = site template.networks devices;
     # family may open connections to iot (iot may not open them to family)
@@ -25,6 +43,14 @@ let
     family-reaches-iot-unnamed = site (access "family" { reach = [ "iot" ]; }) (builtins.filter (d: d.vlan != "family") devices);
     iot-no-internet = site (access "iot" { internet = false; }) devices;
     iot-admin = site (access "iot" { admin = true; }) devices;
+    policy-allow-first = policy template.networks [ allowRange blockRange ];
+    policy-block-first = policy template.networks [ blockRange allowRange ];
+    policy-block-fallback = policy (access "family" { reach = [ "iot" ]; }) [ blockRange ];
+    policy-ipv6-allow = policy template.networks [ (allowRange // { destination = selector "trusted"; }) ];
+    policy-device-allow = policy template.networks [ (allowRange // {
+      source = { type = "device"; ids = [ "02:00:00:00:00:30" ]; };
+      destination = { type = "device"; ids = [ "02:00:00:00:00:40" ]; };
+    }) ];
   };
   ruleset = state: (example.extendModules { modules = [ { helios.state = lib.mkForce state; } ]; }).config.networking.nftables.ruleset;
 in

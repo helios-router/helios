@@ -205,6 +205,71 @@ class HeliosCtl(unittest.TestCase):
         raise self.failureException(f"apply never reached {want}: {st}")
 
     # ---------------------------------------------------------------- tests
+    def firewall_edit(self, operation, revision=None, ok=True, **fields):
+        if revision is None:
+            revision = self.helios("firewall-policy")["revision"]
+        return self.helios("firewall-policy-set", json.dumps({
+            "operation": operation, "revision": revision, **fields,
+        }), ok=ok)
+
+    def test_ordered_firewall_policy_is_staged_and_validates_references(self):
+        first = self.helios("firewall-policy")
+        self.assertIn("jellyfin", [s["id"] for s in first["services"]])
+        self.assertEqual(first["rules"], [])
+        service = self.firewall_edit("save-service", service={
+            "name": "Custom HTTP", "entries": [{"proto": "both", "ports": "08000 - 8100"}],
+        })
+        self.assertEqual(service["policy"]["services"][-1]["entries"], [{"proto": "both", "ports": "8000-8100"}])
+        self.assertIn("reload", self.firewall_edit("delete-service", first["revision"], ok=False, id=service["id"])["error"])
+
+        rule = {"name": "Family to server", "enabled": True, "action": "allow",
+                "source": {"type": "network", "ids": ["family"]},
+                "destination": {"type": "device", "ids": ["11-22-33-44-55-66"]},
+                "service": {"type": "serviceObject", "serviceId": service["id"]}}
+        self.assertIn("IPv4-only", self.firewall_edit("save-rule", ok=False, rule={**rule, "action": "block"})["error"])
+        saved = self.firewall_edit("save-rule", rule=rule)
+        self.assertEqual(saved["policy"]["rules"][0]["destination"]["ids"], ["11:22:33:44:55:66"])
+        self.assertEqual(saved["policy"]["appliedRules"], [])
+        self.assertIn("Family to server", self.firewall_edit("delete-service", ok=False, id=service["id"])["error"])
+        self.assertIn("Family to server", self.helios("device-remove", "11:22:33:44:55:66", ok=False)["error"])
+        block = self.firewall_edit("save-rule", rule={**rule, "name": "Block family WAN", "action": "block",
+                                                      "destination": {"type": "wan", "ids": []}})
+        self.assertFalse(self.firewall_edit("reorder-rules", ok=False, ids=[saved["id"], saved["id"]])["ok"])
+        order = [block["id"], saved["id"]]
+        ordered = self.firewall_edit("reorder-rules", ids=order)
+        self.assertEqual([r["id"] for r in ordered["policy"]["rules"]], order)
+        self.assertIn("Add firewall rule Family to server", self.helios("pending")["changes"])
+        self.helios("discard")
+        self.assertEqual(self.helios("firewall-policy")["rules"], [])
+
+    def test_firewall_media_migration_preserves_scopes_and_casting(self):
+        path = os.path.join(self.cfg, "state.json")
+        state = load_json(path)
+        server = state["devices"][0]
+        server["mediaServer"] = {"tcp": [8920, 8096], "udp": [], "networks": ["family"]}
+        state["devices"].extend({
+            "mac": f"02:00:00:00:00:{index:02x}", "name": f"viewer-{index}",
+            "vlan": "iot", "ip": f"10.40.0.{20+index}", "media": True, "mediaServers": scope,
+        } for index, scope in enumerate((None, ["titan"], [])))
+        write_json(path, state)
+        preview = self.helios("firewall-media-migration")
+        self.assertFalse(preview["staged"])
+        self.assertEqual(preview["services"], [])
+        rules = {r["source"]["type"]: r for r in preview["rules"]}
+        self.assertEqual(rules["network"]["source"]["ids"], ["family"])
+        self.assertEqual(rules["device"]["source"]["ids"], ["02:00:00:00:00:00", "02:00:00:00:00:01"])
+        self.assertEqual(rules["device"]["service"]["serviceId"], "jellyfin")
+        self.assertEqual(load_json(path), state)
+        self.assertIn("preview", self.helios("firewall-media-migration", "--revision", "stale", ok=False)["error"])
+        self.helios("firewall-media-migration", "--revision", preview["revision"])
+        migrated = load_json(path)
+        self.assertTrue(migrated["firewall"]["mediaMigrated"])
+        self.assertTrue(all(d.get("media") for d in migrated["devices"] if d["vlan"] == "iot"))
+        self.assertTrue(all("mediaServers" not in device and "mediaServer" not in device for device in migrated["devices"]))
+        self.assertIn("Migrate legacy media access", self.helios("pending")["changes"])
+        self.helios("discard")
+        self.assertEqual(load_json(path), state)
+
     def test_devices_merge_leases_and_state(self):
         d = self.helios("devices")
         by = {x["mac"]: x for x in d["devices"]}
@@ -669,6 +734,11 @@ class HeliosCtl(unittest.TestCase):
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
         self.helios("apply-start")
         self.wait_apply("confirm")
+        path = os.path.join(self.cfg, "state.json")
+        state = load_json(path)
+        state["devices"][-1]["notes"] = "Manually edited after the rebuild"
+        write_json(path, state)
+        self.assertIn("changed after the rebuild", self.helios("confirm", ok=False)["error"])
         self.helios("rollback", "--auto")
         self.assertIn("--rollback", self.stub_log())
         self.assertFalse(self.helios("pending")["dirty"])

@@ -22,10 +22,9 @@ trap 'rm -rf "$web"' EXIT
 ln -s "$repo/pkgs/photosphere" "$web/photosphere"
 ln -s "$repo/tests/mock/base1" "$web/base1"
 # The mock reads the real catalogs
-for f in networks profiles services logwatch-models drivers; do
+for f in networks profiles services logwatch-models drivers firewall-catalog; do
   ln -s "$repo/pkgs/$f.json" "$web/$f.json"
 done
-ln -s "$repo/tests/fixtures/firewall-catalog.json" "$web/firewall-catalog.json"
 
 echo "Photosphere demo: http://127.0.0.1:$port/photosphere/index.html"
 if [ "$bind" = 0.0.0.0 ]; then

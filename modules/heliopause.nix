@@ -57,16 +57,34 @@ let
   revoked = "0x7fffffff";     # never a tag (tags start at 0x80000000)
   # Every interface traffic can be forwarded to, for rules that name only where it comes from
   allIfs = lib.unique (I.ifaces ++ [ "rescue0" ]);
+  policyPaths = import ./firewall-policy.nix { inherit lib I; inherit (cfg) state; };
+  pathPolicy = iif: oif: (policyPaths.${iif} or { }).${oif} or [ ];
+  pathSalt = iif: oif: lib.optionalString (pathPolicy iif oif != [ ])
+    (" policy " + builtins.toJSON (pathPolicy iif oif));
   # A forward rule from one interface to another, tagged
-  fwd = iif: oif: match: comment: rec {
+  fwdWithSalt = salt: iif: oif: match: comment: rec {
     inherit iif oif;
-    tag = tagOf "forward ${iif}>${oif} ${match}";
+    tag = tagOf "forward ${iif}>${oif} ${match}${salt}";
     line = ''iifname "${iif}" oifname "${oif}" ${match} ct mark set ${tag} accept   # ${comment}'';
   };
+  fwd = iif: oif: fwdWithSalt (pathSalt iif oif) iif oif;
+  # Render logging separately so reaching the log limit never changes the verdict.
+  userFwd = lib.concatLists (lib.mapAttrsToList (iif: paths:
+    lib.concatLists (lib.mapAttrsToList (oif: path: map (rule:
+      let match = ''iifname "${iif}" oifname "${oif}" ${rule.match}'';
+          logging = lib.optionalString (rule.logId != null)
+            ''${match} ct state new limit rate 5/second log prefix "heliopause-rule ${builtins.substring 0 40 rule.logId}: "'';
+          verdict = if rule.action == "allow" then fwd iif oif rule.match "custom policy"
+            else { inherit iif oif; tag = null; line = "${match} drop"; };
+      in verdict // { line = lines (lib.optional (logging != "") logging ++ [ verdict.line ]); }
+    ) path) paths)
+  ) policyPaths);
   # From one interface to anywhere: one rule per known destination, and one for
   # the rest (no ICMP errors for those: their path isn't known)
   fwdAll = iif: comment: map (o: fwd iif o "" comment) (lib.remove iif allIfs)
-    ++ [ rec { inherit iif; oif = null; tag = tagOf "forward ${iif}>*"; line = ''iifname "${iif}" ct mark set ${tag} accept   # ${comment}''; } ];
+    ++ lib.optional (pathPolicy iif iif != [ ]) (fwd iif iif "" comment)
+    ++ [ rec { inherit iif; oif = null; tag = tagOf "forward ${iif}>*${pathSalt iif iif}";
+      line = ''iifname "${iif}" ${lib.optionalString (pathPolicy iif iif != [ ]) ''oifname != "${iif}"''} ct mark set ${tag} accept   # ${comment}''; } ];
   # An input rule (to the router itself), one per interface, tagged
   inp = names: match: comment: map (n: rec {
     iif = n;
@@ -129,7 +147,8 @@ let
     ++ lib.mapAttrsToList (_: ports: ports.web) (lib.filterAttrs (_: ports: ports ? web) dnsNetworkPorts) ++ lib.optional (I.on "notifications") sw.port);
 
   # Every accepting rule, in chain order
-  quarantineFwd = map (n: fwd n "wan" "" "unnamed device: internet") (builtins.filter (n: I.byName.${n}.access.internet) qNets);
+  quarantineFwd = map (n: fwdWithSalt (lib.optionalString (pathPolicy n "wan" != [ ]) " quarantine")
+    n "wan" "" "unnamed device: internet") (builtins.filter (n: I.byName.${n}.access.internet) qNets);
   forwardRules = lib.optionals ts (fwdAll "tailscale0" "you over Tailscale reach every network")
     ++ reachFwd
     # Port forwards opened by UPnP/NAT-PMP: only to networks that may ask
@@ -147,7 +166,7 @@ let
     ++ mediaFwd ++ castFwd
     # Internet access; anything not allowed above never crosses networks
     ++ map (n: fwd n "wan" "" "internet") internet;
-  allFwd = quarantineFwd ++ forwardRules;
+  allFwd = quarantineFwd ++ builtins.filter (r: r.tag != null) userFwd ++ forwardRules;
   fwdTags = lib.unique (map (r: r.tag) allFwd);
   # An ICMP error about a connection travels its path, either way
   fwdRelated = lib.unique (lib.concatMap (r: [ ''${r.tag} . "${r.oif}" . "${r.iif}"'' ''${r.tag} . "${r.iif}" . "${r.oif}"'' ])
@@ -295,6 +314,7 @@ in
           ${lib.optionalString (fwdRelated != [ ]) "ct state related ct mark . iifname . oifname ${set fwdRelated} accept"}
           ct state related drop
           ct direction reply ct state established ct mark ${set ([ "0x0" ] ++ fwdTags)} accept
+          ct direction reply ct state established drop
           ct direction original ct mark set ${revoked}
 
           # Devices not named yet on "quarantine" networks
@@ -308,6 +328,7 @@ in
           ${on filtered "ip6 daddr @warp_v6 reject"}
           ${on filtered "udp dport 2408 reject"}
 
+          ${render userFwd}
           ${render forwardRules}
         }
       }

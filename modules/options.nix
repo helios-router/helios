@@ -363,6 +363,9 @@ in
       serviceCatalog = svcCatalog;
       inherit serviceDefaults;
       profileCatalog = lib.importJSON ../pkgs/profiles.json;
+      firewallCatalog = lib.importJSON ../pkgs/firewall-catalog.json;
+      firewallPolicy = true;
+      firewallApplied = state.firewall or { };
       dns = { networkTiers = dnsNetworkTiers; networkPorts = dnsNetworkPorts; siteNetworkTiers = cfg.dns.networkTiers; tiers = dnsTiers;
         presets = dnsPresets; resolvers = dnsResolvers; slots = customDnsSlots; reservedPorts = dnsPorts; };
       printing = {

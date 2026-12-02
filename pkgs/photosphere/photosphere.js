@@ -413,8 +413,8 @@ function openApplyModal() {
           h("div", {}, h("strong", {}, "Keep these changes?"),
             h("div", { class: "small" }, "If you don't confirm, the router rolls back on its own — so a change that cuts you off fixes itself."))));
       setFoot(
-        h("button", { class: "btn btn-primary", onclick: () => api("confirm").then(() => { toast("Changes kept and saved to history"); done(); }) }, "Keep changes"),
-        h("button", { class: "btn btn-link", onclick: () => api("rollback").then(() => { toast("Rolled back"); }) }, "Revert now"));
+        h("button", { class: "btn btn-primary", onclick: () => api("confirm").then(() => { toast("Changes kept and saved to history"); done(); }).catch(e => toast(e.message, true)) }, "Keep changes"),
+        h("button", { class: "btn btn-link", onclick: () => api("rollback").then(() => { toast("Rolled back"); }).catch(e => toast(e.message, true)) }, "Revert now"));
     } else if (st.state === "failed") {
       status.replaceChildren(h("div", { class: "alert alert-bad" }, h("strong", {}, "The rebuild failed. "),
         "Nothing on the router changed. Your edits are still pending — fix them or discard them."));
@@ -576,6 +576,7 @@ function viewDevices(root) {
     h("div", { class: "card-foot" }, countEl,
       h("span", { class: "muted small" }, "Name a device to give it a fixed IP, a filtering profile and a ", h("span", { class: "mono" }, `name.${DOMAIN}`), " address."))));
   let devices = [];
+  let firewallGroups = [], mediaMigrated = false;
 
   const draw = () => {
     const counts = { all: devices.length };
@@ -621,8 +622,8 @@ function viewDevices(root) {
         h("td", {}, PROFILES[d.profile] ? PROFILES[d.profile].label : d.profile),
         h("td", { class: "muted small" }, d.online ? "Now" : d.lease_since ? fmtAgo(d.lease_since) : "—"),
         h("td", { class: "actions" },
-          firewallPolicy && d.known && d.ip ? h("a", { class: "btn btn-link btn-sm", href: firewallDeviceLink(d.mac), "aria-label": `Firewall for ${d.name}` }, "Firewall") : null,
-          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load) }, d.known ? "Edit" : "Name it")));
+          firewallPolicy && d.known && d.ip && netInfo(d.vlan).role !== "mgmt" ? h("a", { class: "btn btn-link btn-sm", href: firewallDeviceLink(d.mac), "aria-label": `Firewall for ${d.name}` }, "Firewall") : null,
+          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load, firewallGroups, mediaMigrated) }, d.known ? "Edit" : "Name it")));
     }));
     if (!rows.length) body.replaceChildren(h("tr", {}, h("td", { colspan: 8 }, h("div", { class: "empty" }, "No devices match."))));
   };
@@ -649,7 +650,10 @@ function viewDevices(root) {
     restrictBox.replaceChildren(h("div", { class: "muted small", style: "margin:0 0 10px" }, `Unnamed devices on ${nets} only get filtered internet until you name them. `,
       h("button", { class: "btn btn-link btn-sm", style: "padding:0", onclick: () => set(false) }, "Turn off")));
   };
-  const load = () => api("devices").then(r => { devices = r.devices; setProfiles(r.profiles); draw(); drawRestrict(r.restrictUnnamed); }).catch(e => toast(e.message, true));
+  const load = () => api("devices").then(r => {
+    devices = r.devices; firewallGroups = r.firewallGroups || []; mediaMigrated = r.mediaMigrated === true;
+    setProfiles(r.profiles); draw(); drawRestrict(r.restrictUnnamed);
+  }).catch(e => toast(e.message, true));
   load();
   every(15000, load);
 }
@@ -679,13 +683,13 @@ const parsePorts = s => [...new Set(s.split(/[\s,]+/).filter(Boolean).map(Number
 const describePorts = m => [m.tcp.length ? "TCP " + m.tcp.join(", ") : "", m.udp.length ? "UDP " + m.udp.join(", ") : ""]
   .filter(Boolean).join(" · ") + " — for media devices" + ((m.networks || []).length ? " + " + m.networks.map(n => netInfo(n).label).join(", ") : "");
 
-function editDevice(d, all, reload) {
+function editDevice(d, all, reload, groups, mediaMigrated) {
   const vlan0 = d.vlan || d.lease_vlan || (NETWORKS.find(n => !n.access.admin) || NETWORKS[0]).name;
   const netDefault = n => netInfo(n).defaultProfile || (PROFILES.default ? "default" : Object.keys(PROFILES)[0]);
   const model = { mac: d.mac, name: d.name || "", vlan: vlan0, profile: d.known ? d.profile : netDefault(vlan0),
     media: !!d.media, notes: d.notes || "", mediaServers: d.mediaServers ? [...d.mediaServers] : null,
     mediaServer: d.mediaServer ? { tcp: [...d.mediaServer.tcp], udp: [...d.mediaServer.udp], networks: [...(d.mediaServer.networks || [])] } : null };
-  const serverDevs = all.filter(x => x.known && x.mediaServer && x.mac !== d.mac);
+  const serverDevs = mediaMigrated ? [] : all.filter(x => x.known && x.mediaServer && x.mac !== d.mac);
   const servers = serverDevs.map(x => x.name);
   const used = new Set([...all.filter(x => x.known && x.mac !== d.mac).map(x => x.name), ...RESERVED]);
   const nameIn = h("input", { type: "text", value: model.name, placeholder: "e.g. pluto", autocomplete: "off",
@@ -698,7 +702,8 @@ function editDevice(d, all, reload) {
       ...pool.slice(0, 7).map(n => h("button", { type: "button", onclick: () => { nameIn.value = n; model.name = n; } }, n)));
   };
   const vlanSel = h("select", { onchange: ev => { const was = model.vlan; model.vlan = ev.target.value;
-      if (!d.known && model.profile === netDefault(was)) { model.profile = netDefault(model.vlan); drawProf(); } drawSuggest(); drawMedia(); } },
+      if (!d.known && model.profile === netDefault(was)) { model.profile = netDefault(model.vlan); drawProf(); }
+      drawSuggest(); drawMedia(); drawGroups(); } },
     NETWORKS.map(n => h("option", { value: n.name, selected: n.name === model.vlan }, `${n.label} (VLAN ${n.vlan})`)));
   const profBox = h("div", { class: "radio-cards" });
   const drawProf = () => profBox.replaceChildren(...Object.entries(PROFILES).map(([k, p]) => h("label", { class: "radio-card" + (model.profile === k ? " on" : "") },
@@ -724,7 +729,8 @@ function editDevice(d, all, reload) {
       }))) : null;
     mediaBox.replaceChildren(
       mediaOpt(model.media, "Media device", "plays media",
-        serverDevs.length ? "A TV, streaming stick, console or speaker. It can stream from your media servers, and phones on networks that allow casting can cast to it."
+        mediaMigrated ? "Phones on networks that allow casting can cast to this device."
+          : serverDevs.length ? "A TV, streaming stick, console or speaker. It can stream from your media servers, and phones on networks that allow casting can cast to it."
           : "A TV, streaming stick, console or speaker. Phones on networks that allow casting can cast to it. There's no media server yet: turn on “Media server” on the device that runs Plex, Jellyfin or similar.",
         ev => { model.media = ev.target.checked; drawMedia(); }),
       pick);
@@ -750,7 +756,20 @@ function editDevice(d, all, reload) {
             const set = new Set(model.mediaServer.networks); ev.target.checked ? set.add(n.name) : set.delete(n.name); model.mediaServer.networks = [...set]; } }),
           vlanPill(n.name)))),
         h("span", { class: "help" }, "e.g. Family, so phones and laptops can stream. Networks that reach everything aren't listed."))));
-  drawSuggest(); drawProf(); drawMedia(); drawServer();
+  const groupBox = h("fieldset", { class: "field" });
+  const drawGroups = () => {
+    groupBox.hidden = !firewallPolicy || !groups.length || netInfo(model.vlan).role === "mgmt";
+    groupBox.replaceChildren(h("legend", {}, "Firewall groups"), h("div", { class: "suggest" }, groups.map(group =>
+      h("label", { class: "switch" }, h("input", { type: "checkbox", checked: (model.groups || d.groups || []).includes(group.id),
+        onchange: event => {
+          const selected = new Set(model.groups || d.groups || []);
+          if (event.target.checked) selected.add(group.id);
+          else selected.delete(group.id);
+          model.groups = [...selected];
+        } }), group.name))));
+  };
+  drawSuggest(); drawProf(); drawMedia(); drawGroups();
+  if (!mediaMigrated) drawServer();
   const err = h("div", { class: "alert alert-bad", hidden: true });
   const body = [
     h("div", { class: "muted", style: "margin-bottom:14px" }, h("span", { class: "mono" }, d.mac),
@@ -761,6 +780,7 @@ function editDevice(d, all, reload) {
     h("label", { class: "field" }, h("span", {}, "Network"), vlanSel,
       h("span", { class: "help" }, "Where the device connects (switch port or Wi-Fi network). Its fixed IP is reserved on this VLAN.")),
     h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Filtering profile"), profBox),
+    groupBox,
     mediaBox,
     serverBox,
     h("label", { class: "field" }, h("span", {}, "Notes"), h("input", { type: "text", value: model.notes, placeholder: "Optional",
@@ -775,7 +795,8 @@ function editDevice(d, all, reload) {
       h("button", { class: "btn btn-link", onclick: close }, "Cancel"),
       h("span", { class: "spacer" }),
       d.known ? h("button", { class: "btn btn-link", style: "color:var(--bad)", onclick: () => api("device-remove", d.mac).then(() => {
-        close(); toast(`${d.name} removed — apply to activate`); reload(); refreshPending(); }) }, "Forget device") : null,
+        close(); toast(`${d.name} removed — apply to activate`); reload(); refreshPending();
+      }).catch(e => { err.hidden = false; err.textContent = e.message; }) }, "Forget device") : null,
     ],
   });
   setTimeout(() => nameIn.focus(), 50);
@@ -2877,6 +2898,7 @@ window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTi
 
 const initialStatus = api("status").then(st => {
   firewallPolicy = st.firewall?.policy === true;
+  firewallDemo = st.firewall?.demo === true;
   RESERVED = ["heliosphere", ...(st.reservedNames || [])];
   if (st.domain) DOMAIN = st.domain;
   $("#head-title").textContent = `HeliOS on ${st.hostname}`; $("#head-sub").textContent = `Up ${fmtDur(st.uptime)}`; document.title = `HeliOS on ${st.hostname}`;

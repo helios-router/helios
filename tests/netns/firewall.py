@@ -402,6 +402,10 @@ def main():
         revoke(res, "family's reach to iot taken away", "family-reaches-iot", "base", "F", "I", "10.40.0.100", 7000)
         revoke(res, "iot's internet taken away", "base", "iot-no-internet", "I", "isp", NET, 7100)
         revoke(res, "iot's admin access taken away", "iot-admin", "base", "I", "R", "10.40.0.1", 2200)
+        revoke(res, "higher-priority block shadows allow", "policy-allow-first", "policy-block-first", "F", "I", "10.40.0.100", 7300)
+        revoke(res, "policy block takes priority over fallback", "family-reaches-iot", "policy-block-fallback", "F", "I", "10.40.0.100", 7315)
+        revoke(res, "network policy covers IPv6", "policy-ipv6-allow", "base", "F", "T", "fd20::100", 7328)
+        revoke(res, "reserved device selectors match IPv4", "policy-device-allow", "base", "F", "I", "10.40.0.100", 7308)
         # Forgetting a device changes no rule, only the set of known devices: the
         # device's next packet is what shows it's no longer allowed
         revoke(res, "family tablet forgotten (quarantined)", "family-reaches-iot", "family-reaches-iot-unnamed",

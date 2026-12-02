@@ -14,10 +14,9 @@ mkdir -p "$out"
 rm -rf "$out/photosphere" "$out/base1"
 cp -r "$repo/pkgs/photosphere" "$out/photosphere"
 cp -r "$repo/tests/mock/base1" "$out/base1"
-for f in networks profiles services logwatch-models drivers; do
+for f in networks profiles services logwatch-models drivers firewall-catalog; do
   cp "$repo/pkgs/$f.json" "$out/$f.json"
 done
-cp "$repo/tests/fixtures/firewall-catalog.json" "$out/firewall-catalog.json"
 
 # Say clearly that this is a demo with made-up data
 banner='<div id="demo-banner" style="position:fixed;left:0;right:0;bottom:0;z-index:99;padding:6px 12px;font:13px system-ui,sans-serif;text-align:center;background:#f2a600;color:#1b1b1b">HeliOS demo · everything here is sample data and nothing is saved · <a href="https://github.com/helios-router/helios" style="color:inherit">source</a></div>'

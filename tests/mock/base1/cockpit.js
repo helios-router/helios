@@ -447,7 +447,7 @@
         const list = devicesOut();
         const counts = Object.fromEntries(networks.map(n => [n.name, 0]));
         list.filter(d => d.online).forEach(d => counts[d.lease_vlan]++);
-        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"], firewall: { policy: true },
+        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"], firewall: { policy: true, demo: true },
           solarWind: { enabled: true, exposure: "proxy", url: "https://alerts.example.com", configured: true }, uptime: 86400 * 6 + 3600 * 4 + 1260, load: [0.42, 0.37, 0.31], memory: { total: 8.2e9, used: 3.1e9 },
           wan: { ifname: "wan", up: true, ipv4: "98.42.17.201/22", ipv6: "2600:6c50:7f:1a::1/128", gateway: "98.42.16.1" },
           uplink: { state: "up", since: outages[2].up_at, last_outage: outages[2], outages_24h: 1 },

@@ -1,5 +1,6 @@
 /* Firewall navigation and policy editor. The backend advertises policy support. */
 let firewallPolicy = false;
+let firewallDemo = false;
 
 const firewallDeviceLink = mac => `#firewall/device/${encodeURIComponent(mac)}`;
 const firewallSections = {
@@ -35,7 +36,8 @@ function viewFirewall(root) {
   if (section === "forwarding" || !firewallPolicy) { viewUpnp(host); return; }
 
   const policy = h("div", { class: "grid firewall-policy" }, h("div", { class: "loading" }, "Loading firewall policy…"));
-  host.append(h("div", { class: "alert alert-warn small" }, "Demo policy · Changes apply to sample data."), policy);
+  if (firewallDemo) host.append(h("div", { class: "alert alert-warn small" }, "Demo policy · Changes apply to sample data."));
+  host.append(policy);
   if (!advanced && !deviceId) {
     const forwarding = h("details", { class: "card firewall-forwarding" }, h("summary", {}, firewallSections.forwarding));
     host.append(forwarding);
@@ -48,6 +50,10 @@ function viewFirewall(root) {
 const firewallProtocols = [["tcp", "TCP"], ["udp", "UDP"], ["both", "TCP & UDP"]];
 const firewallAction = action => action === "allow" ? "Allow" : "Block";
 const firewallEntries = entries => entries.map(({ proto, ports }) => `${ports}/${proto === "both" ? "tcp+udp" : proto}`).join(", ");
+const firewallFingerprint = value => JSON.stringify(value, (_, item) =>
+  item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+    : item);
 const firewallButton = (label, onclick, attrs = {}) =>
   h("button", { type: "button", class: "btn btn-secondary btn-sm", onclick, ...attrs }, label);
 let firewallFieldNumber = 0;
@@ -87,14 +93,47 @@ function firewallPolicyEditor(root, data, section, advanced, encodedDevice) {
     ...data.networks.map(n => [`network:${n.name}`, n.label]),
     ...data.groups.map(g => [`group:${g.id}`, g.name]),
   ];
-  const endpointKey = value => value ? `${value.type}:${value.ids[0] || ""}` : "";
   const endpointValue = key => {
     const colon = key.indexOf(":");
     const id = key.slice(colon + 1);
     return { type: key.slice(0, colon), ids: id ? [id] : [] };
   };
-  const endpointLabel = endpoint =>
-    [...endpointChoices(), ["wan:", "WAN"]].find(([key]) => key === endpointKey(endpoint))?.[1] || "Unavailable";
+  const endpointLabel = endpoint => {
+    const labels = new Map([...endpointChoices(), ["wan:", "WAN"]]);
+    return (endpoint.ids.length ? endpoint.ids : [""])
+      .map(id => labels.get(`${endpoint.type}:${id}`) || "Unavailable").join(", ");
+  };
+  function ruleEndpoint(label, current, quick) {
+    const destination = label === "Destination";
+    if (quick) {
+      const select = firewallSelect([["", `Pick a ${label.toLowerCase()}…`], ...endpointChoices(), ...(destination ? [["wan:", "WAN"]] : [])],
+        current ? `${current.type}:${current.ids[0] || ""}` : "");
+      return { field: firewallField(label, select), input: select, value: () => select.value ? endpointValue(select.value) : null };
+    }
+    const kinds = [["", "Pick a selector…"], ["any", "Any LAN"], ["device", "Devices"], ["network", "Networks"], ["group", "Groups"]];
+    if (destination) kinds.push(["wan", "WAN"]);
+    const type = firewallSelect(kinds, current?.type || "");
+    const ids = h("select", { multiple: true, size: 4 });
+    const members = firewallField(`${label} members`, ids);
+    const field = h("div", { class: "firewall-field" }, firewallField(label, type), members);
+    const load = (selected = []) => {
+      const prefix = type.value + ":";
+      const choices = endpointChoices().filter(([key]) => key.startsWith(prefix) && key !== prefix);
+      ids.replaceChildren(...choices.map(([key, text]) => {
+        const value = key.slice(prefix.length);
+        return h("option", { value, selected: selected.includes(value) }, text);
+      }));
+      members.hidden = !["device", "network", "group"].includes(type.value);
+    };
+    type.addEventListener("change", () => load());
+    load(current?.ids);
+    return { field, input: type, value: () => {
+      const selected = [...ids.selectedOptions].map(option => option.value);
+      return type.value && (members.hidden || selected.length)
+        ? { type: type.value, ids: selected }
+        : null;
+    } };
+  }
   const serviceLabel = service => {
     if (service.type === "any") return "Any service";
     if (service.type === "custom") return firewallEntries(service.entries);
@@ -111,8 +150,33 @@ function firewallPolicyEditor(root, data, section, advanced, encodedDevice) {
     try { await change(operation, body, message); draw(); }
     catch (error) { toast(error.message, true); }
   };
-  const editService = (service, saved) => {
-    const name = h("input", { type: "text", value: service?.name || "", required: true, maxlength: 80 });
+  const previewMigration = async () => {
+    try {
+      const migration = await api("firewall-media-migration");
+      const services = new Map([...data.services, ...migration.services].map(service => [service.id, service.name]));
+      const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+      modal({ title: "Migrate legacy media access", wide: true,
+        body: [error, h("p", {}, "These rules preserve the media access configured today. Future media servers use explicit rules. Casting still follows the device’s media setting."),
+          migration.rules.length ? h("ul", { class: "list" }, migration.rules.map(rule => h("li", {},
+            `${endpointLabel(rule.source)} → ${endpointLabel(rule.destination)} · ${services.get(rule.service.serviceId)}`)))
+            : h("p", {}, "There are no legacy media grants to carry forward.")],
+        foot: close => [
+          firewallButton("Stage migration", async event => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+              await api("firewall-media-migration", "--revision", migration.revision);
+              close(); refreshPending(); rerender();
+              toast("Media migration staged");
+            } catch (e) {
+              error.textContent = e.message; error.hidden = false; button.disabled = false;
+            }
+          }, { class: "btn btn-primary" }),
+          firewallButton("Cancel", close),
+        ] });
+    } catch (error) { toast(error.message, true); }
+  };
+  const entryList = values => {
     const rows = h("div", { class: "grid" });
     const entries = [];
     const updateRemove = () => entries.forEach(entry => { entry.remove.disabled = entries.length === 1; });
@@ -129,18 +193,23 @@ function firewallPolicyEditor(root, data, section, advanced, encodedDevice) {
       rows.append(row);
       updateRemove();
     };
-    (service?.entries || [undefined]).forEach(add);
+    (values || [undefined]).forEach(add);
+    return { fields: h("div", { class: "grid" }, rows, h("div", {}, firewallButton("Add port entry", () => add()))),
+      value: () => entries.map(entry => entry.value()) };
+  };
+  const editService = (service, saved) => {
+    const name = h("input", { type: "text", value: service?.name || "", required: true, maxlength: 100 });
+    const entries = entryList(service?.entries);
     const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
     modal({ title: service ? "Edit service" : "New custom service",
-      body: h("div", { class: "grid" }, error, firewallField("Service name", name), rows,
-        h("div", {}, firewallButton("Add port entry", () => add()))),
+      body: h("div", { class: "grid" }, error, firewallField("Service name", name), entries.fields),
       foot: close => [
         firewallButton("Save service", async event => {
           const button = event.currentTarget;
           button.disabled = true;
           try {
             if (!name.value.trim()) throw new Error("Enter a service name.");
-            const fields = { name: name.value.trim(), entries: entries.map(entry => entry.value()) };
+            const fields = { name: name.value.trim(), entries: entries.value() };
             if (service) fields.id = service.id;
             const id = await change("save-service", { service: fields }, "Service staged");
             close();
@@ -159,34 +228,35 @@ function firewallPolicyEditor(root, data, section, advanced, encodedDevice) {
 
   function ruleFields(rule, quick) {
     const name = h("input", { type: "text", value: rule?.name || "", maxlength: 100 });
-    const source = firewallSelect([["", "Pick a source…"], ...endpointChoices()],
-      endpointKey(rule?.source) || (focus ? `device:${focus.mac}` : ""));
-    const destination = firewallSelect([["", "Pick a destination…"], ...endpointChoices(), ["wan:", "WAN"]], endpointKey(rule?.destination));
+    const source = ruleEndpoint("Source", rule?.source || (focus ? { type: "device", ids: [focus.mac] } : null), quick);
+    const destination = ruleEndpoint("Destination", rule?.destination, quick);
     const decision = firewallSelect([["allow", "Allow"], ["block", "Block"]], rule?.action || "allow");
-    const inline = firewallEntry(rule?.service?.entries?.[0]);
-    const inlineFields = h("div", { class: "firewall-entry" }, inline.fields);
+    const inline = quick ? firewallEntry() : entryList(rule?.service?.entries);
+    const inlineFields = quick ? h("div", { class: "firewall-entry" }, inline.fields) : inline.fields;
     const serviceOptions = () => [["", "Pick a service…"], ["any", "Any service"], ["custom", "Custom port or range"],
       ...data.services.map(s => [s.id, `${s.name} (${firewallEntries(s.entries)})`])];
     const service = firewallSelect(serviceOptions(), rule?.service?.serviceId || rule?.service?.type || "");
     const enabled = h("input", { type: "checkbox", checked: rule?.enabled ?? true });
     const log = h("input", { type: "checkbox", checked: rule?.log ?? false });
     const preview = h("p", { class: "muted small", "aria-live": "polite" });
+    const direction = (from, to) => `${firewallAction(decision.value)} ${endpointLabel(from)} → ${endpointLabel(to)}`;
     const update = () => {
       inlineFields.hidden = service.value !== "custom";
-      if (!source.value || !destination.value) {
+      const from = source.value(), to = destination.value();
+      if (!from || !to) {
         preview.textContent = quick ? `New rules go at position ${data.rules.length + 1}. First match wins.` : "";
         return;
       }
-      const direction = `${firewallAction(decision.value)} ${source.selectedOptions[0]?.text} → ${destination.selectedOptions[0]?.text}`;
-      const covers = (previous, selected) => endpointKey(previous) === selected || (previous.type === "any" && selected !== "wan:");
+      const covers = (previous, selected) => (previous.type === selected.type && selected.ids.every(id => previous.ids.includes(id)))
+        || (previous.type === "any" && selected.type !== "wan");
       const earlier = quick && data.rules.find(other => other.enabled &&
-        covers(other.source, source.value) && covers(other.destination, destination.value) &&
+        covers(other.source, from) && covers(other.destination, to) &&
         (other.service.type === "any" || other.service.serviceId === service.value));
       preview.textContent = quick
-        ? `${direction} · Position ${data.rules.length + 1}${earlier ? ` · Matched first by “${earlier.name}”` : " · First match wins"}`
-        : direction;
+        ? `${direction(from, to)} · Position ${data.rules.length + 1}${earlier ? ` · Matched first by “${earlier.name}”` : " · First match wins"}`
+        : direction(from, to);
     };
-    [source, destination, decision, service].forEach(input => input.addEventListener("change", update));
+    [source.field, destination.field, decision, service].forEach(input => input.addEventListener("change", update));
     update();
     const newService = firewallButton("+ New custom service", () => editService(null, id => {
       service.replaceChildren(...serviceOptions().map(([key, label]) => h("option", { value: key }, label)));
@@ -196,21 +266,21 @@ function firewallPolicyEditor(root, data, section, advanced, encodedDevice) {
     }));
     const form = h("div", { class: "grid" },
       quick ? null : firewallField("Rule name", name),
-      h("div", { class: "firewall-rule-fields" }, firewallField("Source", source), firewallField("Action", decision),
-        firewallField("Destination", destination), firewallField("Service", service)),
+      h("div", { class: "firewall-rule-fields" }, source.field, firewallField("Action", decision), destination.field, firewallField("Service", service)),
       inlineFields,
       quick ? null : h("div", { class: "firewall-checks" }, h("label", {}, enabled, " Enabled"), h("label", {}, log, " Log matches")),
       h("div", { class: "firewall-form-foot" }, preview, newService));
-    return { form, source, value() {
-      if (!source.value || !destination.value) throw new Error("Choose a source and destination.");
+    return { form, source: source.input, value() {
+      const from = source.value(), to = destination.value();
+      if (!from || !to) throw new Error("Choose a source and destination.");
       const type = service.value;
       if (!type) throw new Error("Choose a service.");
       return {
         ...(rule?.id ? { id: rule.id } : {}),
-        name: name.value.trim() || `${firewallAction(decision.value)} ${source.selectedOptions[0].text} → ${destination.selectedOptions[0].text}`,
+        name: name.value.trim() || direction(from, to).slice(0, 100),
         enabled: enabled.checked, log: log.checked, action: decision.value,
-        source: endpointValue(source.value), destination: endpointValue(destination.value),
-        service: type === "any" ? { type } : type === "custom" ? { type, entries: [inline.value()] } :
+        source: from, destination: to,
+        service: type === "any" ? { type } : type === "custom" ? { type, entries: quick ? [inline.value()] : inline.value() } :
           { type: "serviceObject", serviceId: type },
       };
     } };
@@ -285,9 +355,9 @@ function firewallPolicyEditor(root, data, section, advanced, encodedDevice) {
     };
     const rows = data.rules.map((rule, index) => {
       const applied = data.appliedRules.find(r => r.id === rule.id);
-      const pending = JSON.stringify(applied) !== JSON.stringify(rule) || data.appliedRules.indexOf(applied) !== index ||
-        (rule.service.serviceId && JSON.stringify(data.services.find(s => s.id === rule.service.serviceId)) !==
-          JSON.stringify(data.appliedServices.find(s => s.id === rule.service.serviceId)));
+      const pending = firewallFingerprint(applied) !== firewallFingerprint(rule) || data.appliedRules.indexOf(applied) !== index ||
+        (rule.service.serviceId && firewallFingerprint(data.services.find(s => s.id === rule.service.serviceId)) !==
+          firewallFingerprint(data.appliedServices.find(s => s.id === rule.service.serviceId)));
       const name = rule.name;
       const up = `firewall-${rule.id}-up`, down = `firewall-${rule.id}-down`;
       const moveButton = (label, delta, id, disabled, nextDisabled) => firewallButton(delta < 0 ? "↑" : "↓",
@@ -324,6 +394,8 @@ function firewallPolicyEditor(root, data, section, advanced, encodedDevice) {
           }, { "aria-label": `Delete ${name}` }))));
     });
     return card("Firewall Rules", firewallButton("New rule", () => editRule()),
+      data.legacyMedia && !data.mediaMigrated ? h("div", { class: "card-actions" },
+        firewallButton("Preview media migration", previewMigration)) : null,
       rows.length ? h("div", { class: "table-wrap" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Order", "Enabled", "Name", "Source", "Destination", "Service", "Action", "Actions"].map(label => h("th", { scope: "col" }, label)))),
         h("tbody", {}, rows))) : h("div", { class: "empty" }, "No firewall rules."));
