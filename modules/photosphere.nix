@@ -51,9 +51,11 @@ in
 
   # Cockpit's own menu, trimmed to what HeliOS doesn't cover (Logs, Services, Terminal).
   # Hidden pages still open by URL. Keys come from each package's manifest.json.
-  environment.etc."cockpit/systemd.override.json".text = builtins.toJSON { menu.index = null; };   # Overview
-  environment.etc."cockpit/users.override.json".text = builtins.toJSON { menu.index = null; };     # Accounts
-  environment.etc."cockpit/kdump.override.json".text = builtins.toJSON { tools.index = null; };    # Kernel dump
+  # Cockpit's bridge reads overrides from $XDG_CONFIG_DIRS/cockpit, and NixOS
+  # sessions set that to /etc/xdg:... (not /etc), so they go under /etc/xdg.
+  environment.etc."xdg/cockpit/systemd.override.json".text = builtins.toJSON { menu.index = null; };   # Overview
+  environment.etc."xdg/cockpit/users.override.json".text = builtins.toJSON { menu.index = null; };     # Accounts
+  environment.etc."xdg/cockpit/kdump.override.json".text = builtins.toJSON { tools.index = null; };    # Kernel dump
   # HeliOS colours and name in Cockpit's shell and sign-in page (served without
   # sign-in, so nothing private goes here)
   environment.etc."cockpit/branding/apple-touch-icon.png".source = ../pkgs/photosphere/helios-icon.png;
