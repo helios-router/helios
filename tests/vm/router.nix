@@ -67,6 +67,9 @@ let common = import ./common.nix; in
         router.fail("ip link show eth1")
         router.succeed("ip -d link show wan | grep -q 'vlan protocol 802.1Q id 10'")
         router.succeed("ip link show wan | grep -q 'wan@trunk0'")
+        # The modem's MAC binding must survive layout changes: wan uses the trunk NIC's
+        mac = lambda i: router.succeed(f"cat /sys/class/net/{i}/address").strip()
+        assert mac("wan") == mac("trunk0"), f"wan MAC {mac('wan')} != trunk0 MAC {mac('trunk0')}"
         wan_ip = lease(router, "wan", "192.0.2")
         print(f"router WAN lease: {wan_ip}")
 

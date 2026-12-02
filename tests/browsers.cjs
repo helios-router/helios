@@ -26,6 +26,27 @@ const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "notifications"]
 // Phones: the bottom bar has the first four; the rest are under More
 const MORE = ["remote", "traffic", "notifications"];
 
+// HeliOS updates (Advanced): check → read the changelog → install → confirm window → keep
+async function checkUpdate(page) {
+  await page.goto(url + "#advanced");
+  const mode = page.locator('#category-mode button[data-mode="advanced"]');
+  if (await mode.getAttribute("aria-pressed") !== "true") await mode.click();
+  const updates = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "HeliOS updates", exact: true }) });
+  await updates.getByText("Never", { exact: true }).waitFor();
+  await updates.getByRole("button", { name: "Check for updates", exact: true }).click();
+  await updates.getByText("What's new", { exact: true }).waitFor();
+  await updates.getByText(/same two-minute confirm-or-rollback window/).waitFor();
+  await updates.getByRole("button", { name: "Install update", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /^Install HeliOS 9d3b7a1/ });
+  await dialog.getByRole("button", { name: "Install update", exact: true }).click();
+  const applying = page.getByRole("dialog", { name: "Updating HeliOS" });
+  await applying.getByRole("heading", { name: "Updating HeliOS", exact: true }).waitFor();
+  await applying.getByRole("button", { name: "Keep update", exact: true }).click();
+  await applying.waitFor({ state: "detached" });
+  await updates.getByText("Up to date", { exact: true }).waitFor();
+  if (await updates.getByRole("button", { name: "Install update" }).count()) throw new Error("Install update still offered after confirming");
+}
+
 async function checkFirewall(page, size) {
   const button = name => page.getByRole("button", { name, exact: true });
   const heading = name => page.getByRole("heading", { name, exact: true });
@@ -390,6 +411,7 @@ async function run(engine, size) {
     await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
   } catch (error) { fail(`category navigation: ${error.message}`); }
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
+  await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
   await browser.close();
   return res;

@@ -20,6 +20,15 @@ let
   useBridge = bridged != [ ];
   wanVlan = cfg.interfaces.wanVlan;
   wanOnTrunk = wanPort == null;           # modem behind the switch, as a VLAN on the trunk
+  # A VLAN takes its parent's MAC, and networkd gives a bridge its own made-up
+  # one, so moving wan between trunk0 and lan0 changed the MAC the modem sees, and
+  # a cable modem stays bound to the old one until it is power-cycled. Pin it: the
+  # trunk NIC's MAC on both layouts (or helios.interfaces.wanMac). lan0 takes the
+  # trunk NIC's MAC too, so the LAN gateways keep theirs across layouts as well.
+  trunkMac = lib.toLower cfg.interfaces.trunkMac;
+  wanMac = if cfg.interfaces.wanMac != null then lib.toLower cfg.interfaces.wanMac
+    else if wanOnTrunk then trunkMac else null;
+  macLink = mac: lib.optionalAttrs (mac != null) { MACAddress = mac; };
   vlanIds = map I.vlanOf (lib.attrNames lans);
   tagged = ids: map (id: { VLAN = id; }) ids;
   portVlans = p:
@@ -30,6 +39,9 @@ let
   portLink = p:
     if p.match ? mac then { matchConfig.PermanentMACAddress = lib.toLower p.match.mac; linkConfig.Name = I.portIface p; }
     else { matchConfig.OriginalName = p.match.name; linkConfig.Name = I.portIface p; };
+  # A router port mapped as WAN keeps its own MAC unless wanMac pins another
+  portLinkFor = p: lib.recursiveUpdate (portLink p)
+    (lib.optionalAttrs (p.mode == "wan") { linkConfig = macLink wanMac; });
 in
 {
   networking.hostName = cfg.hostName;
@@ -64,15 +76,15 @@ in
     // lib.optionalAttrs hasRescue {
       "10-rescue" = { matchConfig.PermanentMACAddress = cfg.interfaces.rescueMac; linkConfig.Name = "rescue0"; };
     }
-    // lib.listToAttrs (map (p: lib.nameValuePair "11-port-${I.portIface p}" (portLink p)) ports);
+    // lib.listToAttrs (map (p: lib.nameValuePair "11-port-${I.portIface p}" (portLinkFor p)) ports);
 
   systemd.network.netdevs =
     lib.optionalAttrs wanOnTrunk {
-      "20-wan" = { netdevConfig = { Kind = "vlan"; Name = "wan"; }; vlanConfig.Id = wanVlan; };
+      "20-wan" = { netdevConfig = { Kind = "vlan"; Name = "wan"; MACAddress = wanMac; }; vlanConfig.Id = wanVlan; };
     }
     // lib.optionalAttrs useBridge {
       "15-lan0" = {
-        netdevConfig = { Kind = "bridge"; Name = "lan0"; };
+        netdevConfig = { Kind = "bridge"; Name = "lan0"; MACAddress = trunkMac; };
         bridgeConfig = { VLANFiltering = true; DefaultPVID = "none"; STP = false; };
       };
     }
@@ -103,7 +115,9 @@ in
         networkConfig = { DHCP = "yes"; IPv6AcceptRA = true; KeepConfiguration = "dynamic-on-stop"; };
         dhcpV4Config.SendRelease = false;
         dhcpV6Config = { WithoutRA = "solicit"; PrefixDelegationHint = "::/56"; SendRelease = false; };
-        linkConfig.RequiredForOnline = "routable";
+        # Also set here: networkd applies a .network's MAC to a link that already
+        # exists, which the netdev's doesn't (an upgrade or an apply keeps wan)
+        linkConfig = { RequiredForOnline = "routable"; } // macLink wanMac;
       };
     }
     // lib.optionalAttrs useBridge {
@@ -113,7 +127,7 @@ in
         vlan = lib.optional wanOnTrunk "wan" ++ lib.attrNames lans;
         bridgeVLANs = tagged (vlanIds ++ lib.optional wanOnTrunk wanVlan);
         networkConfig = { LinkLocalAddressing = "no"; ConfigureWithoutCarrier = true; };
-        linkConfig.RequiredForOnline = "carrier";
+        linkConfig = { RequiredForOnline = "carrier"; MACAddress = trunkMac; };
       };
     }
     // lib.listToAttrs (map (p: lib.nameValuePair "32-port-${I.portIface p}" {
@@ -197,7 +211,7 @@ in
 
   # git: /etc/nixos is a git flake (nix needs git to read it, also for manual updates)
   environment.systemPackages = with pkgs; [ tcpdump nftables ethtool dnsutils wakeonlan git ];
-  # The update instructions use `nix flake update helios`
+  # helios-ctl update runs `nix flake update helios`
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
   # NTP for the LAN

@@ -898,6 +898,126 @@ class HeliosCtl(unittest.TestCase):
         self.assertNotIn("ceres", {d["name"] for d in load_json(os.path.join(self.cfg, "state.json"))["devices"]})
         self.assertEqual(self.helios("apply-status")["apply"]["state"], "rolledback")
 
+    # ---------------------------------------------------------- helios-ctl update
+    OLD_REV, NEW_REV = "a" * 40, "b" * 40
+
+    def setup_update(self, new=True):
+        def lock(rev):
+            return {"version": 7, "root": "root", "nodes": {
+                "root": {"inputs": {"helios": "helios", "nixpkgs": "nixpkgs"}},
+                "nixpkgs": {"locked": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "rev": "c" * 40}},
+                "helios": {"locked": {"type": "github", "owner": "helios-router", "repo": "helios", "rev": rev,
+                                      "lastModified": 1764633600}, "inputs": {"nixpkgs": ["nixpkgs"]}}}}
+        self.lock_path = os.path.join(self.cfg, "flake.lock")
+        write_json(self.lock_path, lock(self.OLD_REV))
+        self.old_lock = read_file(self.lock_path)
+        new_lock = os.path.join(self.tmp, "new-flake.lock")
+        write_json(new_lock, lock(self.NEW_REV))
+        self.new_lock = read_file(new_lock)
+        src = os.path.join(self.tmp, "src")
+        moved = "- Remote access is IPv4-only inside the container too.\n  Before, clients' IPv6 could pass.\n"
+        for rev, text in ((self.OLD_REV, "# Changelog\n\n## [Unreleased]\n\n### Fixed\n" + moved),
+                          (self.NEW_REV, "# Changelog\n\n## [Unreleased]\n\n### Added\n- `helios-ctl update` keeps the\n"
+                           "  confirm window.\n\n## [0.1.0] - 2026-12-01\n\n### Fixed\n" + moved)):
+            os.makedirs(os.path.join(src, rev))
+            write_file(os.path.join(src, rev, "CHANGELOG.md"), text)
+        profile = os.path.join(self.tmp, "profile")
+        os.makedirs(os.path.join(profile, "bin"))
+        stc = os.path.join(profile, "bin", "switch-to-configuration")
+        write_file(stc, '#!/bin/sh\necho "switch-to-configuration $*" >> "$STUB_LOG"\n')
+        os.chmod(stc, 0o700)
+        self.env.update(STUB_NIX_SRC=src, HELIOS_SYSTEM_PROFILE=profile)
+        if new:
+            self.env["STUB_NIX_NEW_LOCK"] = new_lock
+
+    def committed_lock(self):
+        return subprocess.run(["git", "-C", self.cfg, "show", "HEAD:flake.lock"], capture_output=True, text=True).stdout
+
+    def test_update_check_lists_new_changelog_entries_and_keeps_the_lock(self):
+        self.setup_update()
+        r = self.helios("update", "--check")
+        self.assertEqual(r["current"]["rev"], self.OLD_REV)
+        self.assertEqual(r["available"]["rev"], self.NEW_REV)
+        # only the new entry: the one that moved from Unreleased to 0.1.0 isn't news
+        self.assertEqual(r["entries"], [{"release": "Unreleased", "section": "Added",
+                                         "text": "`helios-ctl update` keeps the confirm window."}])
+        self.assertNotIn("lock", r)
+        self.assertEqual(read_file(self.lock_path), self.old_lock)   # nothing installed by a check
+        self.assertIn("nix flake update helios", self.stub_log())
+        status = self.helios("update-status")
+        self.assertTrue(status["supported"])
+        self.assertEqual(status["available"]["rev"], self.NEW_REV)
+        self.assertEqual(len(status["entries"]), 1)
+
+    def test_update_is_tested_then_made_the_boot_default_on_confirm(self):
+        self.setup_update()
+        self.helios("update", "--check")
+        r = self.helios("update", "--rev", self.NEW_REV[:7])
+        self.assertEqual(r["changes"], ["Update HeliOS aaaaaaa → bbbbbbb"])
+        self.wait_apply("confirm")
+        self.assertEqual(read_file(self.lock_path), self.new_lock)
+        self.assertEqual(self.committed_lock(), self.old_lock)
+        log = self.stub_log()
+        self.assertIn("nixos-rebuild test", log)
+        self.assertNotIn("nixos-rebuild boot", log)                 # still boots the old HeliOS
+        self.assertNotIn("nixos-rebuild switch", log)
+        self.assertIn("already confirm", self.helios("apply-start", ok=False)["error"])
+        self.helios("confirm")
+        self.assertIn("nixos-rebuild boot", self.stub_log())
+        self.assertEqual(self.committed_lock(), self.new_lock)
+        self.assertEqual(self.helios("history")["commits"][0]["subject"], "Update HeliOS aaaaaaa → bbbbbbb")
+        self.assertEqual(self.helios("apply-status")["apply"]["state"], "done")
+        self.assertIsNone(self.helios("update-status").get("available"))
+        # a later settings apply is an ordinary switch again
+        self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        self.helios("confirm")
+        self.assertIn("nixos-rebuild switch", self.stub_log())
+
+    def test_unconfirmed_update_switches_back_and_restores_the_lock(self):
+        self.setup_update()
+        self.helios("update")                      # checks by itself when nothing was reviewed
+        self.wait_apply("confirm")
+        self.helios("rollback", "--auto")
+        log = self.stub_log()
+        self.assertIn("switch-to-configuration test", log)
+        self.assertNotIn("--rollback", log)        # the boot default is still the old HeliOS
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        self.assertEqual(self.committed_lock(), self.old_lock)
+        st = self.helios("apply-status")["apply"]
+        self.assertEqual((st["state"], st["message"]), ("rolledback", "Update rolled back automatically"))
+        self.assertIn("nothing waiting", self.helios("confirm", ok=False)["error"])
+
+    def test_update_refusals_and_failures_leave_the_router_as_it_was(self):
+        self.setup_update(new=False)
+        r = self.helios("update")
+        self.assertEqual(r["state"], "current")
+        self.assertIsNone(r["available"])
+        self.env["STUB_NIX_FAIL"] = "1"
+        self.assertIn("Could not resolve host", self.helios("update", "--check", ok=False)["error"])
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        del self.env["STUB_NIX_FAIL"]
+        self.env["STUB_NIX_NEW_LOCK"] = os.path.join(self.tmp, "new-flake.lock")
+        self.helios("update", "--check")
+        self.assertIn("not the one you reviewed", self.helios("update", "--rev", "1234567", ok=False)["error"])
+        self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
+        self.assertIn("pending settings", self.helios("update", ok=False)["error"])
+        self.helios("discard")
+        write_file(self.lock_path, self.old_lock + " ")
+        self.assertIn("aren't committed", self.helios("update", "--check", ok=False)["error"])
+        write_file(self.lock_path, self.old_lock)
+        self.env["STUB_FAIL"] = "1"
+        self.helios("update")
+        st = self.wait_apply("failed")
+        self.assertEqual(st["message"], "Update failed — see log")
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        self.assertNotIn("switch-to-configuration", self.stub_log())
+
+    def test_update_without_a_helios_flake_input_is_refused(self):
+        self.assertFalse(self.helios("update-status")["supported"])
+        self.assertIn("no flake.lock", self.helios("update", "--check", ok=False)["error"])
+
     def test_block_is_instant_and_committed(self):
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
         self.helios("apply-start")

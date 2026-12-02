@@ -1,6 +1,6 @@
 # Advanced tab
 
-Administration and settings most people never need. This section is under the System tab and is only visible in Advanced mode (the Basic/Advanced switch, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Podman, Maintenance, AI log triage (only while that service is on), System, Drivers, Security scan. The Backups card lives on [History](Page-History).
+Administration and settings most people never need. This section is under the System tab and is only visible in Advanced mode (the Basic/Advanced switch, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Podman, HeliOS updates, Maintenance, AI log triage (only while that service is on), System, Drivers, Security scan. The Backups card lives on [History](Page-History).
 
 ## Admin account card
 
@@ -95,6 +95,23 @@ See the status, image, CPU and memory of the HeliOS-managed Podman containers, i
 **Restart** requests an immediate systemd restart for CUPS or an AdGuard instance. Restarting an AdGuard instance briefly interrupts DNS for networks using it.
 
 Under **Optional containers**, choose On, Off, or Follow site.nix for CUPS and log-watcher. Use [DNS & filtering](Page-Filtering) to create DNS Profiles and open active AdGuard instances. Assign profiles to VLANs in [Networks](Page-Networks).
+
+## HeliOS updates card
+
+Header: **Update available** (yellow), **Up to date** after a check, or nothing before the first check.
+
+| Item | Meaning |
+|---|---|
+| Running | The HeliOS revision `flake.lock` pins, and its date. |
+| Available | After a check that found something: the newest revision and its date. |
+| Last checked | When **Check for updates** last ran, or "Never". |
+| What's new | The CHANGELOG.md entries added since your revision, grouped by release and section. |
+| **Check for updates** | Fetches the newest HeliOS (`helios-ctl update --check`). Installs nothing. |
+| **Install update** | Confirms, then installs exactly the revision shown (`helios-ctl update --rev …`) and opens the Updating HeliOS dialog. Disabled while settings changes are pending or an apply is running. |
+
+The dialog works like Apply: the update runs at once, but the router keeps booting the old HeliOS until you press **Keep update**. **Revert now**, or two minutes without a confirm, switches back. See [Updates and Security](Updates-and-Security#how-an-update-is-applied).
+
+If `flake.lock` has no `helios` input (a non-flake setup), the card says the router is updated by hand.
 
 ## Maintenance card
 
@@ -191,9 +208,10 @@ Result of the weekly vulnerability scan (if the service is on): total findings, 
 
 ## Under the hood
 
-- `pkgs/photosphere/photosphere.js:2316-2362`: `viewAdvanced()`; `:2203-2314` `accountCard`, `currentCodeDialog`, `passwordDialog`, `totpSetup`, `recoveryDialog`; `:1952-1974` `servicesCard`; `:1978-2052` `logwatchCard`; `:2082-2102` `maintenanceCard`; `:1297-1327` Drivers and Security cards.
+- `pkgs/photosphere/photosphere.js:2316-2362`: `viewAdvanced()`; `:2203-2314` `accountCard`, `currentCodeDialog`, `passwordDialog`, `totpSetup`, `recoveryDialog`; `:1952-1974` `servicesCard`; `:1978-2052` `logwatchCard`; `maintenanceCard`; `updateCard` (HeliOS updates); `:1297-1327` Drivers and Security cards.
 - `pkgs/helios-ctl.py:4315-4528`: `account`, `account-password`, `account-2fa-begin`, `account-2fa-enable`, `account-2fa-disable`; `modules/airlock.nix:34-50` (Cockpit PAM with `pam_google_authenticator`).
 - `pkgs/services.json`: service catalog. `pkgs/helios-ctl.py:1517-1572`: `services`, `service-set`; `modules/options.nix:11-21` defaults.
+- `pkgs/helios-ctl.py`: `update`, `update-status` and the update branches of `apply-run`, `confirm` and `rollback` (`update_run`, `update_confirm`, `update_rollback`).
 - `pkgs/helios-ctl.py:1069-1170`: reboot status, `maintenance-set`, `reboot`, `reboot-window`, `reboot-check`; `modules/recovery.nix:47-93`.
 - `pkgs/helios-ctl.py:1244-1510`: AI log triage commands; `pkgs/logwatch-models.json` (presets, defaults); `pkgs/logwatch.sh`; `modules/discovery.nix`.
 - `pkgs/helios-ctl.py:2863-2900` `driver-set`; `:3300-3330` `vulnix-report`; `modules/rosetta.nix:153-175`.

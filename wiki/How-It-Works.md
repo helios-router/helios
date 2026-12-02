@@ -98,7 +98,8 @@ Per device in `state.json`: `media` marks a TV or similar, `mediaServer` (`tcp`,
 4. If the rebuild fails, the file is unstaged, nothing on the router changed and your edits stay pending.
 5. If it succeeds, `helios-ctl` syncs AdGuard client profiles, cleans up removed printers, then starts a 120 second timer (`helios-autorollback`).
 6. **Keep changes** commits `state.json` to git (message summarises the changes) and stops the timer. **Revert now**, or no confirmation within 120 seconds, runs `nixos-rebuild switch --rollback`, restores `state.json` from git and re-syncs AdGuard.
-7. [History](Page-History) lists the git commits; Restore loads an older `state.json` as a new pending change. Backups and pauses are commits too.
+7. A HeliOS update (`helios-ctl update`) uses the same window with `nixos-rebuild test` instead of `switch`, so the old HeliOS stays the boot default until **Keep update** runs `nixos-rebuild boot` and commits `flake.lock`. See [Updates and Security](Updates-and-Security#how-an-update-is-applied).
+8. [History](Page-History) lists the git commits; Restore loads an older `state.json` as a new pending change. Backups and pauses are commits too.
 
 Not everything goes through a rebuild:
 
