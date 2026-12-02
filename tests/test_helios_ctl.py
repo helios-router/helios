@@ -60,6 +60,8 @@ AllowedIPs = 0.0.0.0/0
 
 ADGUARD = {"clients": [], "calls": []}
 NTFY = {"posts": []}
+# Cloudflare's token check (helios-ctl gate-dns-token): status code and JSON answer
+CLOUDFLARE = {"status": 200, "body": {"success": True, "result": {"status": "active"}}, "auth": None}
 
 
 class AG(BaseHTTPRequestHandler):
@@ -74,6 +76,14 @@ class AG(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
+        if self.path == "/client/v4/user/tokens/verify":
+            CLOUDFLARE["auth"] = self.headers.get("Authorization")
+            b = json.dumps(CLOUDFLARE["body"]).encode()
+            self.send_response(CLOUDFLARE["status"])
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b)
+            return
         if "/json" in self.path:
             msgs = [p for p in NTFY["posts"] if self.path.startswith("/" + p["topic"] + "/")]
             body = "\n".join(json.dumps({"event": "message", "time": 1764000000 + i, "title": m["title"], "message": m["body"], "priority": 3})
@@ -146,7 +156,10 @@ class HeliosCtl(unittest.TestCase):
                         "ownDomain": None, "dnsProvider": "cloudflare", "credName": "helios-dns-token",
                         "dnsCred": os.path.join(self.tmp, "gate", "dns-token.cred"), "tlsLink": os.path.join(self.tmp, "gate", "tls.caddy"),
                         "tlsMode": os.path.join(self.tmp, "gate", "tls-mode"), "tlsInternal": os.path.join(gate, "tls-internal.caddy"),
-                        "tlsAcme": os.path.join(gate, "tls-acme.caddy"), "acmeCert": os.path.join(gate, "le.crt")}
+                        "tlsAcme": os.path.join(gate, "tls-acme.caddy"), "acmeCert": os.path.join(gate, "le.crt"),
+                        "acmeEmail": None, "sources": {"domain": None, "dnsProvider": None, "acmeEmail": None},
+                        "caddyCerts": os.path.join(self.tmp, "caddy-certs"), "codeNotification": "code",
+                        "codeNotifiedFile": os.path.join(self.data, "gate-code-notified")}
         self.conf_path = os.path.join(self.tmp, "config.json")
         write_json(self.conf_path, conf)
         with open(os.path.join(self.cfg, "configuration.nix"), "w") as f:
@@ -186,7 +199,9 @@ class HeliosCtl(unittest.TestCase):
         self.env = dict(os.environ, HELIOS_CONFIG=self.conf_path, HELIOS_DATA_DIR=self.data, HELIOS_FAKE_ROOT=self.fake,
                         HELIOS_NO_SYSTEMD="1", HELIOS_REBUILD=os.path.join(STUBS, "nixos-rebuild"),
                         PATH=STUBS + ":" + os.environ["PATH"], HELIOS_UPS_SPOOL=os.path.join(self.tmp, "spool"), STUB_LOG=os.path.join(self.tmp, "stub.log"),
-                        STUB_AUTHELIA_DB=os.path.join(self.tmp, "authelia-db.json"))
+                        STUB_AUTHELIA_DB=os.path.join(self.tmp, "authelia-db.json"),
+                        HELIOS_CLOUDFLARE_API=f"http://127.0.0.1:{self.srv.server_port}/client/v4")
+        CLOUDFLARE.update(status=200, body={"success": True, "result": {"status": "active"}}, auth=None)
 
     def tearDown(self):
         shutil.rmtree(self.tmp)
@@ -2510,7 +2525,7 @@ class HeliosCtl(unittest.TestCase):
         self.set_shadow("old-password-123")
         pw = {"current": "old-password-123"}
         fake = "fake-dns-token-for-tests-only-000000"   # not a real token format, so secret scanning leaves it alone
-        self.assertIn("helios.gate.domain", self.helios("gate-dns-token", stdin=json.dumps({**pw, "token": fake}), ok=False)["error"])
+        self.assertIn("Your own name", self.helios("gate-dns-token", stdin=json.dumps({**pw, "token": fake}), ok=False)["error"])
         self.assertEqual(self.gate_state()["certificate"]["issuer"], "router")
         self.gate_conf(ownDomain="helios.example.com", dnsProvider="desec")
         cert = self.gate_state()["certificate"]
@@ -2541,6 +2556,229 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual(read_file(cred), "ENC(helios-dns-token):")
         self.assertEqual(os.readlink(os.path.join(self.tmp, "gate", "tls.caddy")), os.path.join(self.tmp, "authelia", "tls-internal.caddy"))
         self.assertFalse(self.gate_state()["certificate"]["tokenSet"])
+
+
+    # ------------------------------------------------ the sign-in page's own name
+    def test_gate_domain_saved_in_state_and_validated(self):
+        state = lambda: load_json(os.path.join(self.cfg, "state.json"))
+        r = self.helios("gate-domain", "--domain", " Gate.Example.com. ", "--provider", "cloudflare", "--email", "me@example.org")
+        self.assertTrue(r["changed"] and r["dirty"])
+        self.assertEqual(state()["gate"], {"domain": "gate.example.com", "dnsProvider": "cloudflare", "acmeEmail": "me@example.org"})
+        self.assertIn("Passkey sign-in name: gate.example.com (cloudflare)", self.helios("pending")["changes"])
+        name = self.gate_state()["name"]
+        self.assertEqual(name["saved"]["domain"], "gate.example.com")
+        self.assertIsNone(name["applied"]["domain"])            # not applied yet: config.json says so
+        self.assertEqual(name["readOnly"], [])
+        # Saving the same again changes nothing
+        self.assertFalse(self.helios("gate-domain", "--domain", "gate.example.com", "--provider", "cloudflare",
+                                     "--email", "me@example.org")["changed"])
+        before = read_file(os.path.join(self.cfg, "state.json"))
+        bad_names = ["bad_name.example.com", "-x.example.com", "x-.example.com", "example", "a..b.com", "x.example.c0m",
+                     "x.example.com; rm -rf /", "x.example.com\nother", "../../etc.example.com", "éx.example.com",
+                     ("a" * 63 + ".") * 4 + "com", "x" * 64 + ".example.com", "--domain", ""]
+        for bad in bad_names:
+            r = self.helios("gate-domain", "--confirm-rename", f"--domain={bad}", "--provider", "cloudflare", ok=False)
+            self.assertFalse(r["ok"], bad)
+        for args in (["--provider", "route53"], ["--provider", "Cloudflare "], []):
+            self.assertFalse(self.helios("gate-domain", "--confirm-rename", "--domain", "gate.example.com", *args, ok=False)["ok"], args)
+        for bad in ("not-an-email", "a@b", "a b@example.com", "x@exa\nmple.com", "<x>@example.com"):
+            r = self.helios("gate-domain", "--domain", "gate.example.com", "--provider", "desec", f"--email={bad}", ok=False)
+            self.assertIn("e-mail", r["error"], bad)
+        self.assertFalse(self.helios("gate-domain", "--clear", "--domain", "x.example.com", ok=False)["ok"])
+        self.assertEqual(read_file(os.path.join(self.cfg, "state.json")), before)   # nothing invalid got written
+
+    def test_gate_status_without_state_file(self):
+        os.remove(os.path.join(self.cfg, "state.json"))
+        r = self.gate_state()
+        self.assertIsNone(r["name"]["saved"]["domain"])
+        self.assertEqual(r["name"]["readOnly"], [])
+
+    def test_gate_domain_rename_needs_confirmation(self):
+        self.helios("gate-domain", "--domain", "gate.example.com", "--provider", "desec")
+        # Provider and e-mail aren't a rename
+        self.helios("gate-domain", "--domain", "gate.example.com", "--provider", "cloudflare", "--email", "a@example.org")
+        r = self.helios("gate-domain", "--domain", "new.example.com", "--provider", "cloudflare", ok=False)
+        self.assertEqual((r["confirm"], r["from"], r["to"]), ("rename", "gate.example.com", "new.example.com"))
+        self.assertIn("registering again", r["error"])
+        self.assertEqual(load_json(os.path.join(self.cfg, "state.json"))["gate"]["domain"], "gate.example.com")
+        self.helios("gate-domain", "--domain", "new.example.com", "--provider", "cloudflare", "--confirm-rename")
+        self.assertEqual(load_json(os.path.join(self.cfg, "state.json"))["gate"]["domain"], "new.example.com")
+        # The applied name counts too (here from an earlier apply)
+        self.gate_conf(ownDomain="new.example.com", dnsProvider="cloudflare", sources={"domain": "state", "dnsProvider": "state", "acmeEmail": None})
+        self.assertEqual(self.helios("gate-domain", "--clear", ok=False)["confirm"], "rename")
+        self.helios("gate-domain", "--clear", "--confirm-rename")
+        self.assertNotIn("gate", load_json(os.path.join(self.cfg, "state.json")))
+
+    def test_gate_domain_site_nix_values_are_read_only(self):
+        self.gate_conf(ownDomain="site.example.com", dnsProvider="desec", acmeEmail=None,
+                       sources={"domain": "site", "dnsProvider": "site", "acmeEmail": None})
+        name = self.gate_state()["name"]
+        self.assertEqual(name["readOnly"], ["dnsProvider", "domain"])
+        self.assertEqual((name["site"]["domain"], name["site"]["dnsProvider"]), ("site.example.com", "desec"))
+        r = self.helios("gate-domain", "--domain", "other.example.com", "--provider", "desec", "--confirm-rename", ok=False)
+        self.assertIn("helios.gate.domain is set in site.nix", r["error"])
+        self.assertIn("helios.gate.acme.dnsProvider", self.helios("gate-domain", "--provider", "cloudflare", ok=False)["error"])
+        self.assertIn("site.nix", self.helios("gate-domain", "--clear", "--confirm-rename", ok=False)["error"])
+        # What site.nix leaves open can still be set here; the site values aren't copied into state.json
+        self.helios("gate-domain", "--email", "admin@example.org")
+        self.assertEqual(load_json(os.path.join(self.cfg, "state.json"))["gate"], {"acmeEmail": "admin@example.org"})
+        self.helios("gate-domain", "--domain", "site.example.com", "--provider", "desec", "--email", "admin@example.org")
+
+    def test_gate_domain_patterns_match_the_nix_option(self):
+        nix = read_file(os.path.join(HERE, "..", "modules", "options.nix"))
+        import importlib.util
+        saved = dict(os.environ)
+        os.environ["HELIOS_CONFIG"] = self.conf_path
+        try:
+            spec = importlib.util.spec_from_file_location("helios_ctl_mod", CTL)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        self.assertEqual(re.search(r'gateDomainRegex = "([^"]+)";', nix).group(1), mod.GATE_DOMAIN_RE.pattern)
+        self.assertEqual(re.search(r'gateEmailRegex = "([^"]+)";', nix).group(1), mod.GATE_EMAIL_RE.pattern)
+
+    def test_gate_dns_token_cloudflare_check_and_stale_certificates(self):
+        self.set_shadow("old-password-123")
+        pw = {"current": "old-password-123"}
+        fake = "fake-dns-token-for-tests-only-000001"
+        self.assertIn("Your own name", self.helios("gate-dns-token", stdin=json.dumps({**pw, "token": fake}), ok=False)["error"])
+        self.gate_conf(ownDomain="helios.example.com", dnsProvider="cloudflare")
+        os.makedirs(os.path.join(self.tmp, "gate"), exist_ok=True)
+        certs = os.path.join(self.tmp, "caddy-certs")
+        local = os.path.join(certs, "local", "helios.example.com")
+        le = os.path.join(certs, "acme-v02.api.letsencrypt.org-directory", "helios.example.com")
+        other = os.path.join(certs, "local", "helios.home.arpa")
+        for d in (local, le, other):
+            os.makedirs(d)
+            write_file(os.path.join(d, "x.crt"), "cert")
+        # Cloudflare says no: nothing stored
+        CLOUDFLARE.update(status=401, body={"success": False, "errors": [{"code": 1000, "message": "Invalid API Token"}]})
+        self.assertIn("isn't valid", self.helios("gate-dns-token", stdin=json.dumps({**pw, "token": fake}), ok=False)["error"])
+        self.assertEqual(CLOUDFLARE["auth"], f"Bearer {fake}")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "gate", "dns-token.cred")))
+        # A token that runs out in 8 days: stored, with a warning that stays in the card
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 8 * 86400))
+        CLOUDFLARE.update(status=200, body={"success": True, "result": {"id": "x", "status": "active", "expires_on": soon}})
+        r = self.helios("gate-dns-token", stdin=json.dumps({**pw, "token": fake}))
+        self.assertIn("expires in 8 days", r["warning"])
+        self.assertLess(self.gate_state()["certificate"]["tokenExpires"], time.time() + 9 * 86400)
+        # The router's own certificate for the name is dropped (Caddy would keep using it); others stay
+        self.assertFalse(os.path.exists(local))
+        self.assertTrue(os.path.exists(le) and os.path.exists(other))
+        # No expiry: no warning
+        CLOUDFLARE.update(body={"success": True, "result": {"id": "x", "status": "active"}})
+        r = self.helios("gate-dns-token", stdin=json.dumps({**pw, "token": fake}))
+        self.assertNotIn("warning", r)
+        self.assertIsNone(self.gate_state()["certificate"]["tokenExpires"])
+        # Removing the token drops the Let's Encrypt one instead
+        self.helios("gate-dns-token", stdin=json.dumps({**pw, "token": ""}))
+        self.assertFalse(os.path.exists(le))
+        self.assertTrue(os.path.exists(other))
+
+    def test_gate_certificate_progress_from_caddy_log(self):
+        self.gate_conf(ownDomain="helios.example.com", dnsProvider="desec")
+        os.makedirs(os.path.join(self.tmp, "gate"), exist_ok=True)
+        write_file(os.path.join(self.tmp, "gate", "tls-mode"), "acme\n")
+        log = os.path.join(self.tmp, "caddy.log")
+        write_file(log, "\n".join([
+            json.dumps({"level": "info", "logger": "tls.obtain", "msg": "acquiring lock", "identifier": "helios.example.com"}),
+            json.dumps({"level": "info", "logger": "http.log", "msg": "unrelated"}),
+            json.dumps({"level": "error", "logger": "tls.obtain", "msg": "could not get certificate from issuer",
+                        "identifier": "helios.example.com", "error": "DNS problem: NXDOMAIN"}),
+            json.dumps({"level": "info", "logger": "tls.obtain", "msg": "obtaining", "identifier": "other.example.com"}),
+            "not json"]))
+        self.env["HELIOS_CADDY_LOG"] = log
+        cert = self.gate_state()["certificate"]
+        self.assertEqual(cert["log"], ["info: acquiring lock",
+                                       "error: could not get certificate from issuer: DNS problem: NXDOMAIN"])
+
+    # ------------------------------------------------ one-time codes to the admin topic
+    def gate_mail(self, date, code=None, subject="Confirm your identity"):
+        body = f"----------------------------------------\n\n{code}\n\n----------------------------------------\n" if code else "A second factor was added.\n"
+        return f"Date: {date}\nRecipient: {{admin admin@helios.home.arpa}}\nSubject: {subject}\n\nHi admin,\n\n{body}\nPowered by Authelia\n\n"
+
+    def test_gate_code_notify_sends_once_to_admin_topic(self):
+        d = os.path.join(self.tmp, "authelia")
+        os.makedirs(d, exist_ok=True)
+        notes = os.path.join(d, "notifications.txt")
+        write_file(notes, self.gate_mail("2026-12-02 10:00:00 +0000 UTC", "OLDC0DE1") + self.gate_mail("2026-12-02 10:05:00 +0000 UTC", "ZW4ZRAEN"))
+        r = self.helios("gate-code-notify")
+        self.assertTrue(r["sent"])
+        post = NTFY["posts"][-1]
+        self.assertEqual((post["topic"], post["priority"]), ("corona", "high"))
+        self.assertIn("ZW4ZRAEN", post["body"])
+        self.assertNotIn("OLDC0DE1", post["body"])
+        self.assertIn("admin password", post["body"])                 # also an alert
+        # The same message again (the path unit fires on any write): not sent twice
+        self.assertEqual(self.helios("gate-code-notify")["reason"], "already sent")
+        self.assertEqual(len(NTFY["posts"]), 1)
+        # Other notifications from the sign-in page go out as alerts
+        write_file(notes, read_file(notes) + self.gate_mail("2026-12-02 10:06:00 +0000 UTC", subject="Second Factor Added"))
+        self.assertTrue(self.helios("gate-code-notify")["sent"])
+        self.assertIn("Second Factor Added", NTFY["posts"][-1]["body"])
+        # "alert": no code in the message (a proxy elsewhere terminates TLS)
+        self.gate_conf(codeNotification="alert")
+        write_file(notes, read_file(notes) + self.gate_mail("2026-12-02 10:07:00 +0000 UTC", "SECRET99"))
+        self.assertTrue(self.helios("gate-code-notify")["sent"])
+        self.assertNotIn("SECRET99", NTFY["posts"][-1]["body"])
+        self.assertIn("Show latest code", NTFY["posts"][-1]["body"])
+        self.assertEqual(self.helios("gate-code")["code"], "SECRET99")  # the fallback still shows it
+        # off, or the gate off: nothing
+        self.gate_conf(codeNotification="off")
+        write_file(notes, read_file(notes) + self.gate_mail("2026-12-02 10:08:00 +0000 UTC", "ABCDEF12"))
+        self.assertFalse(self.helios("gate-code-notify")["sent"])
+        self.assertEqual(len(NTFY["posts"]), 3)
+
+    def test_gate_code_parser(self):
+        import importlib.util
+        saved = dict(os.environ)
+        os.environ["HELIOS_CONFIG"] = self.conf_path
+        try:
+            spec = importlib.util.spec_from_file_location("helios_ctl_mod", CTL)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        n = mod.gate_code_parse("")
+        self.assertEqual((n["code"], n["sent"]), (None, None))
+        self.assertIsNone(mod.gate_code_message(n, "code", "router1"))
+        n = mod.gate_code_parse(self.gate_mail("2026-12-02 10:00:00 +0000 UTC m=+1.5", "ABCD1234"))
+        self.assertEqual((n["code"], n["sent"], n["subject"]), ("ABCD1234", "2026-12-02 10:00:00 +0000 UTC m=+1.5", "Confirm your identity"))
+        title, body = mod.gate_code_message(n, "code", "router1")
+        self.assertIn("router1", title)
+        self.assertIn("ABCD1234", body)
+        self.assertNotIn("ABCD1234", mod.gate_code_message(n, "alert", "router1")[1])
+        self.assertIsNone(mod.gate_code_message(n, "off", "router1"))
+        # Words in capitals in the e-mail text aren't codes: only a line on its own
+        n = mod.gate_code_parse(self.gate_mail("2026-12-02 10:00:00 +0000 UTC", subject="IDENTITY VERIFICATION"))
+        self.assertIsNone(n["code"])
+
+    def test_solar_wind_admin_topic_acl(self):
+        self.helios("notify-setup")
+        envf = os.path.join(self.data, "solarwind.env")
+        access = lambda: dict(l.split("=", 1) for l in read_file(envf).splitlines())["NTFY_AUTH_ACCESS"].split(",")
+        self.assertIn("helios:corona:write-only", access())
+        self.assertIn("phone:corona:read-only", access())
+        # Only the router and the admin's phone login: nobody else, nothing wider
+        self.assertEqual(sorted(x for x in access() if ":corona:" in x), ["helios:corona:write-only", "phone:corona:read-only"])
+        self.assertFalse([x for x in access() if x.startswith("*") or x.startswith("everyone")])
+        # A router set up before the admin topic: notify-setup adds just those entries
+        old = [x for x in access() if ":corona:" not in x]
+        lines = [l for l in read_file(envf).splitlines() if not l.startswith("NTFY_AUTH_ACCESS=")]
+        write_file(envf, "\n".join(lines + ["NTFY_AUTH_ACCESS=" + ",".join(old)]) + "\n")
+        r = self.helios("notify-setup")
+        self.assertFalse(r["created"])
+        self.assertEqual(r["aclAdded"], ["helios:corona:write-only", "phone:corona:read-only"])
+        self.assertEqual(access(), old + r["aclAdded"])
+        self.assertEqual(self.helios("notify-setup")["aclAdded"], [])
+        self.assertEqual(oct(os.stat(envf).st_mode & 0o777), "0o600")
+        # A custom phone login reads it too
+        self.helios("notify-credentials", "--user", "mine", stdin="a-long-phone-password")
+        self.assertIn("mine:corona:read-only", access())
+        self.assertNotIn("phone:corona:read-only", access())
 
 
     def test_authelia_export_parser(self):

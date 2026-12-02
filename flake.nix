@@ -77,6 +77,38 @@
         example-gate = (example.extendModules {
           modules = [ { helios.gate.enable = lib.mkForce true; helios.gate.domain = "helios.example.com"; } ];
         }).config.system.build.toplevel;
+        # The sign-in page's name from Photosphere (state.json "gate"), site.nix
+        # winning value by value, an invalid state value ignored with a warning; and
+        # the gate's fixed settings (session-cookie-only authz, no HTTP/3, the
+        # Authorization header kept from the gate's decision). Evaluation only.
+        gate-config = let
+          gateCfg = extra: (example.extendModules { modules = [ ({ lib, ... }: {
+            helios.gate.enable = lib.mkForce true;
+            helios.state = lib.mkForce (example.config.helios.state // {
+              gate = { domain = "gate.example.org"; dnsProvider = "desec"; acmeEmail = "not an e-mail"; };
+            });
+          }) extra ]; }).config;
+          fromState = gateCfg { };
+          fromSite = gateCfg { helios.gate.domain = "site.example.com"; };
+          json = c: (builtins.fromJSON (builtins.unsafeDiscardStringContext c.environment.etc."helios/config.json".text)).gate;
+          a = json fromState;
+          b = json fromSite;
+          caddy = fromState.services.caddy;
+          authz = fromState.services.authelia.instances.helios.settings.server.endpoints.authz.forward-auth;
+          checks = {
+            "state name" = a.ownDomain == "gate.example.org" && a.fqdn == "gate.example.org" && a.sources.domain == "state";
+            "state provider" = a.dnsProvider == "desec" && a.sources.dnsProvider == "state";
+            "bad e-mail ignored" = a.acmeEmail == null && a.sources.acmeEmail == null
+              && lib.any (w: lib.hasInfix "gate.acmeEmail ignored" w) fromState.warnings;
+            "site wins" = b.ownDomain == "site.example.com" && b.sources.domain == "site" && b.dnsProvider == "desec";
+            "cookie-only authz" = authz.authn_strategies == [ { name = "CookieSession"; } ] && authz.implementation == "ForwardAuth";
+            "no HTTP/3" = lib.hasInfix "protocols h1 h2" caddy.globalConfig;
+            "header kept from the gate" = lib.hasInfix "header_up -Authorization" caddy.extraConfig;
+            "socket handover" = fromState.systemd.services ? helios-cockpit-listen && example.config.systemd.services ? helios-cockpit-listen;
+          };
+          failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+        in nixpkgs.legacyPackages.${system}.runCommand "gate-config-check" { } (
+          if failed == [ ] then "touch $out" else throw "gate-config: ${lib.concatStringsSep ", " failed}");
         installer = installer-check.config.system.build.toplevel;
         # The modem sees one WAN MAC whatever the router ports make the layout:
         # moving wan from lan0 (a bridge with its own MAC) to trunk0 once left a
