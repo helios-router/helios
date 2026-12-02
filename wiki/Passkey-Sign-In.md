@@ -66,29 +66,40 @@ Browsers only allow passkeys on a page whose certificate they trust. Chrome, Edg
 
 The router gets a free [Let's Encrypt](https://letsencrypt.org/) certificate for a name you control. It proves the name by writing a temporary DNS record through your DNS provider's API, so **nothing on the router is exposed to the internet**, and renews it by itself (certificates last 90 days today, getting shorter from 2027; renewal handles that). The router answers that name on your own networks.
 
-| You have | Use |
+| You have | Choose |
 |---|---|
-| A domain whose DNS is on Cloudflare | `dnsProvider = "cloudflare"`, a name like `helios.example.com` |
-| No domain | a free name from [deSEC](https://desec.io), a non-profit DNS host: `yourname.dedyn.io` |
-| A domain at deSEC | `dnsProvider = "desec"` |
+| A domain whose DNS is on Cloudflare | **Cloudflare**, and a name like `helios.example.com` |
+| No domain | a free name from [deSEC](https://desec.io), a non-profit DNS host: `yourname.dedyn.io`, and **deSEC** |
+| A domain at deSEC | **deSEC** |
 
-In `/etc/nixos/site.nix`:
+In Photosphere: Advanced → **Passkey sign-in** → certificate step → **Your own name**. Type the name, choose the DNS provider and, if you like, an e-mail for Let's Encrypt (it writes only if renewal keeps failing). **Save**, then **Apply changes** as usual: you get the usual 120 seconds to confirm, and anything that goes wrong rolls back by itself. After the apply the step says **Set Cloudflare token** / **Set deSEC token**.
+
+Changing the name later asks first: your passkeys belong to the old name and need registering again (the code fallback keeps working). Choosing **The router's own certificate** and saving goes back to option B.
+
+<details>
+<summary>Advanced: set it in site.nix instead</summary>
+
+Values in `/etc/nixos/site.nix` win over Photosphere's, one by one, and the card then shows them read-only ("Set in site.nix"):
 
 ```nix
 helios.gate = {
   enable = true;
   domain = "helios.example.com";          # or "yourname.dedyn.io"
   acme.dnsProvider = "cloudflare";        # or "desec"
-  # acme.email = "you@example.com";       # optional: Let's Encrypt expiry mails
+  # acme.email = "you@example.com";       # optional
 };
 ```
 
-Rebuild (`sudo nixos-rebuild switch`, or commit and Apply). Then make an API token:
+Put these inside your existing `helios = { … };` block if you have one (writing `helios.gate` inside it gives `helios.helios.gate`, an error), and don't repeat a `gate.enable` line you already have. Then commit only `site.nix` (`git add site.nix && git commit`, not `git commit -a`) and Apply. Photosphere keeps what it saved in state.json (`"gate"`), used again if you remove the site.nix lines.
+</details>
 
-**Cloudflare.** Dashboard → My Profile → API Tokens → **Create Token** → **Create Custom Token**:
-* Permissions: **Zone · DNS · Edit** and **Zone · Zone · Read**.
-* Zone Resources: **Include · Specific zone ·** your domain.
-* Create it and copy the token (Cloudflare shows it once). Cloudflare can't narrow a token further than one zone.
+Then make an API token:
+
+**Cloudflare.** Dashboard → **My Profile** → **API Tokens** → **Create Token**:
+* Next to **Edit zone DNS**, choose **Use template**. It has **Zone · DNS · Edit**; add a line **Zone · Zone · Read**.
+* Zone Resources: **Include · Specific zone ·** your domain (only that one; Cloudflare can't narrow a token further than one zone).
+* **TTL: leave it empty**, so the token never expires. A token with an end date stops renewal when it runs out: a token made for 8 days would have broken the first renewal. HeliOS asks Cloudflare when a token expires and warns in the card if that's within 120 days.
+* **Continue to summary** → **Create Token**, and copy it. Current Cloudflare tokens start with `cfut_`; Cloudflare shows it once. HeliOS checks it with Cloudflare before saving and refuses one Cloudflare says isn't valid.
 
 **deSEC.** Register at desec.io (and, for a free name, create `yourname.dedyn.io` there). Then **Token management** → create a token and copy it. It's safer to restrict the token to the one record type the router needs, with token policies (deSEC's API; replace `TOKEN_ID`, your login token and the domain):
 
@@ -109,7 +120,8 @@ Back in Photosphere, the certificate step now says **Set Cloudflare token** / **
 
 * The token is encrypted on the router with `systemd-creds` and handed to Caddy as a credential. It's never stored in the clear, never in git or backups, and never shown again.
 * If Caddy won't accept the token (a typo, the wrong kind of token), HeliOS puts the router's own certificate back straight away and says so; nothing is left broken.
-* The certificate usually arrives within a minute with Cloudflare, about 4 minutes with deSEC (its nameservers take a while to agree; HeliOS waits for them). The step turns green and shows the expiry date.
+* The certificate usually arrives within a minute with Cloudflare (Photosphere waits up to a minute and says which certificate is in use), about 4 minutes with deSEC (its nameservers take a while to agree; HeliOS waits for them). The step turns green and shows the expiry date. While it waits, the step shows the latest lines from the certificate service (Caddy logs certificate work at INFO: `journalctl -u caddy`).
+* Setting the token drops the router's own certificate for the name, so Caddy asks Let's Encrypt straight away instead of using the stored one until it nears expiry; removing the token drops the Let's Encrypt one.
 * Until then, and if renewal ever keeps failing (a long internet outage, a revoked token), the router serves **its own certificate** instead. Devices that installed it (option B) keep working with passkeys; others see a warning and can't use passkeys until Let's Encrypt works again, but the code fallback works on them. The card warns you when this happens. Keeping option B on one or two devices is a good backup.
 * Your passkeys are tied to this name. Changing it later means registering them again.
 * Over Tailscale, use the same name: in your tailnet's DNS settings, add split DNS for your domain pointing at the router.
@@ -142,7 +154,7 @@ The sign-in page uses the same time limits as Cockpit: 15 minutes idle, 60 minut
 
 1. Open the sign-in page (link in the dialog) and sign in with your admin login name and the admin password.
 2. **Settings** (top right) → **Two-Factor Authentication** → under **WebAuthn Credentials** (Authelia's name for passkeys) → **Add**, and give it a name like "pico-fido".
-3. The sign-in page asks for a **one-time code** to confirm it's you. Press **Show latest code** in the Photosphere dialog and type it in. (Authelia would normally e-mail it; on HeliOS it's written to a file on the router, which Photosphere reads.) Codes last 5 minutes.
+3. The sign-in page asks for a **one-time code** to confirm it's you. With [notifications](Notifications) on, it arrives on your phone (the admin-only topic, `corona` by default). Or press **Show latest code** in the Photosphere dialog and type it in. (Authelia would normally e-mail it; on HeliOS it's written to a file on the router, which Photosphere reads and pushes.) Codes last 5 minutes.
 4. Your browser offers where to save the passkey: this device (Windows Hello, Apple, Google), your password manager (Bitwarden etc. pop up here if they're installed), a phone (scan the QR code), or a security key (plug it in, enter its **PIN**, then **touch** it). Pick one and confirm with your fingerprint, face, PIN or master password.
 5. Press **Done** in Photosphere. The passkey is listed with when it was last used.
 
@@ -174,6 +186,7 @@ Open the sign-in page in a private window → **Sign in with a passkey** → con
 * Remove a passkey (lost key or device): Advanced → Passkey sign-in → **Remove**. The last second factor can't be removed while sign-in is required.
 * New phone for the code: **Remove code**, then **Set up code** again.
 * Every change asks for the admin password, so an unlocked browser can't change your sign-in.
+* **Codes and alerts on your phone.** With notifications on, each one-time code the sign-in page sends goes to the admin-only topic (`helios.solarWind.topics.admin`, default `corona`): subscribe to it with your own phone's login (Notifications page). Every code request means someone used the admin password, so a code you didn't ask for is your alert to change it. With `helios.solarWind.exposure = "proxy"` the message only says a code was asked for (a server elsewhere terminates TLS and could read it); set `helios.gate.codeNotification` to `"code"`, `"alert"` or `"off"` to choose. **Show latest code** always works.
 
 ## Locked out
 
@@ -191,7 +204,11 @@ In order of convenience:
 | "Passkeys aren't available" / the browser doesn't offer a passkey | The page's certificate isn't trusted on this device: do [step 2](#2-a-certificate-your-browsers-trust). With your own name, check the certificate step is green. |
 | Certificate warning on the sign-in page | Same. With your own name: the step's text says whether the router is waiting for Let's Encrypt or using its own certificate. |
 | Token refused ("Caddy wouldn't start with that token…") | It wasn't the right kind of token: Cloudflare needs an API **token** (not the global API key) with the two permissions above; deSEC needs a token from Token management. The router's own certificate is back in use meanwhile. |
-| Certificate step stays on "Waiting for Let's Encrypt" | Check the router has internet. deSEC takes about 4 minutes. With Cloudflare, check the token's zone is the one your name is in. `journalctl -u caddy` on the router says what Let's Encrypt answered. |
+| Certificate step stays on "Waiting for Let's Encrypt" | Check the router has internet. deSEC takes about 4 minutes. With Cloudflare, check the token's zone is the one your name is in. The step shows the certificate service's latest lines; `journalctl -u caddy` on the router has the rest. |
+| Token warning "expires in N days" | The Cloudflare token has an end date: make a new one with the TTL left empty and set it again. |
+| Blank white or grey page at `/auth` (Chrome: `ERR_QUIC_PROTOCOL_ERROR`) | Fixed in this release: the gate no longer offers HTTP/3. If a browser still tries QUIC from a cached answer, reload once. |
+| After **Require it**, Cockpit's login shows the browser's own username/password box | Fixed in this release (the gate now only looks at its own session cookie). Until the update: `sudo helios-ctl gate-off`. |
+| "This site can't be reached" on :9090 right after turning the gate on or off | Fixed in this release (the switch moves Cockpit's socket before Caddy starts). On an older release: `sudo systemctl restart cockpit.socket caddy`. |
 | No one-time code when adding a passkey | Ask for a new code on the sign-in page, then **Show latest code** again. |
 | "Sign in with a passkey" doesn't find the passkey | For a password manager: unlock it first. For a hardware key: the passkey wasn't stored on the key; remove it and add it again (some keys need their PIN set first). |
 | Registration fails with "user verification" | The device or key couldn't check it's you: set a PIN on the key, or a screen lock / Windows Hello PIN on the device. |

@@ -26,6 +26,48 @@ const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "notifications"]
 // Phones: the bottom bar has the first four; the rest are under More
 const MORE = ["remote", "traffic", "notifications"];
 
+// Passkey sign-in → certificate step: choose your own name, see bad input refused,
+// save it, set a token that expires too soon (warning), and a rename asks first
+async function checkPasskeyName(page) {
+  await page.goto(url + "#notifications");
+  const advanced = page.locator('#category-mode button[data-mode="advanced"]');
+  if (await advanced.getAttribute("aria-pressed") !== "true") await advanced.click();
+  await page.goto(url + "#advanced");
+  const card = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Passkey sign-in", exact: true }) });
+  const turnOn = card.getByRole("button", { name: "Turn on passkey sign-in", exact: true });
+  await card.waitFor();
+  if (await turnOn.count()) await turnOn.click();
+  const own = card.getByRole("radio", { name: /^Your own name/ });
+  await own.check();
+  const name = card.getByLabel("Name for the sign-in page");
+  await name.fill("<b>bad_name</b>");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await card.getByText(/isn't a name the router can use/).waitFor();
+  if (await card.locator("b").filter({ hasText: "bad_name" }).count()) throw new Error("input rendered as HTML");
+  await name.fill("gate.example.com");
+  await card.getByLabel("DNS provider").selectOption("cloudflare");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  // (the demo applies at once) the token step with the current Cloudflare steps
+  await card.getByText("Certificate for gate.example.com", { exact: true }).waitFor();
+  for (const text of [/Edit zone DNS/, /Zone · Zone · Read/, /never expires/, /cfut_/])
+    if (!await card.getByText(text).count()) throw new Error(`token help lacks ${text}`);
+  await card.getByRole("button", { name: "Set Cloudflare token", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Cloudflare API token" });
+  await dialog.getByLabel("Cloudflare API token").fill("demo-short-lived-token-0123456789");
+  await dialog.getByLabel("Admin password").fill("demo-password");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await card.getByText(/token expires in \d+ days/).waitFor();
+  await card.getByText("Latest from the certificate service:").waitFor();
+  // Renaming asks first (passkeys belong to the old name), and Cancel keeps it
+  await card.getByText("Change the name or provider").click();
+  await card.getByLabel("Name for the sign-in page").fill("other.example.com");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  const ask = page.getByRole("dialog", { name: "Change the sign-in page's name?" });
+  await ask.getByText(/Passkeys are tied to gate\.example\.com/).waitFor();
+  await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+  await card.getByText("Certificate for gate.example.com", { exact: true }).waitFor();
+}
+
 // HeliOS updates (Advanced): check → read the changelog → install → confirm window → keep
 async function checkUpdate(page) {
   await page.goto(url + "#advanced");
@@ -423,6 +465,8 @@ async function run(engine, size) {
     await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
+  // Last: it leaves pending changes (the gate turned on), which hold back Install update
+  await checkPasskeyName(page).catch(error => fail(`passkey sign-in name: ${error.message}`));
   if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
   await browser.close();
   return res;

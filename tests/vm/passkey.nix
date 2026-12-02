@@ -8,8 +8,14 @@
 #  - the passkey alone, with user verification, gives two-factor and reaches
 #    Cockpit (experimental_enable_passkey_uv_two_factors);
 #  - without user verification it doesn't;
+#  - with a gate session, Cockpit's own password login (Authorization: Basic)
+#    works; without one, it's sent to the sign-in page, never a 401 Basic
+#    challenge (the browser's own password prompt);
+#  - the sign-in pages load in full with QUIC enabled (no HTTP/3 advertised);
 #  - the last passkey can't be removed while the gate is required; gate-off lets
-#    the browser straight in.
+#    the browser straight in;
+#  - switch-to-configuration turns the gate off and on again, and :9090 answers
+#    each time (Cockpit's socket is moved, no "address already in use").
 # The browser runs as its own process (passkey.py) and meets this script at files
 # in /tmp/pk, where the router has to act in between.
 { self }:
@@ -40,6 +46,8 @@ in
       imports = [ (common.router self) ];
       helios.gate.enable = lib.mkOverride 40 true;
       helios.gate.domain = "helios.example.test";
+      # The same router with the gate off, to switch to and back at the end
+      specialisation.gate-off.configuration.helios.gate.enable = lib.mkOverride 30 false;
       helios.state = lib.mkOverride 40 (lib.recursiveUpdate
         (builtins.fromJSON (builtins.readFile ../../templates/state.json))
         {
@@ -121,6 +129,17 @@ in
           assert r["register"] and r["register"]["json"]["status"] == "OK", r
           assert r["onAuthenticator"] == 1 and r["resident"] == [True], r
 
+      with subtest("the sign-in pages load in full with QUIC on (no HTTP/3 advertised)"):
+          r = step("quic")
+          for name in ("auth", "settings"):
+              page = r[name]
+              assert page["status"] == 200 and not page["failed"], (name, page)
+              assert "h3" not in (page["altSvc"] or ""), (name, page)
+              assert page["protocol"] in ("http/1.1", "h2"), (name, page)
+              assert page["text"], f"{name}: a blank page"
+          headers = router.succeed(f"curl -sk -D - -o /dev/null --resolve {fqdn}:9090:127.0.0.1 https://{fqdn}:9090/auth/").lower()
+          assert "h3" not in headers, headers
+
       with subtest("helios-ctl lists it (Authelia's export) and can require the gate"):
           g = ctl("gate")
           assert g["error"] is None, g
@@ -134,6 +153,17 @@ in
       with subtest("no session: no Cockpit"):
           r = step("no-session")
           assert r["url"].startswith(f"https://{fqdn}:9090/auth") and not r["cockpit"], r
+          login = r["cockpitLogin"]
+          assert "basic" not in (login["wwwAuthenticate"] or "").lower(), login
+          assert login["status"] != 200 or login["url"].startswith(f"https://{fqdn}:9090/auth"), login
+          # The same from outside a browser: a page request with Cockpit's header goes
+          # to the sign-in page; no request gets a Basic challenge
+          basic = "Authorization: Basic $(printf 'admin:${password}' | base64)"
+          page = router.succeed(f"curl -sk -D - -o /dev/null --resolve {fqdn}:9090:127.0.0.1 -H 'Accept: text/html' -H \"{basic}\" https://{fqdn}:9090/cockpit/login")
+          assert page.split()[1] in ("302", "303") and f"location: https://{fqdn}:9090/auth" in page.lower(), page
+          for accept in ("application/json", "*/*"):
+              xhr = router.succeed(f"curl -sk -D - -o /dev/null --resolve {fqdn}:9090:127.0.0.1 -H 'Accept: {accept}' -H \"{basic}\" https://{fqdn}:9090/cockpit/login")
+              assert "www-authenticate: basic" not in xhr.lower(), xhr
 
       with subtest("the passkey alone (user verified) is two-factor and reaches Cockpit"):
           r = step("passkey")
@@ -141,6 +171,11 @@ in
           assert r["signin"]["json"]["status"] == "OK", r
           assert r["level"] == 2, f"a user-verified passkey gave authentication level {r['level']}, not 2 (two-factor)"
           assert r["after"]["cockpit"], r
+
+      with subtest("signed in at the gate, Cockpit's own password login works"):
+          assert r["cockpitLogin"]["status"] == 200, r["cockpitLogin"]
+          assert "basic" not in (r["cockpitLogin"]["wwwAuthenticate"] or "").lower(), r["cockpitLogin"]
+          assert r["afterLogin"]["cockpit"], r
 
       with subtest("without user verification: not two-factor, no Cockpit"):
           r = step("no-uv")
@@ -157,5 +192,22 @@ in
           client.succeed("touch /tmp/pk/go-off")
           r = step("off")
           assert r["cockpit"], r
+
+      with subtest("switching the gate off and on moves Cockpit's socket: :9090 answers each time"):
+          base = router.succeed("readlink -f /run/current-system").strip()
+          code = "curl -sk -o /dev/null -w '%{http_code}' "
+          # On → off: Caddy stops, Cockpit's socket takes :9090 back
+          router.succeed(f"{base}/specialisation/gate-off/bin/switch-to-configuration test")
+          router.wait_until_succeeds(code + "https://127.0.0.1:9090/ | grep -qx 200", timeout=60)
+          # Cockpit's (systemd's socket, or cockpit-tls once a connection came in), not Caddy's
+          router.succeed("ss -Hltnp 'sport = :9090' | grep -v '\"caddy\"' | grep -q .")
+          router.fail("systemctl is-active --quiet caddy.service")
+          # Off → on: the socket moves to 127.0.0.1:9089 before Caddy binds :9090
+          router.succeed(f"{base}/bin/switch-to-configuration test")
+          router.wait_for_unit("caddy.service")
+          router.wait_until_succeeds(code + f"--resolve {fqdn}:9090:127.0.0.1 https://{fqdn}:9090/ | grep -qx 200", timeout=60)
+          router.succeed("ss -Hltnp 'sport = :9090' | grep -q caddy")
+          router.succeed("ss -Hltn 'sport = :9089' | grep -q 127.0.0.1")
+          router.fail("journalctl -u caddy.service --no-pager | grep -q 'address already in use'")
     '';
 }
