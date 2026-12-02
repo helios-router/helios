@@ -75,7 +75,13 @@ async function checkFirewall(page, size) {
   await profileEditor.getByRole("button", { name: "Cancel", exact: true }).click();
   await button("Add DNS Profile").click();
   const newProfile = page.getByRole("dialog", { name: "Add DNS Profile" });
-  await newProfile.getByLabel("Profile ID").fill("browser-dns");
+  const profileId = newProfile.getByLabel("Profile ID");
+  await profileId.fill("browser_dns");
+  if (!await profileId.evaluate(input => input.validity.patternMismatch))
+    throw new Error("DNS Profile ID validation accepted an underscore");
+  await profileId.fill("browser-dns");
+  if (!await profileId.evaluate(input => input.validity.valid))
+    throw new Error("DNS Profile ID validation rejected a hyphen");
   await newProfile.getByLabel("Profile name").fill("Browser DNS");
   await newProfile.getByLabel("Resolver").selectOption("quad9");
   await newProfile.getByRole("checkbox", { name: "Adult content" }).waitFor({ state: "hidden" });

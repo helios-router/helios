@@ -1149,7 +1149,7 @@ const reachText = n => n.access.reach === "all" ? "Every network"
 
 function dnsTierFields(dns, key = null) {
   const tier = dns.tiers[key];
-  const id = h("input", { value: key || "", disabled: !!key, maxlength: 24, pattern: "[a-z][a-z0-9-]{0,23}" });
+  const id = h("input", { value: key || "", disabled: !!key, maxlength: 24, pattern: "[a-z][a-z0-9\\-]{0,23}" });
   const label = h("input", { value: tier?.label || "", maxlength: 96 });
   const settings = tier?.filtering || { filtering: true, safeBrowsing: true,
     parental: ["family", "kids", "strict"].includes(key), safeSearch: ["kids", "strict"].includes(key),
