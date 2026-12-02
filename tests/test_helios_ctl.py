@@ -919,7 +919,7 @@ class HeliosCtl(unittest.TestCase):
         os.makedirs(os.path.join(profile, "bin"))
         stc = os.path.join(profile, "bin", "switch-to-configuration")
         write_file(stc, '#!/bin/sh\necho "switch-to-configuration $*" >> "$STUB_LOG"\n')
-        os.chmod(stc, 0o755)
+        os.chmod(stc, 0o700)
         self.env.update(STUB_NIX_SRC=src, HELIOS_SYSTEM_PROFILE=profile)
         if new:
             self.env["STUB_NIX_NEW_LOCK"] = new_lock
