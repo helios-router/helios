@@ -37,15 +37,16 @@ async function checkFirewall(page, size) {
   };
   await navigate("devices");
   const familyDevice = page.getByRole("row").filter({ has: page.getByRole("link", { name: "Firewall for europa", exact: true }) });
-  await familyDevice.getByText("DNS: Family · Inherited", { exact: true }).waitFor();
-  for (const [tier, expected] of [["default", "DNS: Default · Device override"], ["", "DNS: Family · Inherited"]]) {
+  const dnsCell = (label, source) => familyDevice.locator('td[data-label="DNS tier"]').filter({ hasText: label }).filter({ hasText: source });
+  await dnsCell("Family", "Inherited").waitFor();
+  for (const [tier, label, source] of [["default", "Default", "Device override"], ["", "Family", "Inherited"]]) {
     await familyDevice.getByRole("button", { name: "Edit", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "Edit europa" });
     const picker = editor.getByRole("combobox", { name: "DNS tier", exact: true });
     await picker.getByRole("option", { name: "Inherit from network (Family)", exact: true }).waitFor({ state: "attached" });
     await picker.selectOption(tier);
     await editor.getByRole("button", { name: "Save", exact: true }).click();
-    await familyDevice.getByText(expected, { exact: true }).waitFor();
+    await dnsCell(label, source).waitFor();
   }
   for (const [device, badge] of [["pluto", "Media"], ["titan", "Media server"]]) {
     const deviceRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: `Firewall for ${device}`, exact: true }) });
@@ -62,7 +63,7 @@ async function checkFirewall(page, size) {
   await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
   await page.locator("#pending").waitFor({ state: "hidden" });
   await navigate("firewall");
-  await heading("Firewall Rules").waitFor();
+  await heading("Rules").waitFor();
   const sections = page.getByRole("navigation", { name: "Firewall sections" });
   const verifySections = async expected => {
     const labels = await sections.getByRole("link").allTextContents();
@@ -94,10 +95,14 @@ async function checkFirewall(page, size) {
   await button("Close").first().waitFor();
   await verifySections(shared);
   await sections.getByRole("link", { name: "Rules", exact: true }).click();
-  await heading("Quick Access Rule").waitFor();
-  await page.getByText("Allow Jellyfin", { exact: true }).waitFor();
-  await page.getByLabel("Source", { exact: true }).selectOption("device:ac:f1:08:7b:3e:55");
-  await page.getByLabel("Destination", { exact: true }).selectOption("device:11:22:33:44:55:66");
+  await heading("Add a rule").waitFor();
+  await heading("What each device can reach").waitFor();
+  await page.getByLabel("From", { exact: true }).selectOption("device:ac:f1:08:7b:3e:55");
+  await page.getByLabel("To", { exact: true }).selectOption("device:11:22:33:44:55:66");
+  await page.locator(".firewall-preview").getByText(/can open connections to titan/).waitFor();
+  await button("Block").click();
+  await page.locator(".firewall-preview").getByText(/can't open connections to titan/).waitFor();
+  await button("Allow").click();
   await button("+ New custom service").click();
   const serviceDialog = page.getByRole("dialog", { name: "New custom service" });
   await serviceDialog.getByLabel("Service name").fill("Browser test service");
@@ -127,7 +132,7 @@ async function checkFirewall(page, size) {
   await button("Advanced mode").click();
   await page.waitForURL(current => current.hash === "#networks");
   await page.goto(url + "#firewall/rules");
-  await heading("Quick Access Rule").waitFor();
+  await heading("Add a rule").waitFor();
   await button("Advanced mode").click();
   await page.goto(url + "#upnp");
   await page.getByText("UPnP & NAT-PMP", { exact: true }).waitFor();
