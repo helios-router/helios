@@ -212,6 +212,21 @@ class HeliosCtl(unittest.TestCase):
             "operation": operation, "revision": revision, **fields,
         }), ok=ok)
 
+    def test_firewall_rules_cannot_open_the_management_network(self):
+        # The admin layer stays outside the rule engine (modules/firewall-policy.nix
+        # builds rules from non-mgmt networks only): no rule may name mgmt or its devices
+        switch = {"mac": "02:00:00:00:99:02", "name": "core-switch", "vlan": "mgmt"}
+        self.helios("device-set", json.dumps(switch))
+        rule = {"name": "IoT to switch", "enabled": True, "action": "allow",
+                "source": {"type": "network", "ids": ["iot"]},
+                "service": {"type": "any"}}
+        for destination in ({"type": "network", "ids": ["mgmt"]}, {"type": "device", "ids": [switch["mac"]]}):
+            refused = self.firewall_edit("save-rule", ok=False, rule={**rule, "destination": destination})
+            self.assertIn("destination contains an unavailable", refused["error"], destination)
+        self.assertIn("source contains an unavailable network", self.firewall_edit("save-rule", ok=False, rule={
+            **rule, "source": {"type": "network", "ids": ["mgmt"]}, "destination": {"type": "wan", "ids": []}})["error"])
+        self.assertEqual(self.helios("firewall-policy")["rules"], [])
+
     def test_ordered_firewall_policy_is_staged_and_validates_references(self):
         first = self.helios("firewall-policy")
         self.assertIn("jellyfin", [s["id"] for s in first["services"]])
