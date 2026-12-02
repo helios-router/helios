@@ -3018,10 +3018,16 @@ def cmd_qos_set(a):
     out({"ok": True, "settings": q, "dirty": True})
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def probe_cable_modem():
-    """Cable (DOCSIS) modems answer on 192.168.100.1 from the customer side."""
+    """Cable (DOCSIS) modems answer on 192.168.100.1 from the customer side. Many
+    redirect to HTTPS with a self-signed certificate: the redirect is the answer."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(MODEM_URL, method="GET"), timeout=2) as r:
+        with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(MODEM_URL, method="GET"), timeout=3) as r:
             return r.status < 500
     except urllib.error.HTTPError as e:
         return e.code < 500
@@ -3030,28 +3036,32 @@ def probe_cable_modem():
 
 
 def _transfer(url, seconds, upload=False, streams=4):
-    """Bytes moved in parallel streams within `seconds` (download, or POST uploads)."""
+    """Bytes moved in parallel streams within `seconds` (download, or POST uploads),
+    and the last error if a stream gave up."""
     import threading
-    total, stop, lock = [0], time.time() + seconds, threading.Lock()
+    total, stop, lock, err = [0], time.time() + seconds, threading.Lock(), [None]
     chunk = os.urandom(1 << 20)
+    # Cloudflare answers 403 to urllib's default User-Agent
+    headers = {"User-Agent": "HeliOS-qos/1"}
 
     def worker():
         while time.time() < stop:
             try:
                 if upload:
                     body = chunk * 8
-                    urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST"), timeout=seconds + 5).read()
+                    urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST", headers=headers), timeout=seconds + 5).read()
                     with lock:
                         total[0] += len(body)
                 else:
-                    with urllib.request.urlopen(url, timeout=seconds + 5) as r:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=seconds + 5) as r:
                         while time.time() < stop:
                             b = r.read(1 << 16)
                             if not b:
                                 break
                             with lock:
                                 total[0] += len(b)
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                err[0] = e
                 return
     start = time.time()
     ts = [threading.Thread(target=worker, daemon=True) for _ in range(streams)]
@@ -3059,7 +3069,7 @@ def _transfer(url, seconds, upload=False, streams=4):
         t.start()
     for t in ts:
         t.join(seconds + 6)
-    return total[0], max(time.time() - start, 0.1)
+    return total[0], max(time.time() - start, 0.1), err[0]
 
 
 def _ping_ms(count=5):
@@ -3080,12 +3090,15 @@ def qos_measure(seconds=8):
         loaded = []
         pinger = threading.Thread(target=lambda: loaded.append(_ping_ms(8)), daemon=True)
         pinger.start()
-        down, dt = _transfer("https://speed.cloudflare.com/__down?bytes=250000000", seconds)
+        # Cloudflare refuses single downloads somewhere over 50 MB; streams reopen when one ends
+        down, dt, derr = _transfer("https://speed.cloudflare.com/__down?bytes=25000000", seconds)
         pinger.join(15)
-        up, ut = _transfer("https://speed.cloudflare.com/__up", seconds, upload=True)
+        up, ut, uerr = _transfer("https://speed.cloudflare.com/__up", seconds, upload=True)
     finally:
         if was:
             run(["systemctl", "start", "helios-sqm.service"], timeout=30)
+    if not down or not up:
+        fail(f"the speed test couldn't reach Cloudflare ({derr if not down else uerr or 'no data'})")
     return {"down": round(down * 8 / dt / 1e6, 1), "up": round(up * 8 / ut / 1e6, 1),
             "idleMs": idle, "loadedMs": loaded[0] if loaded else None}
 
