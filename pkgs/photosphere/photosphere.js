@@ -1193,17 +1193,18 @@ function dnsTierManager(r, reload) {
   return card("DNS tiers", h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload) }, "Add DNS tier"),
     h("div", { class: "table-wrap" }, h("table", {},
     h("thead", {}, h("tr", {}, ["Tier", "Resolver", "Actions"].map(label => h("th", {}, label)))),
-    h("tbody", {}, Object.entries(r.tiers).filter(([id]) => id !== "default").map(([id, tier]) => {
+    h("tbody", {}, Object.entries(r.tiers).map(([id, tier]) => {
+      const isDefault = id === "default";
       const active = r.appliedTiers[id], saved = r.savedTiers.includes(id);
       const status = active ? (active.resolver !== tier.resolver || active.label !== tier.label ? "Pending apply" : "")
         : saved ? "Pending apply" : "Starts when assigned";
       return h("tr", {}, h("td", {}, h("strong", {}, tier.label),
         status ? h("div", { class: "muted small" }, status) : null),
-        h("td", {}, r.resolvers[tier.resolver]?.label || tier.resolver),
+        h("td", {}, isDefault ? "Shared AdGuard Home" : r.resolvers[tier.resolver]?.label || tier.resolver),
         h("td", { class: "actions" },
           networkAdguardLink(r, id),
-          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload, id) }, "Edit"),
-          saved ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog(
+          isDefault ? null : h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload, id) }, "Edit"),
+          saved && !isDefault ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog(
             `Remove ${tier.label}?`, "Apply removes the tier from service. Saved AdGuard data stays on disk.", "Remove tier")
             .then(ok => ok && api("podman-tier-remove", id).then(() => hwSaved("DNS tier removed", reload)))
             .catch(e => toast(e.message, true)) }, "Remove") : null));

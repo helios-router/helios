@@ -57,6 +57,14 @@ async function run(engine, size) {
     const filled = await page.$eval("#view", el => el.children.length > 0 && !el.querySelector(".loading"));
     if (!filled) fail(`${tab}: nothing rendered`);
     if (errors.length > before) fail(`${tab}: ${errors.slice(before).join(" | ")}`);
+    if (tab === "networks") {
+      const tiers = page.locator("section").filter({ has: page.getByRole("heading", { name: "DNS tiers", exact: true }) });
+      const row = tiers.getByRole("row").filter({ has: page.getByRole("cell", { name: "Default", exact: true }) });
+      const link = row.getByRole("link", { name: /Open AdGuard/ });
+      if (await link.count() !== 1 || await link.getAttribute("href") !== "http://10.20.0.1:3000/") {
+        fail("networks: Default DNS tier does not link to the shared AdGuard dashboard");
+      }
+    }
     await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true });
     res.pages++;
   }

@@ -76,7 +76,7 @@ Rules enforced when saving:
 
 ## DNS tiers
 
-The **DNS tiers** card manages resolvers shared across networks. Use **Open AdGuard** in the network list or tier card to configure an active instance. Saving a network with a new tier stages both changes together. Apply activates them.
+The **DNS tiers** card manages resolvers shared across networks. Use **Open AdGuard** in the network list or tier card to configure an active instance. The **Default** row links to the shared AdGuard dashboard. Saving a network with a new tier stages both changes together. Apply activates them.
 
 Each network has a DNS port based on its VLAN ID. For example, VLAN 20 uses DNS port 5320, and its AdGuard admin URL uses port 3020. VLAN 40 uses 5340 and 3040. VLAN clients can query their own port over TCP or UDP. DHCP and IPv6 router advertisements continue to use standard DNS port 53. The AdGuard URL is restricted to router admins. Public-provider tiers have a DNS port.
 
