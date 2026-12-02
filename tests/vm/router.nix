@@ -58,6 +58,7 @@ let common = import ./common.nix; in
 
     with subtest("the router resolves through its own AdGuard, with public fallbacks, and has git"):
         router.wait_until_succeeds("grep -q '^nameserver 127.0.0.1' /etc/resolv.conf", timeout=30)
+        print(router.succeed("cat /etc/resolv.conf"))
         servers = router.succeed("grep '^nameserver' /etc/resolv.conf").split()[1::2]
         assert servers == ["127.0.0.1", "9.9.9.9", "1.1.1.1"], servers
         router.succeed("grep -q '^options.*timeout:2' /etc/resolv.conf")

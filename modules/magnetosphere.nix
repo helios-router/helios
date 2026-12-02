@@ -67,8 +67,8 @@ in
     networking.resolvconf = {
       enable = true;
       extraConfig = ''
-        name_servers='127.0.0.1'
-        name_servers_append='${lib.concatStringsSep " " routerFallbackDns}'
+        # One list, in order: openresolv ignored name_servers_append here (VM test)
+        name_servers='${lib.concatStringsSep " " ([ "127.0.0.1" ] ++ routerFallbackDns)}'
       '';
       extraOptions = [ "timeout:2" ];
     };
