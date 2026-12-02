@@ -8,6 +8,12 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Security
+- Passkey sign-in: once required, Cockpit's own password login works again. The
+  gate (Authelia) read Cockpit's `Authorization: Basic` header as a failed
+  password sign-in, answered with a Basic challenge, and the browser showed a
+  password box that never worked (the way out was `sudo helios-ctl gate-off`).
+  The gate now decides on its session cookie only, and Caddy keeps the header
+  from it.
 - Remote access (Heliosphere): the container checks the side that opened a
   connection on every packet, as Heliopause does. Taking a home network away from
   one way in cuts that way's open connections, even while another way in keeps it.
@@ -62,6 +68,21 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Passkey sign-in: your own name for the sign-in page (Let's Encrypt, nothing to
+  install) is set in Photosphere → Advanced → Passkey sign-in: name, DNS provider
+  (Cloudflare or deSEC) and optional e-mail, applied with the usual confirm or
+  roll back. No more editing site.nix; values set there still win and show
+  read-only. Renaming asks first, since passkeys belong to the name
+  (`helios-ctl gate-domain`).
+- The token step has the current Cloudflare steps (the "Edit zone DNS" template
+  plus Zone · Zone · Read, no expiry, `cfut_` tokens), checks a Cloudflare token
+  before saving, and warns when it expires within 120 days.
+- The sign-in page's one-time codes go to a new admin-only notification topic
+  (`corona`, `helios.solarWind.topics.admin`), read by the phone login only; each
+  one doubles as an alert that the admin password was used. With
+  `solarWind.exposure = "proxy"` only the alert is sent
+  (`helios.gate.codeNotification`). Routers set up before get the topic's access
+  rules added at the next apply; subscribe to it on your own phone.
 - Hardware → Found on your network also finds switches and access points that
   don't speak LLDP: by hostname (RT-AX88U, Deco, UAP, TL-SG108E…) or a
   network-only MAC maker (nmap's prefix table), from DHCP leases and neighbours.
@@ -106,6 +127,16 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- Passkey sign-in: blank white or grey pages at `/auth` in Chrome
+  (`ERR_QUIC_PROTOCOL_ERROR`). The gate advertised HTTP/3, which the firewall
+  doesn't open; it serves HTTP/1.1 and HTTP/2 only now.
+- Passkey sign-in: turning the gate on or off no longer leaves :9090 dead
+  ("address already in use" in Caddy's log). Cockpit's socket is moved before
+  Caddy starts, in both directions.
+- Passkey sign-in: after the DNS token is set, Let's Encrypt is asked straight
+  away. Caddy kept serving the router's own stored certificate for the name
+  until it neared expiry. Photosphere waits for the new certificate, and the
+  certificate step shows Caddy's latest certificate log lines (now at INFO).
 - Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
   `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps

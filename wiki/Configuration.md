@@ -65,6 +65,7 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | `helios.solarWind.iosRelay` | `false` | Let iPhones get instant push through ntfy.sh (only message IDs are relayed). |
 | `helios.solarWind.topics.flare` | `"flare"` | Urgent topic: critical logs, trap hits, failures. |
 | `helios.solarWind.topics.aurora` | `"aurora"` | Informational topic: internet back, AI summaries, backups. |
+| `helios.solarWind.topics.admin` | `"corona"` | Admin-only topic: the passkey sign-in page's one-time codes and alerts. Only the router (write) and the phone login (read) have access, so keep that login to yourself. |
 
 ### Printing
 
@@ -81,9 +82,10 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | Option | Default | Meaning |
 |---|---|---|
 | `helios.logwatch.enable` | `false` | Default for the AI log triage service. |
-| `helios.gate.domain` | `null` | A name of your own for the sign-in page (e.g. `helios.example.com`, or a free `yourname.dedyn.io`): the router gets a Let's Encrypt certificate for it through a DNS record, so browsers trust it with nothing to install. The provider's API token is set in Photosphere and stays on the router. `null` = `<hostName>.<domain>` with the router's own certificate. |
-| `helios.gate.acme.dnsProvider` | `"cloudflare"` | Where that domain's DNS is: `cloudflare` or `desec`. |
-| `helios.gate.acme.email` | `null` | Optional Let's Encrypt account e-mail. |
+| `helios.gate.domain` | `null` | A name of your own for the sign-in page (e.g. `helios.example.com`, or a free `yourname.dedyn.io`): the router gets a Let's Encrypt certificate for it through a DNS record, so browsers trust it with nothing to install. The provider's API token is set in Photosphere and stays on the router. Usually set in Photosphere (Advanced → Passkey sign-in, saved in state.json `"gate"`); set here, it wins and Photosphere shows it read-only. `null` = Photosphere's setting, else `<hostName>.<domain>` with the router's own certificate. |
+| `helios.gate.acme.dnsProvider` | `null` | Where that domain's DNS is: `cloudflare` or `desec`. `null` = Photosphere's setting, else `cloudflare`. |
+| `helios.gate.acme.email` | `null` | Optional Let's Encrypt account e-mail. `null` = Photosphere's setting. |
+| `helios.gate.codeNotification` | `null` | With notifications on, the sign-in page's one-time codes go to the admin-only topic: `"code"` (the code), `"alert"` (only that one was asked for), `"off"`. `null` = `"alert"` with `solarWind.exposure = "proxy"`, else `"code"`. |
 | `helios.gate.enable` | `false` | Default for the Passkey sign-in service: an Authelia sign-in gate (behind Caddy) in front of Cockpit. Passkeys are the preferred second factor, a code the fallback. Set it up in Photosphere → Advanced → Admin account; see [Advanced](Page-Advanced#passkey-sign-in-card). |
 | `helios.logwatch.model` | `"/var/lib/llm/model.gguf"` | Model file used when Photosphere's model is "site". |
 | `helios.logwatch.backend` | `"vulkan"` | `vulkan`, `cpu`, `cuda` (NVIDIA), or `rocm` (AMD) selects a local llama.cpp container. `remote` connects to an existing server. Used when Photosphere's backend is "site". |

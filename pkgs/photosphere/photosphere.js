@@ -168,7 +168,7 @@ function apiInput(input, ...args) {
     .then(out => {
       $("#access").hidden = true;
       const data = JSON.parse(out);
-      if (!data.ok) throw Object.assign(new Error(data.error || "helios-ctl failed"), { lease: data.lease });
+      if (!data.ok) throw Object.assign(new Error(data.error || "helios-ctl failed"), { lease: data.lease, confirm: data.confirm });
       return data;
     }, ex => {
       if (ex && (ex.problem === "access-denied" || ex.problem === "not-authorized")) $("#access").hidden = false;
@@ -1125,7 +1125,9 @@ function viewSolarWind(root) {
           h("ol", { style: "margin:0;padding-left:18px;line-height:1.9" },
             h("li", {}, "Install the ", h("strong", {}, "ntfy"), " app (Android or iOS)."),
             h("li", {}, "Settings → Manage users → add this server with the login below."),
-            h("li", {}, "Subscribe to ", h("span", { class: "mono" }, info.topics.flare), " and ", h("span", { class: "mono" }, info.topics.aurora), " on that server.")),
+            h("li", {}, "Subscribe to ", h("span", { class: "mono" }, info.topics.flare), " and ", h("span", { class: "mono" }, info.topics.aurora), " on that server."),
+            info.topics.admin ? h("li", {}, "On your own phone only, also ", h("span", { class: "mono" }, info.topics.admin),
+              ": the passkey sign-in page's one-time codes, and an alert each time someone uses the admin password there. This login can read it, so keep the login to yourself.") : null),
           h("dl", { class: "kv", style: "margin-top:12px" },
             h("dt", {}, "Server"), h("dd", { class: "mono" }, info.url || "—", info.url ? copy(info.url) : null),
             h("dt", {}, "Username"), h("dd", { class: "mono" }, info.user || "—"),
@@ -2489,34 +2491,117 @@ function passkeyCard(g, reload, user) {
 // Browsers only allow passkeys on a page with a trusted certificate: either the
 // owner's domain (Let's Encrypt, nothing to install) or the router's own (install once)
 const DNS_HELP = {
-  cloudflare: ["Cloudflare", "In the Cloudflare dashboard: My Profile → API Tokens → Create Token → “Create Custom Token”. Permissions: Zone · DNS · Edit, and Zone · Zone · Read. Zone Resources: Include · Specific zone · your domain. Create it and copy the token (Cloudflare shows it once)."],
-  desec: ["deSEC", "At desec.io (free names like yourname.dedyn.io, or your own domain): log in → Token management → create a token and copy it. Safer: give it a policy that only allows writing TXT records under _acme-challenge (see the guide). deSEC is slow to publish records, so the first certificate takes about 4 minutes."],
+  cloudflare: ["Cloudflare", [
+    "In the Cloudflare dashboard: My Profile → API Tokens → Create Token.",
+    "Next to “Edit zone DNS”, choose Use template. Keep Zone · DNS · Edit and add a line: Zone · Zone · Read.",
+    "Zone Resources: Include · Specific zone · your domain (only that one).",
+    "TTL (expiry): leave it empty, so the token never expires. A token that runs out stops the certificate renewing.",
+    "Continue to summary → Create Token, and copy it (it starts with cfut_; Cloudflare shows it once)."]],
+  desec: ["deSEC", [
+    "At desec.io (free names like yourname.dedyn.io, or your own domain): log in → Token management → create a token and copy it.",
+    "Safer: give it a policy that only allows writing TXT records under _acme-challenge (see the guide).",
+    "deSEC is slow to publish records, so the first certificate takes about 4 minutes."]],
 };
+const PROVIDERS = [["cloudflare", "Cloudflare"], ["desec", "deSEC (free yourname.dedyn.io names)"]];
+const TOKEN_MIN_DAYS = 120;   // helios-ctl warns below this too: renewals start ~30 days before expiry
+
+// "Your own name" (Let's Encrypt) or "the router's own certificate": saved to
+// state.json by gate-domain, applied with the usual Apply (confirm or roll back)
+function gateNameForm(g, reload, show) {
+  const n = g.name || { applied: {}, saved: {}, site: {}, readOnly: [] };
+  const ro = k => (n.readOnly || []).includes(k);
+  const val = k => (ro(k) ? n.site[k] : n.saved[k]) ?? n.applied[k] ?? "";
+  const m = { choice: val("domain") ? "own" : "router" };
+  const name = h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", maxlength: 253,
+    placeholder: "helios.example.com", value: val("domain"), disabled: ro("domain") });
+  const prov = h("select", { disabled: ro("dnsProvider") }, PROVIDERS.map(([k, l]) => h("option", { value: k, selected: (val("dnsProvider") || "cloudflare") === k }, l)));
+  const email = h("input", { type: "email", autocomplete: "off", maxlength: 254, placeholder: "optional", value: val("acmeEmail"), disabled: ro("acmeEmail") });
+  const site = k => ro(k) ? h("span", { class: "help" }, "Set in site.nix, so it can only be changed there.") : null;
+  const fields = h("div", { class: "gate-name-fields" },
+    h("label", { class: "field" }, h("span", {}, "Name for the sign-in page"), name, site("domain") ||
+      h("span", { class: "help" }, "A name under a domain whose DNS is at the provider, like helios.example.com or yourname.dedyn.io. Nothing is exposed to the internet.")),
+    h("label", { class: "field" }, h("span", {}, "DNS provider"), prov, site("dnsProvider")),
+    h("label", { class: "field" }, h("span", {}, "E-mail for Let's Encrypt"), email, site("acmeEmail") || h("span", { class: "help" }, "Optional: Let's Encrypt writes if the certificate isn't renewing.")));
+  const choices = [["own", "Your own name", "Recommended: a Let's Encrypt certificate every browser trusts, nothing to install."],
+    ["router", "The router's own certificate", "Install the router's certificate once on each device that signs in."]];
+  const cardsEl = h("div", { class: "radio-cards auto" });
+  const draw = () => {
+    cardsEl.replaceChildren(...choices.map(([k, l, d]) => h("label", { class: "radio-card" + (m.choice === k ? " on" : "") },
+      h("input", { type: "radio", name: "gate-cert-choice", value: k, checked: m.choice === k, disabled: ro("domain"),
+        onchange: () => { m.choice = k; draw(); } }), h("div", {}, h("strong", {}, l), h("span", {}, d)))));
+    fields.hidden = m.choice !== "own";
+  };
+  draw();
+  const save = (confirmed = false) => {
+    let args;
+    if (m.choice === "router") {
+      if (!n.saved.domain && !n.applied.domain) return Promise.resolve(toast("Already using the router's own certificate"));
+      args = ["--clear"];
+    } else {
+      args = [];
+      if (!ro("domain")) args.push(`--domain=${name.value.trim()}`);
+      if (!ro("dnsProvider")) args.push(`--provider=${prov.value}`);
+      if (!ro("acmeEmail") && email.value.trim()) args.push(`--email=${email.value.trim()}`);
+    }
+    if (confirmed) args.push("--confirm-rename");
+    return api("gate-domain", ...args).then(r => {
+      toast(r.changed ? "Saved — apply to switch the sign-in page's certificate" : "Nothing changed");
+      refreshPending(); reload();
+    }, e => {
+      if (e.confirm !== "rename") throw e;
+      return confirmDialog("Change the sign-in page's name?", e.message, "Change name", true).then(ok => ok ? save(true) : null);
+    });
+  };
+  const err = hwErr();
+  const savedName = n.saved.domain || null, appliedName = n.applied.domain || null;
+  const pending = savedName !== appliedName && !ro("domain")
+    ? h("div", { class: "alert alert-info small" }, savedName ? `Saved ${savedName}: apply to use it. ` : "Saved: apply to go back to the router's own certificate. ",
+      "After the apply, the router's address for this page changes, and passkeys registered for the old name need adding again.")
+    : null;
+  return h("div", { class: "gate-name" }, cardsEl, fields, pending, err,
+    ro("domain") ? null : h("div", { class: "card-actions" },
+      h("button", { class: "btn btn-secondary btn-sm", onclick: ev => { err.hidden = true; ev.target.disabled = true;
+        save().catch(e => hwShowErr(err, e)).finally(() => { ev.target.disabled = false; }); } }, "Save")));
+}
+
+function providerHelp(provider) {
+  const [prov, steps] = DNS_HELP[provider] || [provider, []];
+  return [prov, h("ol", { class: "muted small gate-help" }, steps.map(t => h("li", {}, t)))];
+}
+
 function certStep(g, reload, show) {
   const c = g.certificate || {};
   const dl = h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("gate-ca").then(r => downloadText(r.pem, r.filename)).catch(show) },
     c.domain ? "Download router certificate (backup)" : "Download certificate");
   if (!c.domain) {
-    return gateStep(!!g.ca, "Your browser trusts the router",
-      h("p", { class: "muted small" }, "Browsers only allow passkeys on pages with a trusted certificate. Download the router's certificate and install it as a trusted authority, once per device (on a phone: Settings → Security → install a certificate)."),
-      dl,
-      h("p", { class: "muted small", style: "margin-top:8px" }, "No installing: give the sign-in page a name under your own domain on Cloudflare, or a free one from deSEC (yourname.dedyn.io). Set helios.gate.domain (and helios.gate.acme.dnsProvider) in site.nix; the router then gets a certificate every browser trusts."));
+    return gateStep(!!g.ca, "Your browser trusts the sign-in page",
+      h("p", { class: "muted small" }, "Browsers only allow passkeys on pages with a trusted certificate. Choose how:"),
+      gateNameForm(g, reload, show),
+      h("p", { class: "muted small", style: "margin-top:8px" }, "Router's own certificate: download it and install it as a trusted authority, once per device (on a phone: Settings → Security → install a certificate). With your own name, the next step after the apply is the provider's API token."),
+      dl);
   }
-  const [prov, help] = DNS_HELP[c.provider] || [c.provider, ""];
+  const [prov, help] = providerHelp(c.provider);
   const le = c.issuer === "letsencrypt";
   const fallback = !le && c.tokenSet && g.enforced;
+  const daysLeft = c.tokenExpires ? Math.floor((c.tokenExpires - Date.now() / 1000) / 86400) : null;
+  const change = h("details", { class: "gate-change" }, h("summary", {}, "Change the name or provider"), gateNameForm(g, reload, show));
   return gateStep(le, `Certificate for ${c.domain}`,
     fallback ? h("div", { class: "alert alert-warn small" }, h("strong", {}, "Using the router's own certificate for now. "),
       "Devices that haven't installed it can't use passkeys until Let's Encrypt works again; the code fallback still works on them. Check the token and the internet connection.") : null,
+    daysLeft !== null && daysLeft < TOKEN_MIN_DAYS ? h("div", { class: "alert alert-warn small" }, h("strong", {}, `The ${prov} token expires in ${Math.max(0, daysLeft)} days. `),
+      "Renewal stops working then. Make a new token with no expiry and set it here.") : null,
     h("p", { class: "muted small" }, le
       ? `Let's Encrypt, renewed automatically (valid until ${new Date(c.expires * 1000).toLocaleDateString()}). Browsers trust it: nothing to install.`
       : c.tokenSet
         ? "Waiting for Let's Encrypt (usually a minute). Until then, and if renewal keeps failing, the router's own certificate is used."
         : `Needs a ${prov} API token so the router can prove the domain with a DNS record. Nothing is exposed to the internet; the token stays on the router.`),
-    c.tokenSet && le ? null : h("p", { class: "muted small" }, help),
+    c.tokenSet && le ? null : help,
+    !le && c.log && c.log.length ? h("div", {}, h("div", { class: "muted small" }, "Latest from the certificate service:"),
+      h("pre", { class: "mono small gate-log" }, c.log.join("\n"))) : null,
     h("div", { class: "card-actions" },
       h("button", { class: "btn btn-" + (c.tokenSet ? "secondary" : "primary") + " btn-sm", onclick: () => dnsTokenDialog(prov, reload) }, c.tokenSet ? `Replace ${prov} token` : `Set ${prov} token`),
-      dl));
+      dl),
+    change);
 }
 
 function dnsTokenDialog(prov, reload) {
@@ -2531,7 +2616,9 @@ function dnsTokenDialog(prov, reload) {
   foot: close => [
     h("button", { class: "btn btn-primary", onclick: ev => { err.hidden = true; ev.target.disabled = true;
       apiInput(JSON.stringify({ current: pw.value, token: tok.value.trim() }), "gate-dns-token")
-        .then(() => { close(); toast("Token saved — the certificate usually arrives within a minute"); reload(); })
+        .then(r => { close();
+          toast(r.warning || (r.issuer === "letsencrypt" ? "Token saved — Let's Encrypt certificate in place" : "Token saved — the certificate usually arrives within a minute"), !!r.warning);
+          reload(); })
         .catch(e => hwShowErr(err, e)).finally(() => { ev.target.disabled = false; }); } }, "Save"),
     h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
   tok.focus();

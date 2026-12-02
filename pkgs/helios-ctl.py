@@ -397,6 +397,7 @@ def describe_change(old, new):
         elif before[tier] != after[tier]:
             msgs.append(f"Edit DNS tier {tier}")
     msgs += describe_services(old, new)
+    msgs += describe_gate_name(old, new)
     msgs += describe_firewall(old, new)
     before = {f["id"]: f for f in port_forward_records(old)}
     for f in port_forward_records(new):
@@ -3496,7 +3497,67 @@ ALNUM = string.ascii_lowercase + string.digits
 
 
 def cmd_notify_setup(a):
-    out({"ok": True, "created": sw_setup(a.rotate)})
+    created = sw_setup(a.rotate)
+    added = [] if created else sw_acl_ensure()
+    if added and not os.environ.get("HELIOS_NO_SYSTEMD"):
+        # Run from helios-solarwind-setup, which ntfy waits for: don't wait for ntfy here
+        run(["systemctl", "--no-block", "try-restart", "ntfy-sh.service"])
+    out({"ok": True, "created": created, "aclAdded": added})
+
+
+SW_DEFAULT_TOPICS = {"flare": "flare", "aurora": "aurora", "admin": "corona"}
+
+
+def sw_topics():
+    return SW.get("topics") or SW_DEFAULT_TOPICS
+
+
+def sw_access(topics, phone_user):
+    """ntfy's declarative ACL: the router writes every topic, the admin's phone
+    login reads them. The admin topic (sign-in codes) is in the list like the
+    others: nobody else has a login."""
+    access = []
+    for t in topics.values():
+        access += [f"helios:{t}:write-only", f"{phone_user}:{t}:read-only"]
+    return access
+
+
+def sw_env_read():
+    env = {}
+    for line in read_plain(SW_ENV).splitlines():
+        k, _, v = line.partition("=")
+        if k:
+            env[k] = v
+    return env
+
+
+def sw_env_write(env):
+    old = os.umask(0o077)
+    try:
+        tmp = SW_ENV + ".tmp"
+        with open(tmp, "w") as f:
+            for k, v in env.items():
+                f.write(f"{k}={v}\n")
+        os.replace(tmp, SW_ENV)
+    finally:
+        os.umask(old)
+
+
+def sw_acl_ensure():
+    """Routers set up before a topic existed (the admin topic): add its ACL entries,
+    keeping everything else byte for byte. Returns the entries added."""
+    if not os.path.exists(SW_ENV):
+        return []
+    env = sw_env_read()
+    phone_user = (read_json(SW_PHONE, {}) or {}).get("user") or "phone"
+    if not SW_USER_RE.match(phone_user):
+        return []
+    have = [x for x in env.get("NTFY_AUTH_ACCESS", "").split(",") if x]
+    added = [x for x in sw_access(sw_topics(), phone_user) if x not in have]
+    if added:
+        env["NTFY_AUTH_ACCESS"] = ",".join(have + added)
+        sw_env_write(env)
+    return added
 
 
 def sw_setup(rotate):
@@ -3506,7 +3567,7 @@ def sw_setup(rotate):
         return False
     if bcrypt is None:
         fail("python bcrypt module missing")
-    topics = SW.get("topics") or {"flare": "flare", "aurora": "aurora"}
+    topics = sw_topics()
     hash_ = lambda pw: bcrypt.hashpw(pw.encode(), bcrypt.gensalt(10)).decode()
     token = "tk_" + "".join(secrets.choice(ALNUM) for _ in range(29))
     phone_pw = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(24))
@@ -3514,9 +3575,7 @@ def sw_setup(rotate):
     phone_user = (read_json(SW_PHONE, {}) or {}).get("user") if a.rotate else None
     phone_user = phone_user if phone_user and SW_USER_RE.match(phone_user) else "phone"
     users = [f"helios:{hash_(secrets.token_urlsafe(24))}:user", f"{phone_user}:{hash_(phone_pw)}:user"]
-    access = []
-    for t in topics.values():
-        access += [f"helios:{t}:write-only", f"{phone_user}:{t}:read-only"]
+    access = sw_access(topics, phone_user)
     os.makedirs(DATA_DIR, exist_ok=True)
     old = os.umask(0o077)
     try:
@@ -3555,7 +3614,7 @@ def cmd_notify_credentials(a):
     for line in read_plain(SW_ENV).splitlines():
         k, _, v = line.partition("=")
         env[k] = v
-    topics = SW.get("topics") or {"flare": "flare", "aurora": "aurora"}
+    topics = sw_topics()
     old_user = (read_json(SW_PHONE, {}) or {}).get("user") or "phone"
     # keep helios's entries (and the token) byte-for-byte; replace everything else
     users = [u for u in env.get("NTFY_AUTH_USERS", "").split(",") if u.startswith("helios:")]
@@ -3612,6 +3671,8 @@ def cmd_notify_recent(a):
     auth = base64.b64encode(f"{phone['user']}:{phone['password']}".encode()).decode()
     msgs = []
     for kind, topic in topics.items():
+        if kind == "admin":
+            continue   # sign-in codes: on the admin's phone only, not listed here
         req = urllib.request.Request(f"{SW.get('url')}/{urllib.parse.quote(topic)}/json?poll=1&since=72h")
         req.add_header("Authorization", "Basic " + auth)
         try:
@@ -5763,9 +5824,12 @@ def gate_certificate():
     """Which certificate the sign-in page has: Let's Encrypt for the owner's domain
     (when issued and not expired), else the router's own."""
     domain = GATE.get("ownDomain")
+    meta = read_json(GATE_STATE, {}) or {}
     info = {"domain": domain, "provider": GATE.get("dnsProvider") if domain else None,
             "tokenSet": bool(domain) and read_plain(GATE.get("tlsMode") or "").strip() == "acme",
-            "issuer": "router", "expires": None}
+            "issuer": "router", "expires": None,
+            # When the provider said the token runs out (Cloudflare's verify answer)
+            "tokenExpires": meta.get("tokenExpires") if domain else None}
     pem = GATE.get("acmeCert")
     if domain and pem and os.path.exists(pem):
         r = run(["openssl", "x509", "-noout", "-enddate", "-in", pem])
@@ -5778,14 +5842,42 @@ def gate_certificate():
                     info["issuer"] = "letsencrypt"
             except ValueError:
                 pass   # unreadable date: report the router's own certificate
+    if info["tokenSet"] and info["issuer"] != "letsencrypt":
+        info["log"] = caddy_tls_log(domain)
     return info
+
+
+def caddy_tls_log(domain, lines=400, keep=4):
+    """The last few lines Caddy logged about getting this name's certificate (its
+    "tls" logger is at INFO: modules/gate.nix), as "level: message: error"."""
+    if os.environ.get("HELIOS_NO_SYSTEMD") and not os.environ.get("HELIOS_CADDY_LOG"):
+        return []
+    text = read_plain(os.environ["HELIOS_CADDY_LOG"]) if os.environ.get("HELIOS_CADDY_LOG") else \
+        run(["journalctl", "-u", "caddy.service", "-n", str(lines), "--no-pager", "-o", "cat"], timeout=20).stdout or ""
+    found = []
+    for line in text.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or not str(e.get("logger", "")).startswith("tls"):
+            continue
+        names = e.get("identifiers") or e.get("identifier") or e.get("domain") or e.get("subjects") or ""
+        if domain not in json.dumps(names) and domain not in str(e.get("msg", "")):
+            continue
+        msg = f"{e.get('level', 'info')}: {e.get('msg', '')}"
+        if e.get("error"):
+            msg += f": {e['error']}"
+        found.append(msg[:300])
+    return found[-keep:]
 
 
 def cmd_gate(a):
     user = admin_user()
     base = {"ok": True, "enabled": bool(GATE.get("enabled")), "url": GATE.get("url"), "fqdn": GATE.get("fqdn"),
             "rescue": bool(GATE.get("rescue")), "legacyTotp": os.path.exists(totp_file(user)),
-            "certificate": gate_certificate()}
+            "certificate": gate_certificate(), "name": gate_name_settings(load_state()),
+            "codeNotification": GATE.get("codeNotification") or "off"}
     if not GATE.get("enabled"):
         out({**base, "enforced": False, "synced": False, "passkeys": [], "totp": False})
         return
@@ -5812,14 +5904,57 @@ def cmd_gate_code(a):
     """The latest one-time code Authelia "sent" (its notifier writes to a file):
     asked for before registering a passkey or code."""
     gate_on()
-    text = read_plain(GATE["notifications"])
+    n = gate_code_parse(read_plain(GATE["notifications"]))
+    out({"ok": True, "code": n["code"], "sent": n["sent"], "text": None if n["code"] else n["block"].strip()[-600:]})
+
+
+def gate_code_parse(text):
+    """The newest message in Authelia's file notifier: its Date and Subject lines,
+    then the plain-text email (no "Body:" line). A one-time code is the line on its
+    own between two dashed rules."""
     block = text[text.rfind("Date:"):] if "Date:" in text else text[-2000:]
-    # Authelia's file notifier writes Date/Recipient/Subject and the plain-text email
-    # (no "Body:" line); the code is the line on its own between two dashed rules
     m = re.search(r"(?m)^\s*([A-Z0-9]{6,20})\s*$", block)
-    when = re.search(r"Date:\s*(.+)", block)
-    out({"ok": True, "code": m.group(1) if m else None, "sent": when.group(1).strip() if when else None,
-         "text": None if m else block.strip()[-600:]})
+    when = re.search(r"Date:[ \t]*(.+)", block)
+    subject = re.search(r"Subject:[ \t]*(.+)", block)
+    return {"code": m.group(1) if m else None, "sent": when.group(1).strip() if when else None,
+            "subject": subject.group(1).strip()[:120] if subject else None, "block": block}
+
+
+def gate_code_message(n, mode, host):
+    """(title, body) for the admin topic, or None. mode "code" includes the code,
+    "alert" only says one was asked for (a proxy elsewhere could read it)."""
+    if not n["sent"] or mode not in ("code", "alert"):
+        return None
+    title = f"HeliOS ({host}): sign-in code"
+    warn = "Someone signed in with the admin password at the sign-in page. Not you? Change the admin password."
+    if n["code"] and mode == "code":
+        return title, f"One-time code: {n['code']}\n(valid 5 minutes, for adding a passkey or code)\n\n{warn}"
+    if n["code"]:
+        return title, f"A one-time code was asked for. Read it in Photosphere → Advanced → Passkey sign-in (Show latest code).\n\n{warn}"
+    return f"HeliOS ({host}): sign-in page", f"{n['subject'] or 'A notification from the sign-in page'}.\n\n{warn}"
+
+
+def cmd_gate_code_notify(a):
+    """Run by helios-gate-code.path when Authelia writes a notification: send the
+    newest one to the admin-only topic, once."""
+    mode = GATE.get("codeNotification") or "off"
+    if not GATE.get("enabled") or mode == "off":
+        out({"ok": True, "sent": False, "reason": "off"})
+        return
+    n = gate_code_parse(read_plain(GATE["notifications"]))
+    msg = gate_code_message(n, mode, CFG.get("hostName", "helios"))
+    if not msg:
+        out({"ok": True, "sent": False, "reason": "nothing new"})
+        return
+    seen_file = GATE.get("codeNotifiedFile") or os.path.join(DATA_DIR, "gate-code-notified")
+    digest = hashlib.sha256(n["block"].encode()).hexdigest()
+    if read_plain(seen_file).strip() == digest:
+        out({"ok": True, "sent": False, "reason": "already sent"})
+        return
+    sent = notify("admin", msg[0], msg[1], priority="high", tags="key")
+    if sent:
+        write_private(seen_file, digest + "\n")
+    out({"ok": True, "sent": sent, "mode": mode})
 
 
 def cmd_gate_ca(a):
@@ -5833,6 +5968,110 @@ def cmd_gate_ca(a):
 
 
 DNS_TOKEN_RE = re.compile(r"[A-Za-z0-9._~-]{16,200}")
+# The same patterns as modules/options.nix (gateDomainRegex, gateEmailRegex), whole string
+GATE_DOMAIN_RE = re.compile(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}")
+GATE_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?[.])+[A-Za-z]{2,63}")
+GATE_PROVIDERS = ("cloudflare", "desec")
+GATE_NAME_KEYS = (("domain", "helios.gate.domain"), ("dnsProvider", "helios.gate.acme.dnsProvider"),
+                  ("acmeEmail", "helios.gate.acme.email"))
+# Tokens that run out sooner than this break a renewal (Let's Encrypt: every ~60 days)
+TOKEN_MIN_DAYS = 120
+
+
+def gate_name_settings(s):
+    """The sign-in page's own name: what's applied (config.json), what Photosphere
+    saved (state.json "gate", maybe not applied yet) and which values site.nix
+    sets (those win, and are read-only in Photosphere)."""
+    sources = GATE.get("sources") or {}
+    applied = {"domain": GATE.get("ownDomain"), "dnsProvider": GATE.get("dnsProvider") if GATE.get("ownDomain") else None,
+               "acmeEmail": GATE.get("acmeEmail")}
+    saved = {k: (s.get("gate") or {}).get(k) for k, _ in GATE_NAME_KEYS}
+    site = {k: applied[k] if sources.get(k) == "site" else None for k, _ in GATE_NAME_KEYS}
+    if sources.get("dnsProvider") == "site":
+        site["dnsProvider"] = GATE.get("dnsProvider")
+    return {"applied": applied, "saved": saved, "site": site,
+            "readOnly": sorted(k for k, _ in GATE_NAME_KEYS if sources.get(k) == "site")}
+
+
+def gate_name_check(domain, provider, email):
+    if domain is not None:
+        if len(domain) > 253 or not GATE_DOMAIN_RE.fullmatch(domain):
+            fail("That isn't a name the router can use: lowercase letters, digits and - in parts "
+                 "separated by dots, like helios.example.com")
+    if provider is not None and provider not in GATE_PROVIDERS:
+        fail("DNS provider must be cloudflare or desec")
+    if email is not None and (len(email) > 254 or not GATE_EMAIL_RE.fullmatch(email)):
+        fail("That doesn't look like an e-mail address")
+
+
+def cmd_gate_domain(a):
+    """Your own name for the sign-in page (a Let's Encrypt certificate through a DNS
+    record at the provider), saved in state.json and applied with the usual Apply
+    (confirm or roll back). --clear goes back to the router's own name and
+    certificate. Values site.nix sets can't be changed here. Passkeys belong to the
+    name, so changing a name in use needs --confirm-rename."""
+    norm = lambda v: None if v is None else v.strip()
+    domain = norm(a.domain)
+    domain = domain.lower().rstrip(".") if domain else domain
+    provider, email = norm(a.provider), norm(a.email)
+    with Lock():
+        s = load_state()
+        names = gate_name_settings(s)
+        ro = names["readOnly"]
+        if a.clear:
+            if a.domain is not None or a.provider is not None or a.email is not None:
+                fail("--clear takes no other values")
+            if "domain" in ro:
+                fail("The name is set in site.nix (helios.gate.domain): remove it there")
+            new = {}
+        else:
+            gate_name_check(domain or None, provider or None, email or None)
+            new = {}
+            given = {"domain": domain, "dnsProvider": provider, "acmeEmail": email}
+            for key, option in GATE_NAME_KEYS:
+                v = given[key]
+                if key in ro:
+                    if v and v != names["site"][key]:
+                        fail(f"{option} is set in site.nix ({names['site'][key]}): change it there")
+                    continue
+                if v:
+                    new[key] = v
+            if "domain" not in ro and not new.get("domain"):
+                fail("Give the name, like helios.example.com (or --clear)")
+            if "dnsProvider" not in ro and not new.get("dnsProvider"):
+                fail("Choose the DNS provider: cloudflare or desec")
+        old = s.get("gate") or {}
+        # The name passkeys are registered for now: the applied one, else a saved one
+        current = names["applied"]["domain"] or old.get("domain")
+        target = names["site"]["domain"] or new.get("domain")
+        if current and target != current and not a.confirm_rename:
+            out({"ok": False, "confirm": "rename", "from": current, "to": target,
+                 "error": f"Passkeys are tied to {current}. After this change they stop working at the sign-in page "
+                          f"and need registering again for {target or 'the router’s own name'} (the code fallback still works). "
+                          "Confirm the rename to go ahead."})
+            # Exit 0: an answer (a question for the user), not a failure, so Photosphere
+            # reads "confirm" whichever way Cockpit hands back a failed command
+            return
+        if new == old:
+            out({"ok": True, "dirty": state_dirty(), "name": gate_name_settings(s), "changed": False})
+            return
+        if new:
+            s["gate"] = new
+        else:
+            s.pop("gate", None)
+        save_state(s)
+    out({"ok": True, "dirty": True, "changed": True, "name": gate_name_settings(s)})
+
+
+def describe_gate_name(old, new):
+    o, n = old.get("gate") or {}, new.get("gate") or {}
+    if o == n:
+        return []
+    if not n.get("domain") and o.get("domain"):
+        return ["Passkey sign-in: back to the router's own name and certificate"]
+    if n.get("domain") != o.get("domain"):
+        return [f"Passkey sign-in name: {n.get('domain') or 'from site.nix'} ({n.get('dnsProvider') or 'site.nix'})"]
+    return ["Passkey sign-in: change DNS provider or e-mail"]
 
 
 def gate_tls_mode(mode):
@@ -5866,12 +6105,15 @@ def cmd_gate_dns_token(a):
     gate_on()
     user = admin_user()
     if not GATE.get("ownDomain"):
-        fail("No own domain set: helios.gate.domain in site.nix")
+        fail("No own name for the sign-in page yet: choose “Your own name” above, save and apply first")
     d = stdin_json()
     gate_require_password(user, d)
     token = str(d.get("token") or "").strip()
     if token and not DNS_TOKEN_RE.fullmatch(token):
         fail("That doesn't look like an API token (letters, digits, - _ . ~ only)")
+    check = dns_token_verify(GATE.get("dnsProvider"), token) if token else {}
+    if check.get("valid") is False:
+        fail(check["error"])
     cred = GATE["dnsCred"]
     tmp = f"{cred}.{os.getpid()}.tmp"
     r = run(["systemd-creds", "encrypt", "--with-key=host", f"--name={GATE['credName']}", "-", tmp], input=token)
@@ -5883,9 +6125,17 @@ def cmd_gate_dns_token(a):
         fail(f"Couldn't store the token: {(r.stderr or r.stdout).strip()[-200:]}")
     os.chmod(tmp, 0o400)
     os.replace(tmp, cred)
+    write_json(GATE_STATE, {**(read_json(GATE_STATE, {}) or {}), "tokenExpires": check.get("expires")})
     gate_tls_mode("acme" if token else "internal")
+    # Caddy keeps using a stored certificate that's still valid and only asks the
+    # other issuer near its expiry: drop the one for the mode we're leaving
+    gate_drop_cert("local" if token else "acme-v02.api.letsencrypt.org-directory")
     if caddy_restart():
-        out({"ok": True, "tokenSet": bool(token)})
+        issuer = gate_wait_issuer("letsencrypt", 60 if GATE.get("dnsProvider") == "cloudflare" else 0) if token else "router"
+        res = {"ok": True, "tokenSet": bool(token), "issuer": issuer, "tokenExpires": check.get("expires")}
+        if check.get("warning"):
+            res["warning"] = check["warning"]
+        out(res)
         return
     # The plugin refused the token (or Caddy failed otherwise): back to the router's own
     gate_tls_mode("internal")
@@ -5894,6 +6144,65 @@ def cmd_gate_dns_token(a):
     if token:
         log = log.replace(token, "[token]")   # some plugins quote the token they reject
     fail(f"Caddy wouldn't start with that token, so the router's own certificate is back in use. {log[-300:]}")
+
+
+def gate_drop_cert(issuer_dir):
+    """Remove Caddy's stored certificate for the own domain from one issuer's folder."""
+    domain, root = GATE.get("ownDomain"), GATE.get("caddyCerts")
+    if not domain or not root or not GATE_DOMAIN_RE.fullmatch(domain):
+        return
+    path = os.path.realpath(os.path.join(root, issuer_dir, domain))
+    if os.path.dirname(os.path.dirname(path)) != os.path.realpath(root):
+        return
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def gate_wait_issuer(want, seconds):
+    """Poll the certificate's issuer for up to `seconds` (Let's Encrypt usually
+    answers within a minute through Cloudflare; deSEC takes minutes)."""
+    end = time.time() + seconds
+    while True:
+        issuer = gate_certificate()["issuer"]
+        if issuer == want or time.time() >= end or os.environ.get("HELIOS_NO_SYSTEMD"):
+            return issuer
+        time.sleep(3)
+
+
+CLOUDFLARE_API = os.environ.get("HELIOS_CLOUDFLARE_API", "https://api.cloudflare.com/client/v4")
+
+
+def dns_token_verify(provider, token):
+    """Ask the provider about the token, where it can say: Cloudflare's verify
+    endpoint answers whether it's active and when it expires. {"valid": False,
+    "error"} refuses it; no answer (offline) accepts it unchecked."""
+    if provider != "cloudflare":
+        return {}
+    req = urllib.request.Request(f"{CLOUDFLARE_API}/user/tokens/verify", headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            body = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read() or b"{}")
+        except ValueError:
+            return {}
+    except (OSError, ValueError):
+        return {}
+    res = body.get("result") or {}
+    if not body.get("success") or res.get("status") not in (None, "active"):
+        return {"valid": False, "error": "Cloudflare says this token isn't valid (or isn't active). Copy it again, or make a new one."}
+    out_ = {"valid": True, "expires": None}
+    if res.get("expires_on"):
+        try:
+            exp = dt.datetime.fromisoformat(str(res["expires_on"]).replace("Z", "+00:00"))
+            out_["expires"] = int(exp.timestamp())
+        except ValueError:
+            return out_
+        days = (out_["expires"] - now()) / 86400
+        if days < TOKEN_MIN_DAYS:
+            out_["warning"] = (f"This token expires in {max(0, round(days))} days, before the certificate's first renewals. "
+                               "Make a new one with no expiry (Cloudflare: TTL left empty) and set it here.")
+    return out_
 
 
 def cmd_gate_totp_begin(a):
@@ -6009,7 +6318,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear"}
+NO_GIT = {"podman", "podman-logs", "podman-restart", "gate-dns-token", "gate-code-notify", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear"}
 
 
 def main():
@@ -6213,6 +6522,14 @@ def main():
                    ("gate-totp-remove", cmd_gate_totp_remove), ("gate-passkey-remove", cmd_gate_passkey_remove),
                    ("gate-enforce", cmd_gate_enforce), ("gate-off", cmd_gate_off), ("gate-dns-token", cmd_gate_dns_token)):
         sub.add_parser(nm).set_defaults(fn=fn)
+    sub.add_parser("gate-code-notify").set_defaults(fn=cmd_gate_code_notify)
+    x = sub.add_parser("gate-domain")
+    x.add_argument("--domain")
+    x.add_argument("--provider")   # checked by gate_name_check (JSON errors for Photosphere)
+    x.add_argument("--email")
+    x.add_argument("--clear", action="store_true")
+    x.add_argument("--confirm-rename", action="store_true")
+    x.set_defaults(fn=cmd_gate_domain)
     x = sub.add_parser("vulnix-report")
     x.add_argument("file")
     x.set_defaults(fn=cmd_vulnix_report)

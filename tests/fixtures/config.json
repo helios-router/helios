@@ -9,7 +9,7 @@
   "services": [["kea-dhcp4-server", "DHCP"], ["adguardhome", "Magnetosphere (DNS filter)"], ["nftables", "Heliopause (firewall)"],
                ["miniupnpd", "UPnP"], ["ntfy-sh", "Solar Wind (notifications)"]],
   "solarWind": { "enable": true, "exposure": "local", "publicUrl": null, "lanUrl": "http://10.20.0.1:2586",
-                 "topics": { "flare": "flare", "aurora": "aurora" }, "url": "", "tokenFile": "" },
+                 "topics": { "flare": "flare", "aurora": "aurora", "admin": "corona" }, "url": "", "tokenFile": "" },
   "heliosphere": false,
   "reservedNames": ["helios", "heliosphere"]
 }
