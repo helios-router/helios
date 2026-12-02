@@ -90,13 +90,10 @@ The row of tiles refreshes every 10 seconds (the live numbers update every 2 sec
 
 | Card | Contents |
 | --- | --- |
-| Internet throughput | Live chart of WAN download and upload for the last 3 minutes (see [Traffic](Page-Traffic) for how to read it). |
-| Internet | WAN link state, IPv4 address, IPv6 address (global scope only), default gateway, and the last outage. |
-| Networks | Each network with its VLAN id, gateway address and number of leases. The "Devices" link goes to [Devices](Page-Devices). |
+| Internet | WAN link state, IPv4 and global IPv6 addresses, default gateway, last outage, and the number of open UPnP ports. **Live traffic** opens Traffic. The port count opens UPnP. |
 | Services | The services HeliOS watches (DHCP, DNS filter, firewall, NTP, and any optional ones that are installed), each with a green, amber or red dot and a **Restart** button. The header says "All running" or "N failed". Restart runs `systemctl restart <unit>` directly; it is not a pending change. Services that are not installed and not running are hidden. |
-| Tailscale | Whether the router's admin exit node is online (or "not logged in"), its Tailscale address, how many peers are online, and whether the Heliosphere (family exit) container is running. While the router needs a login, the card shows an **Auth key** field: paste a key made in the Tailscale admin console (Settings → Keys, tagged `tag:helios`, after applying your tailnet policy) and press **Log in**. Once it's online, **Log in with a new key** does the same, after asking, because the router logs out first. The key goes to `helios-ctl tailscale-login` over stdin and is stored in `/var/lib/tailscale/authkey` (mode 0600); NixOS's `tailscaled-autoconnect` logs in with it using the router's tag and flags. |
+| Admin Tailscale | Whether the router's admin exit node is online (or "not logged in"), its Tailscale address, and how many peers are online. While the router needs a login, the card shows an **Auth key** field: paste a key made in the Tailscale admin console (Settings → Keys, tagged `tag:helios`, after applying your tailnet policy) and press **Log in**. Once it's online, **Log in with a new key** does the same, after asking, because the router logs out first. The key goes to `helios-ctl tailscale-login` over stdin and is stored in `/var/lib/tailscale/authkey` (mode 0600); NixOS's `tailscaled-autoconnect` logs in with it using the router's tag and flags. |
 | System | Uptime, load average (1, 5, 15 minutes) and memory used with a bar. |
-| QoS & UPnP | Whether the smart queue (CAKE) is on and its download and upload rates, and how many UPnP ports are open. "Tune" opens the [QoS](Page-QoS) tab. |
 
 ## Gotchas
 

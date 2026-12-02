@@ -581,7 +581,7 @@ def cmd_device_set(a):
             "mac": mac, "name": name, "vlan": vlan, "ip": ip, "profile": profile,
             "blocked": bool(d.get("blocked", (old or {}).get("blocked", False))),
             # Admin networks reach everything already; "media" matters only elsewhere
-            "media": bool(d.get("media", False)) and not network_access(s, vlan).get("admin"),
+            "media": bool(d.get("media", (old or {}).get("media", False))) and not network_access(s, vlan).get("admin"),
             "notes": (d.get("notes") or "")[:200],
         }
         # Absent key keeps the old setting (CLI edits); null/false removes it
@@ -595,8 +595,10 @@ def cmd_device_set(a):
             new["groups"] = groups
         # Which media servers a media device may use: absent/null = all of them
         if new["media"] and not firewall_data(s)["mediaMigrated"]:
-            sel = d["mediaServers"] if "mediaServers" in d else (old or {}).get("mediaServers")
-            if sel is not None:
+            if "mediaServers" not in d:
+                if old and "mediaServers" in old:
+                    new["mediaServers"] = old["mediaServers"]
+            elif (sel := d["mediaServers"]) is not None:
                 if not isinstance(sel, list) or not all(isinstance(x, str) for x in sel):
                     fail("mediaServers must be a list of media server names, or null for all")
                 servers = {x["name"] for x in others if x.get("mediaServer")}
@@ -606,7 +608,7 @@ def cmd_device_set(a):
                 if not sel:
                     fail("pick at least one media server, or allow all of them")
                 new["mediaServers"] = sorted(set(sel))
-        if old and old.get("mediaServer"):
+        if old and old.get("mediaServer") and (old["name"] != name or not ms):
             # A server renamed, or no longer a server: follow it in media devices' lists
             for x in others:
                 if old["name"] in (x.get("mediaServers") or []):

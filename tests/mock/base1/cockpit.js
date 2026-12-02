@@ -670,12 +670,18 @@
         const net = { trusted: "10.20.0", family: "10.30.0", iot: "10.40.0", strict: "10.50.0", mgmt: "10.99.0" }[d.vlan];
         let ip = ex && ex.vlan === d.vlan ? ex.ip : null;
         for (let i = 20; !ip && i < 100; i++) if (!devices.find(x => x.ip === `${net}.${i}`)) ip = `${net}.${i}`;
-        const nd = { mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media: !!d.media && !access(networks.find(n => n.name === d.vlan)).admin, notes: d.notes || "" };
-        if (nd.media && Array.isArray(d.mediaServers)) { if (!d.mediaServers.length) return { ok: false, error: "pick at least one media server, or allow all of them" }; nd.mediaServers = [...d.mediaServers]; }
-        else if (ex) delete ex.mediaServers;
+        const media = !!(d.media ?? ex?.media) && !access(networks.find(n => n.name === d.vlan)).admin;
+        const nd = { ...ex, mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media, notes: d.notes || "" };
+        if (!media || d.mediaServers === null) delete nd.mediaServers;
+        else if (Array.isArray(d.mediaServers)) {
+          if (!d.mediaServers.length) return { ok: false, error: "pick at least one media server, or allow all of them" };
+          nd.mediaServers = [...d.mediaServers];
+        }
         if (d.mediaServer && !d.mediaServer.tcp.length && !d.mediaServer.udp.length) return { ok: false, error: "a media server needs at least one port" };
-        if (d.mediaServer) nd.mediaServer = d.mediaServer; else if (ex) delete ex.mediaServer;
-        if (ex) Object.assign(ex, nd); else devices.push(nd);
+        if (d.mediaServer) nd.mediaServer = d.mediaServer;
+        else if (Object.hasOwn(d, "mediaServer")) delete nd.mediaServer;
+        if (ex) devices[devices.indexOf(ex)] = nd;
+        else devices.push(nd);
         return { ok: true, device: nd, dirty: true };
       }
       case "device-remove": { const i = devices.findIndex(x => x.mac === rest[0]); devices.splice(i, 1); return { ok: true }; }

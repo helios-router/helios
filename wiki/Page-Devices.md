@@ -65,8 +65,8 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 | NEW | Not named yet. |
 | PAUSED | The device is cut off from the internet and other networks (see Pause). |
 | RESTRICTED | Unnamed, and the restriction above is active for its network. |
-| Media | Marked as a media device (TV, streaming stick, speaker). |
-| Media server | Marked as a media server. Hover to see its ports. |
+| Media / Casting | An existing media client or casting target. |
+| Media server | An existing media server awaiting migration. Hover to see its ports. |
 
 ### Pause
 
@@ -83,11 +83,10 @@ Open it with **Name it** (unnamed device) or **Edit** (named). Saving runs `heli
 | Name | Lowercase letters, digits and dashes, up to 32 characters, starting with a letter or digit. Must be unique among devices and cannot start with `net-` (reserved for network defaults). The router's own name and `heliosphere` are left out of the suggestions, but saving does not check for them, so avoid using them. The device answers as `name.<your domain>` from every network. Under the field are one-click name suggestions: planets and moons for most networks, Kuiper-belt objects for networks whose role uses that theme (IoT and Mgmt by default). |
 | Network | Which network the device belongs to. The fixed IP is reserved on this network. |
 | Filtering profile | One of your profiles (see [Filtering](Page-Filtering)). New devices start with their network's default profile, or "default" if none is set. Changing the network on a new device changes the preselected profile only while you have not picked one yourself. |
-| Media device | Not shown on admin networks (they already reach everything). For TVs, streaming sticks, consoles and speakers. A media device can reach media servers and phones on casting-enabled networks can reach it. If any media servers exist you can choose "every media server, including future ones" or "only these". |
-| Media server | For a device that runs Plex, Jellyfin, Emby, a music server or similar. Media devices may reach it on the ports you list, and nothing else of theirs can reach it. |
-| TCP ports / UDP ports | Up to 16 each, 1-65535. A server needs at least one port. Preset buttons fill common ports (Jellyfin, Emby, Plex, Navidrome, Lyrion, Audiobookshelf, MPD, HDHomeRun, Channels DVR, Tvheadend). |
-| Whole networks that may use it too | Entire networks that may reach the server's ports, such as Family so phones and laptops can stream. Networks that already reach everything are not listed. |
+| Firewall groups | Groups whose firewall rules apply to this device. |
 | Notes | Free text, up to 200 characters. |
+
+Manage stream access in **Firewall** using a service profile and an allow rule from the client to the server. Use **Firewall → Advanced → Rules → Preview media migration** to carry existing media grants into the rule list. Editing a device's name, profile or notes preserves its existing media settings.
 
 Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget device**.
 

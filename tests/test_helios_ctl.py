@@ -344,6 +344,10 @@ class HeliosCtl(unittest.TestCase):
         self.assertNotIn("mediaServers", self.helios("device-set", json.dumps(tv))["device"])          # default: every server
         r = self.helios("device-set", json.dumps({**tv, "mediaServers": ["plexbox"]}))
         self.assertEqual(r["device"]["mediaServers"], ["plexbox"])
+        device_edit = {k: v for k, v in tv.items() if k != "media"}
+        saved = self.helios("device-set", json.dumps({**device_edit, "notes": "Living room"}))["device"]
+        self.assertTrue(saved["media"])
+        self.assertEqual(saved["mediaServers"], ["plexbox"])
         for bad, msg in ((["nope"], "isn't a media server"), ([], "at least one media server"), ("plexbox", "list")):
             self.assertIn(msg, self.helios("device-set", json.dumps({**tv, "mediaServers": bad}), ok=False)["error"])
         dev = lambda n: next(d for d in load_json(os.path.join(self.cfg, "state.json"))["devices"] if d["name"] == n)

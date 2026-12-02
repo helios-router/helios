@@ -11,30 +11,24 @@ Everything that stays on screen no matter which tab you open: the title, the tab
 
 ## Tabs
 
-Tabs are two rows high. The main row is always visible. A second, smaller row sits under some main tabs and holds the **advanced** tabs. These only appear once you turn on advanced mode with the gear button.
+The header shows six categories. Open a category to see its sub-tabs above the page content. Overview, Firewall, Notifications, and History each show a Basic/Advanced switch beside their sub-tabs. The header gear controls the same setting.
 
-| Main tab | Advanced tab under it |
-|---|---|
-| Overview | Hardware |
-| Devices (with a badge) | Networks |
-| Traffic | Filtering |
-| Notifications | Remote access |
-| QoS and UPnP (side by side) | Printing |
-| History | Advanced |
+| Category | Basic sub-tabs | Additional Advanced sub-tabs |
+|---|---|---|
+| Overview | Overview | Hardware, Printing |
+| Devices | Devices, Networks | |
+| Traffic | Traffic, QoS | |
+| Firewall | Rules, UPnP & Port Forwarding | Filtering |
+| Notifications | Notifications | Remote access |
+| History | History | Advanced |
 
-See [Overview](Page-Overview), [Hardware](Page-Hardware), [Devices](Page-Devices), [Networks](Page-Networks), [Traffic](Page-Traffic), [Filtering](Page-Filtering), [Notifications](Page-Notifications), [Remote access](Page-Remote-Access), [QoS](Page-QoS), [UPnP](Page-UPnP), [Printing](Page-Printing), [History](Page-History) and [Advanced](Page-Advanced).
+The Devices badge counts unnamed devices. The active category stays highlighted when you open a sub-tab. Bookmarks such as `#qos` and `#printing` still open the same pages. Remote access appears when its service is on.
 
-Details:
-
-- **Devices badge**: the number of devices currently on the network that you have not named yet. It is hidden when the number is 0. The badge is read once at page load.
-- **Remote access and Printing** are hidden even in advanced mode when their service is switched off (Advanced, Services). Open their address directly and you get a card with a "Turn on" button instead. See [Remote access](Page-Remote-Access) and [Printing](Page-Printing).
-- **Address**: the tab is kept in the URL (`#qos`, `#history`, ...). An unknown name falls back to Overview. You can bookmark a tab.
-- **Active tab** is underlined.
-- **Empty second rows** are hidden: if none of the advanced tabs under a column is visible, that row disappears.
+Firewall keeps the selected Rules or UPnP page when you switch modes. Advanced adds the ordered rule editor and the Service Objects card to Rules. It also adds mapping details and block controls to UPnP. Switching to Basic from Filtering opens Rules.
 
 ### Phone dropdown
 
-When the window is 1000 pixels wide or narrower, the tab row is replaced by a single drop-down list (the phone's own picker). It lists exactly the tabs that are visible right now, so advanced tabs show up in it after you press the gear. The Devices entry includes the count, for example "Devices (3)". Choosing an entry changes the page.
+At 1000 pixels wide or narrower, the header uses a dropdown for the six categories. The selected category's sub-tabs remain directly above its content.
 
 ## Theme button
 
@@ -47,15 +41,15 @@ The sun/moon button switches between light and dark.
 
 The choice is stored per browser (not on the router). If the browser blocks storage, the button still works but is forgotten on reload. Charts redraw when the theme changes.
 
-## Gear button (advanced mode)
+## Basic and Advanced modes
 
-The gear shows or hides the advanced tabs.
+The category switch and the header gear control a single mode across Photosphere.
 
 - It is stored in the browser, per browser and per router address. It is not a router setting, and other people using the UI are not affected.
 - Default is off.
-- If you turn it off while on an advanced tab, you are taken to Overview.
+- If you turn it off while on an advanced sub-tab, Photosphere opens its parent category.
 - If you open an advanced tab by address while advanced mode is off, you see a card "Advanced setting" with a "Show advanced settings" button. Pressing it turns the gear on.
-- Advanced mode only hides tabs. It does not change what the router does.
+- Advanced mode reveals more controls and sub-tabs. Router settings still use the same Apply flow.
 
 ## "Administrative access needed" notice
 
@@ -114,12 +108,12 @@ Short messages appear at the bottom: green for success (about 3.5 seconds), red 
 
 ## Under the hood
 
-- `pkgs/photosphere/index.html:15-50`: header, tabs and second-row structure, `#tab-menu`, gear and theme buttons, `#access` alert, `#pending` bar.
+- `pkgs/photosphere/index.html:15-50`: header and category navigation, `#tab-menu`, gear and theme buttons, `#access` alert, `#pending` bar.
 - `pkgs/photosphere/photosphere.js:127-152`: theme (`photosphere-theme` in localStorage, falls back to Cockpit's `shell:style`).
 - `pkgs/photosphere/photosphere.js:154-170`: `api()` runs `helios-ctl` with Cockpit's superuser channel and shows the access notice.
 - `pkgs/photosphere/photosphere.js:341-362`: `refreshPending()`, discard and apply buttons (5 s poll).
 - `pkgs/photosphere/photosphere.js:387-436`: `openApplyModal()`, 1 s poll of `apply-status`.
-- `pkgs/photosphere/photosphere.js:2247-2300`: advanced mode (`photosphere-advanced`), `ADV_TABS`, `applyAdvanced()`, `syncTabMenu()`, `VIEWS`, `rerender()`.
+- `pkgs/photosphere/photosphere.js:2247-2300`: advanced mode (`photosphere-advanced`), `CHILD_PAGES`, `applyAdvanced()`, `syncTabMenu()`, `VIEWS`, `rerender()`.
 - `pkgs/photosphere/photosphere.css:357-368`: phone dropdown breakpoint (max-width 1000px).
 - `pkgs/photosphere/photosphere.js:2065-2081`: `rebootNow()` and the Overview reboot banner.
 - `pkgs/helios-ctl.py:835-858`: `pending`, `discard`, `restore`. `:295-345` `describe_change()` builds the list.

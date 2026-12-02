@@ -366,12 +366,6 @@ textarea { resize: vertical; }
 .btn-icon { min-width: 0 !important; width: 28px; height: 24px; padding: 0; justify-content: center; flex: none; border-radius: 4px; }
 .btn-icon.btn-resume { background: var(--ok-soft); }
 .name-cell .primary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-/* Tabs in columns: the advanced tabs sit in a second row under the main tab they belong with */
-.tabs { flex-wrap: nowrap; align-items: flex-start; }
-.tab-col { display: flex; flex-direction: column; align-items: center; }
-.tab-sub { display: flex; gap: 4px; margin-top: 2px; }
-.tab-sub a { font-size: 13px; padding: 6px 14px 7px; white-space: nowrap; }
-.tabs .tab-col + .tab-col { margin-left: 2px; }
 th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 /* Device pause toggle: the icon shows the state, not the action */
 .btn-icon.state-running, .btn-icon.state-paused { border-color: currentColor; }
@@ -401,24 +395,23 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .steps { margin: 6px 0 10px; padding-left: 22px; }
 .steps > li { margin: 0 0 10px; }
 
-/* Firewall */
-.firewall-nav, .firewall-form-foot {
+/* Category navigation and firewall forms */
+.category-toolbar, .firewall-form-foot {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
 }
-.firewall-nav { margin-bottom: 16px; }
-.firewall-sections, .firewall-checks {
+.category-toolbar { margin-bottom: 16px; }
+#category-mode { margin-left: auto; }
+.section-tabs, .firewall-checks {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px;
 }
-.firewall-sections a { padding: 6px 0; color: var(--text-2); border-bottom: 2px solid transparent; }
-.firewall-sections a[aria-current="page"] { color: var(--text); border-color: var(--primary); }
+.section-tabs a { padding: 6px 0; color: var(--text-2); border-bottom: 2px solid transparent; }
+.section-tabs a[aria-current="page"] { color: var(--text); border-color: var(--primary); }
 .firewall-rule-fields, .firewall-entry { display: grid; gap: 12px; }
 .firewall-rule-fields { grid-template-columns: minmax(0, 1fr) minmax(0, .65fr) repeat(2, minmax(0, 1fr)); }
 .firewall-entry { grid-template-columns: minmax(0, .65fr) minmax(0, 1fr) auto; align-items: end; }
 .firewall-field { display: grid; gap: 4px; min-width: 0; }
 .firewall-field > input, .firewall-field > select { width: 100%; min-width: 0; }
 .firewall-form-foot p { margin: 0; }
-.firewall-forwarding > summary { cursor: pointer; font-weight: 600; }
-.firewall-forwarding[open] > summary { margin-bottom: 16px; }
 .firewall-advanced { grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr); align-items: start; }
 .firewall-advanced > .card { min-width: 0; }
 .firewall-reorder, .firewall-row-actions { display: flex; gap: 4px; }

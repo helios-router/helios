@@ -13,6 +13,15 @@ const [url, outDir, list = "firefox,webkit"] = process.argv.slice(2);
 if (!url || !outDir) { console.error("usage: node tests/browsers.cjs <demo-url> <out-dir> [engines]"); process.exit(2); }
 fs.mkdirSync(outDir, { recursive: true });
 const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1366, height: 900 } };
+const CATEGORIES = {
+  overview: ["hardware", "printing"],
+  devices: ["networks"],
+  traffic: ["qos"],
+  firewall: [],
+  notifications: ["remote"],
+  history: ["advanced"],
+};
+const ADVANCED_CATEGORIES = ["overview", "firewall", "notifications", "history"];
 
 async function checkFirewall(page, size) {
   const button = name => page.getByRole("button", { name, exact: true });
@@ -22,11 +31,58 @@ async function checkFirewall(page, size) {
   const navigate = async tab => {
     if (size === "phone") await page.selectOption("#tab-menu", tab);
     else await page.locator(`#tabs a[data-tab="${tab}"]`).click();
+    await page.waitForURL(current => current.hash === "#" + tab);
   };
+  await navigate("devices");
+  for (const [device, badge] of [["pluto", "Media"], ["titan", "Media server"]]) {
+    const deviceRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: `Firewall for ${device}`, exact: true }) });
+    await deviceRow.getByRole("button", { name: "Edit", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: `Edit ${device}` });
+    if (await editor.getByRole("checkbox", { name: /media (device|client|server)/i }).count())
+      throw new Error("the device editor still has legacy media toggles");
+    await editor.getByRole("textbox", { name: "Notes", exact: true }).fill("Updated device notes");
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await deviceRow.getByText("Updated device notes", { exact: true }).waitFor();
+    await deviceRow.getByText(badge, { exact: true }).waitFor();
+  }
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+  await page.locator("#pending").waitFor({ state: "hidden" });
   await navigate("firewall");
   await heading("Firewall Rules").waitFor();
-  await button("Advanced firewall mode").click();
+  const sections = page.getByRole("navigation", { name: "Firewall sections" });
+  const verifySections = async expected => {
+    const labels = await sections.getByRole("link").allTextContents();
+    if (labels.join() !== expected.join()) throw new Error(`Firewall sub-tabs: ${labels.join(", ")}`);
+  };
+  const shared = ["Rules", "UPnP & Port Forwarding"];
+  await verifySections([...shared, "Filtering"]);
+  await page.goto(url + "#firewall/services");
+  await page.waitForURL(current => current.hash === "#firewall/rules");
+  const serviceCard = page.locator("#view section").filter({ has: heading("Service Objects") });
+  await serviceCard.getByRole("button", { name: "+ New custom service", exact: true }).click();
+  await page.getByLabel("Service name", { exact: true }).fill("Sidebar test service");
+  await page.getByLabel("Port or range", { exact: true }).fill("8090");
+  await button("Save service").click();
+  await serviceCard.getByRole("button", { name: "Edit Sidebar test service", exact: true }).click();
+  await page.getByLabel("Port or range", { exact: true }).fill("8091");
+  await button("Save service").click();
+  await serviceCard.getByText("8091/tcp", { exact: true }).waitFor();
+  await serviceCard.getByRole("button", { name: "Delete Sidebar test service", exact: true }).click();
+  await button("Delete service").click();
+  await serviceCard.getByText("Sidebar test service", { exact: true }).waitFor({ state: "hidden" });
+  await sections.getByRole("link", { name: shared[1], exact: true }).click();
+  await page.getByRole("columnheader", { name: "Device port" }).waitFor();
+  await heading("Blocked").waitFor();
+  await button("Advanced mode").click();
+  await page.getByRole("columnheader", { name: "Device port" }).waitFor({ state: "hidden" });
+  if (!page.url().endsWith("#firewall/forwarding")) throw new Error("switching modes left the UPnP page");
+  await page.getByRole("columnheader", { name: "Public port" }).waitFor();
+  await button("Close").first().waitFor();
+  await verifySections(shared);
+  await sections.getByRole("link", { name: "Rules", exact: true }).click();
   await heading("Quick Access Rule").waitFor();
+  await page.getByText("Allow Jellyfin", { exact: true }).waitFor();
   await page.getByLabel("Source", { exact: true }).selectOption("device:ac:f1:08:7b:3e:55");
   await page.getByLabel("Destination", { exact: true }).selectOption("device:11:22:33:44:55:66");
   await button("+ New custom service").click();
@@ -40,7 +96,8 @@ async function checkFirewall(page, size) {
   await page.getByLabel("Service", { exact: true }).locator('option:checked').filter({ hasText: "Browser test service" }).waitFor({ state: "attached" });
   await button("Add rule").click();
   await page.locator("#pending").getByText("Add firewall service Browser test service", { exact: true }).waitFor();
-  await button("Advanced firewall mode").click();
+  await button("Advanced mode").click();
+  if (!page.url().endsWith("#firewall/rules")) throw new Error("switching modes left the Rules page");
   await ruleRow.getByText("Pending apply", { exact: true }).waitFor();
   const moveButton = ruleRow.getByRole("button", { name: /^Move .* up$/ });
   await moveButton.focus();
@@ -54,6 +111,10 @@ async function checkFirewall(page, size) {
   await page.goto(url + "#filtering");
   await heading("AdGuard Home").waitFor();
   if (!page.url().endsWith("#firewall/filtering")) throw new Error("the old Filtering link did not redirect");
+  await button("Advanced mode").click();
+  await page.waitForURL(current => current.hash === "#firewall/rules");
+  await heading("Quick Access Rule").waitFor();
+  await button("Advanced mode").click();
   await page.goto(url + "#upnp");
   await page.getByText("UPnP & NAT-PMP", { exact: true }).waitFor();
   if (!page.url().endsWith("#firewall/forwarding")) throw new Error("the old UPnP link did not redirect");
@@ -84,16 +145,15 @@ async function run(engine, size) {
 
   await page.goto(url + "#overview", { waitUntil: "load" });
   await page.waitForSelector("#view .tile, #view .card", { timeout: 10000 }).catch(() => fail("overview never rendered"));
-  const menu = await page.$eval("#tab-menu", el => ({ display: getComputedStyle(el).display, options: el.options.length }));
+  const menu = await page.$eval("#tab-menu", el => getComputedStyle(el).display);
   const tabs = await page.$eval("#tabs", el => getComputedStyle(el).display);
   if (size === "phone") {
-    if (menu.display === "none") fail("page dropdown hidden on a phone");
-    if (menu.options < 7) fail(`page dropdown has only ${menu.options} entries`);
+    if (menu === "none") fail("page dropdown hidden on a phone");
     if (tabs !== "none") fail("tab rows still shown on a phone");
     await page.selectOption("#tab-menu", "devices").catch(e => fail(`can't pick from the dropdown: ${e.message}`));
     await page.waitForFunction(() => location.hash === "#devices", null, { timeout: 3000 }).catch(() => fail("dropdown didn't navigate"));
   } else {
-    if (menu.display !== "none") fail("page dropdown shown on a desktop");
+    if (menu !== "none") fail("page dropdown shown on a desktop");
     if (tabs === "none") fail("tab rows hidden on a desktop");
   }
   // Header: the title must not collide with any tab or button
@@ -105,13 +165,38 @@ async function run(engine, size) {
   if (overlap) fail("header title overlaps the tabs");
   if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) fail("page scrolls sideways");
 
-  const all = await page.$$eval("#tab-menu option", os => os.map(o => o.value));
-  for (const tab of all) {
+  const categories = await page.$$eval("#tab-menu option", options => options.map(option => option.value));
+  if (categories.join() !== Object.keys(CATEGORIES).join()) fail(`category picker lists ${categories.join(", ")}`);
+  const all = Object.entries(CATEGORIES).flatMap(([category, sections]) => [category, ...sections].map(tab => ({ category, tab })));
+  for (const { category, tab } of all) {
     const before = errors.length;
     await page.goto(`${url}#${tab}`);
     await page.waitForTimeout(900);
-    const filled = await page.$eval("#view", el => el.children.length > 0 && !el.querySelector(".loading"));
+    const filled = await page.$eval("#view", el => el.firstElementChild?.children.length > 0 && !el.querySelector(".loading"));
     if (!filled) fail(`${tab}: nothing rendered`);
+    if (await page.locator("#tab-menu").inputValue() !== category ||
+        await page.locator("#tabs a.active").getAttribute("data-tab") !== category)
+      fail(`${tab}: wrong category selected`);
+    if (tab !== category && await page.locator('#category-sections [aria-current="page"]').getAttribute("href") !== "#" + tab)
+      fail(`${tab}: wrong sub-tab selected`);
+    if (await page.locator("#category-mode").isVisible() !== ADVANCED_CATEGORIES.includes(category))
+      fail(`${tab}: unexpected visibility for the Basic/Advanced switch`);
+    const heading = name => page.getByRole("heading", { name, exact: true });
+    if (tab === "overview") {
+      for (const title of ["Internet throughput", "Networks", "QoS & UPnP"]) {
+        if (await heading(title).count()) fail(`overview repeats the ${title} page`);
+      }
+      const traffic = page.getByRole("link", { name: /^Live traffic/ });
+      const ports = page.getByRole("link", { name: /open ports?/ });
+      if (await traffic.getAttribute("href") !== "#traffic" || await ports.getAttribute("href") !== "#firewall/forwarding")
+        fail("overview: traffic and UPnP status links point to the wrong pages");
+    }
+    if (tab === "advanced" && await heading("Backups").count()) fail("advanced duplicates the History Backups card");
+    if (tab === "history") {
+      const backups = page.locator("#view section").filter({ has: heading("Backups") });
+      await backups.getByRole("button", { name: "Back up now", exact: true }).click();
+      await page.getByText("Nothing changed since the last backup", { exact: true }).waitFor();
+    }
     if (errors.length > before) fail(`${tab}: ${errors.slice(before).join(" | ")}`);
     if (tab === "networks") {
       const tiers = page.locator("section").filter({ has: page.getByRole("heading", { name: "DNS tiers", exact: true }) });
@@ -125,6 +210,27 @@ async function run(engine, size) {
     res.pages++;
   }
   page.setDefaultTimeout(10000);
+  try {
+    const mode = page.getByRole("button", { name: "Advanced mode", exact: true });
+    const gear = page.locator("#adv-btn");
+    await mode.click();
+    await page.waitForURL(current => current.hash === "#history");
+    await page.locator("#category-sections").waitFor({ state: "hidden" });
+    if (await mode.getAttribute("aria-pressed") !== "false" || await gear.getAttribute("aria-pressed") !== "false")
+      fail("switching to Basic left the controls out of sync");
+    await page.goto(url + "#notifications");
+    await mode.click();
+    await page.getByRole("navigation", { name: "Notifications sections" }).getByRole("link", { name: "Remote access", exact: true }).waitFor();
+    if (await gear.getAttribute("aria-pressed") !== "true") fail("switching to Advanced left the gear out of sync");
+    await gear.click();
+    await page.goto(url + "#traffic");
+    await page.getByRole("navigation", { name: "Traffic sections" }).getByRole("link", { name: "QoS", exact: true }).click();
+    await page.waitForURL(current => current.hash === "#qos");
+    await page.goto(url + "#printing");
+    await page.getByRole("heading", { name: "Advanced setting" }).waitFor();
+    await mode.click();
+    await page.getByRole("navigation", { name: "Overview sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
+  } catch (error) { fail(`category navigation: ${error.message}`); }
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
   if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
   await browser.close();

@@ -1,6 +1,6 @@
 # Advanced tab
 
-Administration and settings most people never need. This tab is only visible in advanced mode (gear button, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Podman, Maintenance, AI log triage (only while that service is on), System, Backups, Drivers, Security scan.
+Administration and settings most people never need. This tab is only visible in advanced mode (gear button, see [Header and navigation](Page-Header-and-Navigation)). Cards, top to bottom: Admin account, Passkey sign-in, Services, Podman, Maintenance, AI log triage (only while that service is on), System, Drivers, Security scan. The Backups card lives on [History](Page-History).
 
 ## Admin account card
 
@@ -169,10 +169,6 @@ Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settin
 ## System card
 
 Hostname, domain and uptime, plus links: Cockpit's System overview, Logs, Services and Software updates (within Cockpit), and AdGuard Home (`http://<admin gateway>:3000`, admin networks only, new tab).
-
-## Backups card
-
-Same as on [History](Page-History): **Back up now**, last backup time and whether it was pushed to a git remote.
 
 ## Drivers card
 

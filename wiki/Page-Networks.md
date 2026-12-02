@@ -39,12 +39,12 @@ A grid of networks: rows are where connections start, columns are where they go.
 | Symbol | Meaning |
 | --- | --- |
 | tick | The row's network may open connections to the column's network. |
-| TVs | It may not, except to devices marked "Media device" (the row has "Cast to TVs" on). |
+| TVs | The row has "Cast to TVs" on and may reach existing casting targets. |
 | dash | Not allowed. |
 | dot | Same network. |
 | Internet column | Tick if the network has internet access. |
 
-The note under the grid adds that admin networks and Tailscale can also manage the router, and that media servers add their own exceptions (see [Devices](Page-Devices)).
+Admin networks and Tailscale can also manage the router. Use **Firewall** to manage service access between networks.
 
 ## The editor
 
@@ -108,7 +108,7 @@ Each switch is turned into firewall, DNS or discovery settings at the next Apply
 | mDNS | Joins mDNS reflection between networks that have it, for printer discovery and casting. Reflecting leaks local names into the network, so only enable it where that is wanted. |
 | Printing | May use the router's print server (port 631). |
 | UPnP | Devices may open ports with UPnP or NAT-PMP. |
-| Cast to TVs | May reach devices marked "Media device" on other networks. |
+| Cast to TVs | May reach existing casting targets on other networks. |
 | Forced NTP | Hard-coded time servers are redirected to the router. |
 | On tailnet | The network is advertised as a Tailscale subnet route (if enabled in the site configuration). |
 | Restrict unnamed | If "Restrict unnamed devices" is turned on in [Devices](Page-Devices), unnamed devices on this network get filtered internet only. |

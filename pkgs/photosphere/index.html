@@ -18,22 +18,15 @@
         </div>
       </div>
       <div class="head-right">
-      <!-- Each column: a main tab, with its advanced tabs (shown by the gear) in a row underneath -->
-      <nav class="tabs" id="tabs" role="tablist">
-        <div class="tab-col"><a href="#overview" data-tab="overview">Overview</a>
-          <div class="tab-sub"><a href="#hardware" data-tab="hardware" data-adv hidden>Hardware</a></div></div>
-        <div class="tab-col"><a href="#devices" data-tab="devices">Devices <span class="tab-badge" id="tab-new" hidden></span></a>
-          <div class="tab-sub"><a href="#networks" data-tab="networks">Networks</a></div></div>
-        <div class="tab-col"><a href="#traffic" data-tab="traffic">Traffic</a></div>
-        <div class="tab-col"><a href="#firewall" data-tab="firewall">Firewall</a></div>
-        <div class="tab-col"><a href="#notifications" data-tab="notifications">Notifications</a>
-          <div class="tab-sub"><a href="#remote" data-tab="remote" data-adv data-svc="remote" hidden>Remote access</a></div></div>
-        <div class="tab-col"><a href="#qos" data-tab="qos">QoS</a>
-          <div class="tab-sub"><a href="#printing" data-tab="printing" data-adv hidden>Printing</a></div></div>
-        <div class="tab-col"><a href="#history" data-tab="history">History</a>
-          <div class="tab-sub"><a href="#advanced" data-tab="advanced" data-adv hidden>Advanced</a></div></div>
+      <nav class="tabs" id="tabs" aria-label="Photosphere categories">
+        <a href="#overview" data-tab="overview">Overview</a>
+        <a href="#devices" data-tab="devices">Devices <span class="tab-badge" id="tab-new" hidden></span></a>
+        <a href="#traffic" data-tab="traffic">Traffic</a>
+        <a href="#firewall" data-tab="firewall">Firewall</a>
+        <a href="#notifications" data-tab="notifications">Notifications</a>
+        <a href="#history" data-tab="history">History</a>
       </nav>
-      <select id="tab-menu" class="tab-menu" aria-label="Page"></select>
+      <select id="tab-menu" class="tab-menu" aria-label="Photosphere category"></select>
       <div class="head-tools">
       <button class="adv-btn" id="adv-btn" type="button" aria-pressed="false" title="Show advanced settings">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
@@ -62,6 +55,10 @@
       </div>
     </section>
 
+    <div id="category-toolbar" class="category-toolbar" hidden>
+      <nav id="category-sections" class="section-tabs" hidden></nav>
+      <button id="category-mode" class="btn btn-secondary btn-sm" type="button" aria-label="Advanced mode" aria-pressed="false" hidden>Mode: Basic</button>
+    </div>
     <main id="view"></main>
   </div>
 
