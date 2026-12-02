@@ -67,8 +67,9 @@ in
     networking.resolvconf = {
       enable = true;
       extraConfig = ''
-        # One list, in order: openresolv ignored name_servers_append here (VM test)
         name_servers='${lib.concatStringsSep " " ([ "127.0.0.1" ] ++ routerFallbackDns)}'
+        # openresolv drops every non-local server once a local one (127.*) is listed
+        resolv_conf_local_only=NO
       '';
       extraOptions = [ "timeout:2" ];
     };
