@@ -21,12 +21,12 @@
       <nav class="tabs" id="tabs" aria-label="Photosphere categories">
         <a href="#overview" data-tab="overview">Overview</a>
         <a href="#devices" data-tab="devices">Devices <span class="tab-badge" id="tab-new" hidden></span></a>
-        <a href="#traffic" data-tab="traffic">Traffic</a>
+        <a href="#networks" data-tab="networks">Networks</a>
         <a href="#firewall" data-tab="firewall">Firewall</a>
-        <a href="#notifications" data-tab="notifications">Notifications</a>
-        <a href="#history" data-tab="history">History</a>
+        <a href="#remote" data-tab="remote" hidden>Remote access</a>
+        <a href="#traffic" data-tab="traffic">Insights</a>
+        <a href="#notifications" data-tab="notifications">System</a>
       </nav>
-      <select id="tab-menu" class="tab-menu" aria-label="Photosphere category"></select>
       <div class="head-tools">
       <button class="adv-btn" id="adv-btn" type="button" aria-pressed="false" title="Show advanced settings">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
@@ -63,6 +63,15 @@
     </div>
     <main id="view"></main>
   </div>
+
+  <!-- Phones: a bottom tab bar; More lists Remote access, Insights and System -->
+  <nav class="bottom-tabs" id="bottom-tabs" aria-label="Photosphere">
+    <a href="#overview" data-tab="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Overview</a>
+    <a href="#devices" data-tab="devices"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H4zM9 20h6M12 16v4"/></svg><span>Devices <span class="tab-badge" id="bottom-new" hidden></span></span></a>
+    <a href="#networks" data-tab="networks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v6M5 15v-3h14v3M3 15h4v5H3zM10 15h4v5h-4zM17 15h4v5h-4zM9 3h6v6H9z"/></svg>Networks</a>
+    <a href="#firewall" data-tab="firewall"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>Firewall</a>
+    <a href="#more" data-tab="more"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>More</a>
+  </nav>
 
   <div id="modal-root"></div>
   <div id="toasts" aria-live="polite"></div>

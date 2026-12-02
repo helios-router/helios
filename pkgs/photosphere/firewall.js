@@ -4,7 +4,7 @@ let firewallDemo = false;
 
 const firewallDeviceLink = mac => `#firewall/device/${encodeURIComponent(mac)}`;
 const firewallSections = {
-  rules: "Rules", forwarding: "UPnP & Port Forwarding", filtering: "Filtering",
+  rules: "Rules", forwarding: "UPnP & Port Forwarding",
 };
 const firewallSectionAvailable = id => firewallPolicy || id !== "rules";
 function currentFirewallSection() {
@@ -13,7 +13,7 @@ function currentFirewallSection() {
 }
 function firewallSectionLinks(advanced) {
   return Object.entries(firewallSections)
-    .filter(([id]) => firewallSectionAvailable(id) && (advanced || id !== "filtering"));
+    .filter(([id]) => firewallSectionAvailable(id));
 }
 
 function viewFirewall(root) {
@@ -23,12 +23,6 @@ function viewFirewall(root) {
   const host = h("div", { class: "grid" });
   root.append(host);
 
-  if (!advanced && section === "filtering") {
-    host.append(card(firewallSections[section], null,
-      h("button", { class: "btn btn-primary", onclick: () => changeAdvancedMode(true) }, "Show advanced settings")));
-    return;
-  }
-  if (section === "filtering") { viewFiltering(host); return; }
   if (section === "forwarding") { viewUpnp(host, advanced); return; }
 
   const policy = h("div", { class: "grid firewall-policy" }, h("div", { class: "loading" }, "Loading firewall policy…"));

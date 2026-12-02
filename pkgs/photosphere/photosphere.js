@@ -2781,16 +2781,36 @@ function viewAdvanced(root) {
   loadHw();
 }
 
+/* ---------------------------------------------------------- More (phones) */
+// What the phone's bottom bar has no room for: Remote access, Insights and System
+function viewMore(root) {
+  const adv = advancedOn();
+  const group = (title, items) => card(title, null, h("ul", { class: "more-list" }, items.filter(Boolean).map(([href, label, note]) =>
+    h("li", {}, h("a", { href, onclick: href.startsWith("..") && window.cockpit && cockpit.jump
+      ? ev => { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } : null }, label),
+      note ? h("span", { class: "muted small" }, note) : null))));
+  root.append(h("div", { class: "grid g-2" },
+    !SERVICES.remote || serviceOff("remote") ? null : group("Remote access", [["#remote", "Tailscale, WireGuard, OpenVPN and proxy"]]),
+    group("Insights", [["#traffic", "Traffic"], ["#history", "Activity & history"]]),
+    group("System", [["#notifications", "Notifications"], ["#printing", "Printing", adv ? null : "Advanced"],
+      ["#advanced", "Advanced settings", adv ? null : "Advanced"], ["../system/logs", "Logs", "Cockpit"], ["../system/terminal", "Terminal", "Cockpit"]])));
+}
+
 /* ---------------------------------------------------------- Advanced mode */
 const ADV_KEY = "photosphere-advanced";
+// Top tabs: Overview, Devices, Networks, Firewall, Remote access, Insights (traffic), System (notifications)
 const CHILD_PAGES = {
-  hardware: { parent: "overview", label: "Hardware", advanced: true },
-  printing: { parent: "overview", label: "Printing", advanced: true },
-  networks: { parent: "devices", label: "Networks" },
-  qos: { parent: "traffic", label: "QoS" },
-  remote: { parent: "notifications", label: "Remote access", advanced: true, service: "remote" },
-  advanced: { parent: "history", label: "Advanced", advanced: true },
+  hardware: { parent: "devices", label: "Hardware", advanced: true },
+  filtering: { parent: "networks", label: "DNS & filtering", advanced: true },
+  qos: { parent: "networks", label: "Internet & QoS" },
+  history: { parent: "traffic", label: "Activity & history" },
+  printing: { parent: "notifications", label: "Printing", advanced: true },
+  advanced: { parent: "notifications", label: "Advanced", advanced: true },
 };
+// A tab's own page, where its label differs from the tab's
+const LANDING_LABELS = { devices: "Clients", traffic: "Traffic", notifications: "Notifications" };
+// Phones: tabs past the first four live under More
+const MORE_TABS = ["remote", "traffic", "notifications", "more"];
 const advancedOn = () => { try { return localStorage.getItem(ADV_KEY) === "1"; } catch (e) { return false; } };
 function setAdvanced(on) { try { on ? localStorage.setItem(ADV_KEY, "1") : localStorage.removeItem(ADV_KEY); } catch (e) { /* storage blocked */ } applyAdvanced(); }
 // Switchable services (Advanced → Services); tabs of services that are off stay hidden
@@ -2798,13 +2818,15 @@ let SERVICES = {};
 const loadServices = () => api("services").then(r => { SERVICES = Object.fromEntries(r.services.map(x => [x.id, x])); applyAdvanced(); return r; });
 const serviceOff = id => SERVICES[id] && !SERVICES[id].enabled;
 function syncTabMenu() {
-  const sel = $("#tab-menu");
-  if (!sel.options.length) {
-    sel.replaceChildren(...[...document.querySelectorAll("#tabs a")].map(a => h("option", { value: a.dataset.tab }, tabLabel(a))));
+  const category = categoryOf(currentTab());
+  const active = MORE_TABS.includes(category) ? "more" : category;
+  for (const a of document.querySelectorAll("#bottom-tabs a")) {
+    a.classList.toggle("active", a.dataset.tab === active);
+    if (a.dataset.tab === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
-  const badge = $("#tab-new");
-  sel.querySelector('option[value="devices"]').textContent = badge.hidden ? "Devices" : `Devices (${badge.textContent})`;
-  sel.value = categoryOf(currentTab());
+  const badge = $("#tab-new"), bottom = $("#bottom-new");
+  bottom.hidden = badge.hidden; bottom.textContent = badge.textContent;
+  $('#tabs a[data-tab="remote"]').hidden = !SERVICES.remote || serviceOff("remote");
 }
 const tabLabel = link => link.firstChild.textContent.trim();
 const categoryOf = page => CHILD_PAGES[page]?.parent || page;
@@ -2813,11 +2835,11 @@ function syncCategorySections() {
   const nav = $("#category-sections");
   const mode = $("#category-mode");
   const advanced = advancedOn();
-  const label = tabLabel($(`#tabs a[data-tab="${category}"]`));
+  const label = category === "more" ? "More" : tabLabel($(`#tabs a[data-tab="${category}"]`));
   const children = Object.entries(CHILD_PAGES).filter(([, child]) => child.parent === category);
   const visible = children.filter(([, child]) => (!child.advanced || advanced) && (!child.service || !serviceOff(child.service)));
   const isFirewall = category === "firewall";
-  const items = isFirewall ? firewallSectionLinks(advanced) : [[category, label], ...visible.map(([id, child]) => [id, child.label])];
+  const items = isFirewall ? firewallSectionLinks(advanced) : [[category, LANDING_LABELS[category] || label], ...visible.map(([id, child]) => [id, child.label])];
   const active = isFirewall ? currentFirewallSection() : page;
   const prefix = isFirewall ? "#firewall/" : "#";
   nav.hidden = !isFirewall && visible.length === 0 && page === category;
@@ -2831,6 +2853,7 @@ function syncCategorySections() {
 }
 function applyAdvanced() {
   const on = advancedOn();
+  syncTabMenu();
   syncCategorySections();
   const b = $("#adv-btn");
   b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
@@ -2841,17 +2864,15 @@ function changeAdvancedMode(on) {
   const page = currentTab();
   setAdvanced(on);
   if (!on && CHILD_PAGES[page]?.advanced) location.hash = "#" + categoryOf(page);
-  else if (!on && page === "firewall" && currentFirewallSection() === "filtering") location.hash = "#firewall/rules";
   else rerender();
 }
 for (const button of [$("#adv-btn"), $("#category-mode")]) {
   button.addEventListener("click", () => changeAdvancedMode(!advancedOn()));
 }
-$("#tab-menu").addEventListener("change", ev => { location.hash = "#" + ev.target.value; });
-const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced }));
+const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
 function rerender() {
-  const oldFirewallLinks = { "#filtering": "#firewall/filtering", "#upnp": "#firewall/forwarding",
+  const oldFirewallLinks = { "#firewall/filtering": "#filtering", "#upnp": "#firewall/forwarding",
     "#firewall/services": "#firewall/rules" };
   if (oldFirewallLinks[location.hash]) history.replaceState(null, "", oldFirewallLinks[location.hash]);
   cleanupView();
