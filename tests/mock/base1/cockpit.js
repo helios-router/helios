@@ -979,7 +979,7 @@
   function spawn(args, opts) {
     let stdin = "";
     const p = new Promise(res => setTimeout(() => {   // .input() is called synchronously, before this fires
-      if (!args[0].endsWith("helios-ctl")) return res("");
+      if (!args[0].endsWith("helios-ctl") && !args[0].endsWith("helios-admin")) return res("");
       Promise.resolve(solctl(args.slice(1), stdin)).then(r => res(JSON.stringify(r)));
     }, 30));
     p.input = data => { stdin += data; return p; };

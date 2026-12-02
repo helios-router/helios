@@ -31,6 +31,8 @@ let
 in
 {
   helios.internal.helios-ctl = helios-ctl;
+  # helios-ctl as root for the admin while signed in to Cockpit (admin-session.nix)
+  helios.admin.session = { user = cfg.admin.user; command = "${helios-ctl}/bin/helios-ctl"; };
 
   environment.systemPackages = [ helios-ctl photosphere ];
   systemd.tmpfiles.rules = [ "d /var/lib/helios 0750 root root -" ];

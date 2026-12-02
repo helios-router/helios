@@ -14,6 +14,7 @@
     ./magnetosphere.nix  # DNS filtering (AdGuard Home)
     ./airlock.nix        # Airlock: admin user, SSH
     ./gate.nix           # passkey / two-factor sign-in gate in front of Cockpit (optional)
+    ./admin-session.nix  # admin sessions: time limits, helios-ctl while signed in
     ./tailscale.nix      # admin exit + subnet router
     ./heliosphere.nix    # filtered family exit (optional)
     ./solar-wind.nix     # push notifications (ntfy)

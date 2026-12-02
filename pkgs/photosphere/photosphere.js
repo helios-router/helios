@@ -12,6 +12,8 @@
 "use strict";
 
 const CTL = "/run/current-system/sw/bin/helios-ctl";
+// helios-ctl as root while signed in, without Cockpit's administrative access (admin-session.nix)
+const ADMIN = "/run/current-system/sw/bin/helios-admin";
 // Networks and roles come from helios-ctl (state.json + pkgs/networks.json)
 let NETWORKS = [];
 let ROLES = {};
@@ -154,9 +156,15 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 function api(...args) { return apiInput(null, ...args); }
 // Like api(), but feeds `input` to the command's stdin (keeps secrets out of argv / ps).
 function apiInput(input, ...args) {
-  const proc = cockpit.spawn([CTL, ...args], { superuser: "require", err: "message" });
-  if (input != null) proc.input(input);
-  return proc
+  const run = (argv, opts) => {
+    const proc = cockpit.spawn(argv, { err: "message", ...opts });
+    proc.input(input ?? "");   // always ends stdin: helios-admin reads it to the end
+    return proc;
+  };
+  // Exit 126 or no helper: not a Cockpit sign-in it will serve; use administrative access instead
+  return run([ADMIN, ...args])
+    .catch(ex => ex && (ex.exit_status === 126 || ex.problem === "not-found")
+      ? run([CTL, ...args], { superuser: "require" }) : Promise.reject(ex))
     .then(out => {
       $("#access").hidden = true;
       const data = JSON.parse(out);
@@ -2870,6 +2878,14 @@ function rerender() {
 syncTabMenu();
 applyAdvanced();
 loadServices().catch(() => {});
+// Sessions end after helios.admin.session.maxMinutes (admin-session.nix): warn for the last 5
+const checkSession = () => cockpit.spawn(["helios-session-left"], { err: "ignore" }).then(out => {
+  const s = JSON.parse(out), warn = $("#session-warn");
+  warn.hidden = !(typeof s.remaining === "number" && s.remaining <= 300);
+  if (!warn.hidden) warn.textContent = `You'll be signed out in ${Math.max(1, Math.ceil(s.remaining / 60))} min (sign-ins last ${s.maxMinutes} min). Staged changes are kept; sign in again to carry on.`;
+}).catch(() => {});
+checkSession();
+setInterval(checkSession, 30000);
 window.addEventListener("hashchange", rerender);
 let resizeT = null;
 window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => document.dispatchEvent(new CustomEvent("helios-samples")), 150); });
