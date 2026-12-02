@@ -106,6 +106,18 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- Printing works again. Every job failed with "Unable to open print file:
+  Permission denied" because the CUPS spool and cache directories were created
+  as `0700 root:root`, and CUPS runs its filters and backends as `cups:lp`. They
+  now use the standard CUPS layout (spool `0710 root:lp`, its `tmp` `1770`,
+  cache `0770`, `/var/lib/cups` and its `ppd`/`ssl` dirs in group `lp`), and the next switch corrects existing
+  installs. The Canon UFR II LT cache is owned by `cups:lp` at every level.
+  The VM test now prints a PDF through the real filter chain.
+- Photosphere's Printing page shows what CUPS reports: the printer's state
+  message, each queued job's status, and a Failed jobs card with the error for
+  recent jobs CUPS gave up on. Before, a stuck job only showed as "Printing".
+- CUPS device scans no longer log `driverless-fax ... stopped with status 2`:
+  the fax backend is left out (HeliOS sets up no fax queues).
 - Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
   `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps

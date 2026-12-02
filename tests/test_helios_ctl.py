@@ -614,7 +614,13 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual([x.get("default", False) for x in st["printers"]], [False, True])
         r = self.helios("printing")
         self.assertNotIn(usb, [d["uri"] for d in r["discovered"]])
-        self.assertEqual(next(x for x in r["printers"] if x["name"] == "photo")["live"]["state"], "printing")
+        photo = next(x for x in r["printers"] if x["name"] == "photo")
+        self.assertEqual(photo["live"]["state"], "printing")
+        # CUPS error text reaches Photosphere: the printer message, the job status and failed jobs
+        self.assertEqual(photo["live"]["message"], "Unable to open print file: Permission denied")
+        self.assertEqual(photo["jobs"][0]["status"], "Unable to open print file: Permission denied")
+        self.assertEqual(photo["jobs"][0]["alerts"], ["job-printing"])
+        self.assertEqual([(j["id"], j["status"]) for j in r["failed"]], [("office-5", "Filter failed")])
         self.assertIn("Add printer office", self.helios("pending")["changes"])
         for bad, msg in (({"name": "has space"}, "printer name"), ({"deviceUri": "file:///etc/passwd"}, "connection"),
                          ({"model": ""}, "driver"), ({"name": "photo"}, "already a printer")):

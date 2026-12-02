@@ -2211,7 +2211,8 @@ function viewPrinting(root) {
         h("div", { class: "secondary mono small" }, x.name), x.location ? h("div", { class: "secondary small" }, x.location) : null),
       h("td", { class: "small" }, x.model === "everywhere" ? "Driverless" : h("span", { class: "mono", title: x.model }, x.model.length > 34 ? x.model.slice(0, 32) + "…" : x.model),
         h("div", { class: "secondary mono small", title: x.deviceUri }, x.deviceUri.split("://")[0])),
-      h("td", {}, stateEl(x), x.jobs && x.jobs.length ? h("div", { class: "secondary small" }, `${x.jobs.length} in queue`) : null),
+      h("td", {}, stateEl(x), x.jobs && x.jobs.length ? h("div", { class: "secondary small" }, `${x.jobs.length} in queue`) : null,
+        x.live && x.live.message ? h("div", { class: "small", style: x.live.state === "paused" ? "color:var(--bad)" : null }, x.live.message) : null),
       h("td", { class: "actions" },
         h("button", { class: "btn btn-secondary btn-sm", disabled: !x.live, onclick: () => act(api("printer-test", x.name), `Test page sent to ${x.description || x.name}`) }, "Test page"),
         x.live ? h("button", { class: "btn btn-link btn-sm", onclick: () => act(api("printer-pause", x.name, x.live.state === "paused" ? "off" : "on"), x.live.state === "paused" ? "Resumed" : "Paused") },
@@ -2227,10 +2228,17 @@ function viewPrinting(root) {
         h("button", { class: "btn btn-secondary btn-sm", onclick: () => editPrinter(null, d) }, "Add"))))
         : h("div", { class: "muted small" }, data.running ? "Nothing new. USB printers show up when plugged in; network printers when they're on and announce themselves." : "CUPS isn't running."));
     const queue = card("Print queue", null, data.jobs.length ? h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Size"), h("th", {}, "Sent"), h("th", { class: "actions" }, ""))),
-      h("tbody", {}, ...data.jobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer), h("td", {}, j.user), h("td", {}, j.size ? fmtBytes(j.size) : "—"), h("td", { class: "muted" }, j.submitted),
+      h("tbody", {}, ...data.jobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer, j.status ? h("div", { class: "secondary small" }, j.status) : null), h("td", {}, j.user), h("td", {}, j.size ? fmtBytes(j.size) : "—"), h("td", { class: "muted" }, j.submitted),
         h("td", { class: "actions" }, h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => act(api("print-cancel", j.id), `${j.id} cancelled`) }, "Cancel"))))))
       : h("div", { class: "muted small" }, "Nothing waiting."));
-    root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, drivers));
+    // Jobs CUPS gave up on, with the reason its filters or backend reported.
+    const failedJobs = data.failed || [];
+    const failed = failedJobs.length ? card("Failed jobs", null,
+      h("p", { class: "muted small", style: "margin-top:0" }, "The most recent jobs that did not print. Open CUPS for the full log."),
+      h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Sent"), h("th", {}, "Error"))),
+        h("tbody", {}, ...failedJobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer), h("td", {}, j.user), h("td", { class: "muted" }, j.submitted),
+          h("td", { style: "color:var(--bad)" }, j.status || "Stopped by CUPS")))))) : null;
+    root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, failed, drivers));
   };
   function editPrinter(x, found) {
     const isNew = !x, err = hwErr();

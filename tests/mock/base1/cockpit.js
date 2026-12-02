@@ -48,7 +48,8 @@
     foo2zjs: { label: "foo2zjs", desc: "ZjStream and similar lasers: older HP LaserJet, Minolta, Samsung, Oki, Xerox." }, splix: { label: "SpliX", desc: "Samsung and Xerox SPL laser printers." },
     "epson-escpr": { label: "Epson ESC/P-R", desc: "Most Epson inkjets." }, "epson-escpr2": { label: "Epson ESC/P-R 2", desc: "Newer Epson inkjets and EcoTank models." } };
   let printing = { drivers: [], printers: [{ name: "den-inkjet", description: "Den inkjet", location: "Den", deviceUri: "ipp://10.30.0.50/ipp/print", model: "everywhere", default: true }] };
-  let printing0 = JSON.parse(JSON.stringify(printing)), printLive = { "den-inkjet": "printing" }, printJobs = [{ id: "den-inkjet-7", printer: "den-inkjet", user: "europa", size: 1048576, submitted: "today 10:05" }];
+  let printing0 = JSON.parse(JSON.stringify(printing)), printLive = { "den-inkjet": "printing" }, printJobs = [{ id: "den-inkjet-7", printer: "den-inkjet", user: "europa", size: 1048576, submitted: "today 10:05", status: "Sending data to printer.", alerts: ["job-printing"] }],
+    printFailed = [{ id: "den-inkjet-5", printer: "den-inkjet", user: "titan", size: 204800, submitted: "yesterday 18:42", status: "Unable to open print file: Permission denied", alerts: ["aborted-by-system"] }];
   const PRN_FOUND = [{ uri: "usb://Brother/HL-L2350DW%20series?serial=E78123", kind: "direct", label: "Brother HL-L2350DW series", driverless: false },
     { uri: "ipp://10.30.0.50/ipp/print", kind: "network", label: "10.30.0.50 ipp print", driverless: true },
     { uri: "ipps://Canon%20TS5300._ipps._tcp.local/", kind: "network", label: "Canon TS5300._ipps._tcp.local", driverless: true }];
@@ -924,10 +925,10 @@
       case "printing": {
         const used = new Set(printing.printers.map(x => x.deviceUri));
         const drivers = Object.entries(PRN_CAT).map(([id, v]) => ({ id, ...v, enabled: printing.drivers.includes(id) }));
-        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], discovered: [], drivers, siteDrivers: [], networks: [] };
+        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], failed: [], discovered: [], drivers, siteDrivers: [], networks: [] };
         return { ok: true, enabled: true, running: true, dirty: changes().length > 0,
-          printers: printing.printers.map(x => ({ ...x, live: printing0.printers.some(y => y.name === x.name) ? { state: printLive[x.name] || "idle" } : null, jobs: printJobs.filter(j => j.printer === x.name) })),
-          jobs: printJobs, discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: [],
+          printers: printing.printers.map(x => ({ ...x, live: printing0.printers.some(y => y.name === x.name) ? { state: printLive[x.name] || "idle", message: "" } : null, jobs: printJobs.filter(j => j.printer === x.name) })),
+          jobs: printJobs, failed: printFailed.filter(j => printing.printers.some(x => x.name === j.printer)), discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: [],
           drivers,
           networks: networks.filter(n => access(n).printing).map(n => n.name) };
       }
@@ -948,7 +949,7 @@
       }
       case "printer-remove": printing.printers = printing.printers.filter(x => x.name !== rest[0]); return { ok: true, dirty: true };
       case "printing-drivers": printing.drivers = JSON.parse(rest[0]).sort(); return { ok: true, drivers: printing.drivers, dirty: true };
-      case "printer-test": printJobs.push({ id: `${rest[0]}-${40 + printJobs.length}`, printer: rest[0], user: "root", size: 20480, submitted: "just now" }); return { ok: true, job: printJobs.at(-1).id };
+      case "printer-test": printJobs.push({ id: `${rest[0]}-${40 + printJobs.length}`, printer: rest[0], user: "root", size: 20480, submitted: "just now", status: "", alerts: [] }); return { ok: true, job: printJobs.at(-1).id };
       case "printer-pause": printLive[rest[0]] = rest[1] === "on" ? "paused" : "idle"; return { ok: true };
       case "print-cancel": printJobs = printJobs.filter(j => j.id !== rest[0]); if (!printJobs.some(j => j.printer === "den-inkjet")) printLive["den-inkjet"] = printLive["den-inkjet"] === "paused" ? "paused" : "idle"; return { ok: true };
       case "qos-set": {
