@@ -1963,7 +1963,7 @@ def adguard_url(conf):
     return url or "http://127.0.0.1:3000"
 
 
-def adguard_api(conf, path, body=None):
+def adguard_api(conf, path, body=None, timeout=10):
     req = urllib.request.Request(adguard_url(conf) + path,
                                  data=json.dumps(body).encode() if body is not None else None,
                                  method="POST" if body is not None else "GET")
@@ -1971,7 +1971,7 @@ def adguard_api(conf, path, body=None):
     if conf.get("user"):
         tok = base64.b64encode(f"{conf['user']}:{conf.get('password', '')}".encode()).decode()
         req.add_header("Authorization", "Basic " + tok)
-    with urllib.request.urlopen(req, timeout=10) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         data = r.read()
         return json.loads(data) if data.strip().startswith(b"{") else {}
 
@@ -3001,6 +3001,38 @@ def adguard_status():
         pass
     return {"reachable": True, "configured": True, "version": st.get("version"), "services": services,
             "protection": st.get("protection_enabled")}
+
+
+def dns_health():
+    """Ask the default AdGuard to test its own upstreams; never raises.
+    {checked, reason?, mode, upstreams: [{upstream, ok, error}], failing, total}"""
+    empty = {"checked": False, "mode": None, "upstreams": [], "failing": 0, "total": 0}
+    conf = adguard_config()
+    if not conf:
+        return {**empty, "reason": "not-configured"}
+    try:
+        info = adguard_api(conf, "/control/dns_info")
+    except Exception:  # noqa: BLE001
+        return {**empty, "reason": "unreachable"}
+    lines = [u.strip() for u in info.get("upstream_dns") or [] if isinstance(u, str) and u.strip() and not u.strip().startswith("#")]
+    if not lines:
+        return {**empty, "reason": "no-upstreams", "mode": info.get("upstream_mode")}
+    body = {"upstream_dns": lines, "bootstrap_dns": info.get("bootstrap_dns") or [],
+            "fallback_dns": [], "private_upstream": []}
+    try:
+        res = adguard_api(conf, "/control/test_upstream_dns", body, timeout=40)
+    except Exception:  # noqa: BLE001
+        return {**empty, "reason": "test-failed", "mode": info.get("upstream_mode")}
+    # Keyed by upstream address; a domain-specific line "[/x/]addr" is reported as addr
+    rows = [{"upstream": k, "ok": v == "OK", "error": None if v == "OK" else str(v or "no answer")[:300]}
+            for k, v in res.items() if isinstance(k, str) and any(k in line for line in lines)]
+    failing = sum(1 for r in rows if not r["ok"])
+    return {"checked": bool(rows), "mode": info.get("upstream_mode"), "upstreams": rows,
+            "failing": failing, "total": len(rows), **({} if rows else {"reason": "test-failed"})}
+
+
+def cmd_dns_health(a):
+    out({"ok": True, **dns_health()})
 
 
 def cmd_profiles(a):
@@ -6301,7 +6333,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear"}
+NO_GIT = {"dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear"}
 
 
 def main():
@@ -6362,6 +6394,7 @@ def main():
     x.add_argument("--auto", action="store_true")
     x.set_defaults(fn=cmd_rollback)
     sub.add_parser("adguard-sync").set_defaults(fn=cmd_adguard_sync)
+    sub.add_parser("dns-health").set_defaults(fn=cmd_dns_health)
     sub.add_parser("counters").set_defaults(fn=cmd_counters)
     sub.add_parser("vnstat").set_defaults(fn=cmd_vnstat)
     sub.add_parser("qos").set_defaults(fn=cmd_qos)
