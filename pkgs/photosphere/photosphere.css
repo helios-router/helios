@@ -77,10 +77,10 @@ h3 { font-size: 14px; font-weight: 600; }
 .head-right .tabs { flex: 1; justify-content: flex-end; min-width: 0; }
 .head-tools { flex: none; }
 .head-tools { display: flex; gap: 4px; align-items: center; padding: 0 0 7px 12px; border-left: 1px solid var(--line); margin-bottom: 6px; }
-.theme-btn, .adv-btn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
+.theme-btn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
   border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--text-2); cursor: pointer; }
-.theme-btn:hover, .adv-btn:hover { color: var(--text); background: var(--card-2); }
-.theme-btn:focus-visible, .adv-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.theme-btn:hover { color: var(--text); background: var(--card-2); }
+.theme-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .brand { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; }
 .brand h1 { font-size: 22px; line-height: 1.1; }
 .brand .sub { color: var(--text-2); font-size: 13px; }
@@ -312,7 +312,6 @@ label.field .help { display: block; color: var(--text-2); font-size: 12px; margi
 textarea { resize: vertical; }
 
 /* Remote access, Advanced */
-.adv-btn.on { color: var(--primary); background: var(--primary-soft); }
 .card-sub { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 4px 0 8px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
 .secret-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
 .secret-grid .qr { width: 200px; height: 200px; background: #fff; padding: 8px; border-radius: 6px; }
@@ -422,7 +421,7 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .section-tabs a { padding: 6px 0; color: var(--text-2); border-bottom: 2px solid transparent; }
 .section-tabs a[aria-current="page"] { color: var(--text); border-color: var(--primary); }
 .firewall-rule-fields, .firewall-entry { display: grid; gap: 12px; }
-.firewall-rule-fields { grid-template-columns: minmax(0, 1fr) minmax(0, .65fr) repeat(2, minmax(0, 1fr)); }
+.firewall-rule-fields { grid-template-columns: minmax(0, 1fr) auto repeat(2, minmax(0, 1fr)); }
 .firewall-entry { grid-template-columns: minmax(0, .65fr) minmax(0, 1fr) auto; align-items: end; }
 .firewall-field { display: grid; gap: 4px; min-width: 0; }
 .firewall-field > input, .firewall-field > select { width: 100%; min-width: 0; }
@@ -473,4 +472,26 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
   .devices-table td[data-label]::before { content: attr(data-label); color: var(--text-2); font-size: 12px; min-width: 64px; }
   .devices-table td[data-label] > div { display: inline; }
   .devices-table td.actions { text-align: left; }
+}
+
+/* Header and section bar: full-width white bars (tabs beside the brand, pending + Apply at the right) */
+.app-head, .category-toolbar { background: var(--card); box-shadow: 0 0 0 100vmax var(--card); clip-path: inset(0 -100vmax); }
+.app-head { margin-bottom: 0; padding-top: 12px; }
+.head-right .tabs { justify-content: flex-start; }
+.head-tools { margin-left: auto; border-left: 0; gap: 10px; }
+.category-toolbar { border-bottom: 1px solid var(--line-soft); padding: 6px 0; margin-bottom: 20px; box-shadow: 0 1px 0 0 var(--line-soft), 0 0 0 100vmax var(--card); }
+.app:has(#category-toolbar[hidden]) .app-head { margin-bottom: 20px; }
+.pending-pill { border: 1px solid var(--warn-dot); background: var(--warn-soft); color: var(--warn); border-radius: 14px;
+  padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.pending-pill[aria-expanded="true"] { box-shadow: inset 0 0 0 1px var(--warn-dot); }
+.mode-switch { margin-left: auto; }
+.mode-switch button { min-height: 32px; padding: 0 14px; }
+.mode-switch button[aria-pressed="true"] { background: var(--primary); color: #fff; font-weight: 600; }
+:root.dark .mode-switch button[aria-pressed="true"] { color: #0b1a26; }
+@media (max-width: 1000px) {
+  .head-tools { gap: 6px; }
+  .pill-long { display: none; }
+  .app:has(#category-toolbar[hidden]) .app-head { margin-bottom: 12px; }
+  .category-toolbar { margin-bottom: 12px; }
+  .mode-switch button { min-height: 36px; }
 }

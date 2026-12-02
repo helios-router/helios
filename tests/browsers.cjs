@@ -31,6 +31,13 @@ async function checkFirewall(page, size) {
   const heading = name => page.getByRole("heading", { name, exact: true });
   const row = page.getByRole("row").filter({ hasText: "Allow pluto (IoT) → titan (Trusted)" });
   const ruleRow = page.getByRole("row").filter({ hasText: "Browser test service" });
+  // Basic/Advanced is a two-button switch in the section bar
+  const toggleMode = async () => {
+    const on = await page.locator('#category-mode button[data-mode="advanced"]').getAttribute("aria-pressed") === "true";
+    await page.locator(`#category-mode button[data-mode="${on ? "basic" : "advanced"}"]`).click();
+  };
+  // The full pending list opens from the header pill
+  const openPending = async () => { if (await page.locator("#pending").isHidden()) await page.locator("#head-pending").click(); };
   const navigate = async tab => {
     await page.locator(`#${size === "phone" ? "bottom-tabs" : "tabs"} a[data-tab="${tab}"]`).click();
     await page.waitForURL(current => current.hash === "#" + tab);
@@ -59,6 +66,7 @@ async function checkFirewall(page, size) {
     await deviceRow.getByText("Updated device notes", { exact: true }).waitFor();
     await deviceRow.getByText(badge, { exact: true }).waitFor();
   }
+  await openPending();
   await page.locator("#pending-discard").click();
   await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
   await page.locator("#pending").waitFor({ state: "hidden" });
@@ -88,7 +96,7 @@ async function checkFirewall(page, size) {
   await sections.getByRole("link", { name: shared[1], exact: true }).click();
   await page.getByRole("columnheader", { name: "Device port" }).waitFor();
   await heading("Blocked").waitFor();
-  await button("Advanced mode").click();
+  await toggleMode();
   await page.getByRole("columnheader", { name: "Device port" }).waitFor({ state: "hidden" });
   if (!page.url().endsWith("#firewall/forwarding")) throw new Error("switching modes left the UPnP page");
   await page.getByRole("columnheader", { name: "Public port" }).waitFor();
@@ -113,8 +121,9 @@ async function checkFirewall(page, size) {
   await button("Save service").click();
   await page.getByLabel("Service", { exact: true }).locator('option:checked').filter({ hasText: "Browser test service" }).waitFor({ state: "attached" });
   await button("Add rule").click();
+  await openPending();
   await page.locator("#pending").getByText("Add firewall service Browser test service", { exact: true }).waitFor();
-  await button("Advanced mode").click();
+  await toggleMode();
   if (!page.url().endsWith("#firewall/rules")) throw new Error("switching modes left the Rules page");
   await ruleRow.getByText("Pending apply", { exact: true }).waitFor();
   const moveButton = ruleRow.getByRole("button", { name: /^Move .* up$/ });
@@ -129,22 +138,23 @@ async function checkFirewall(page, size) {
   await page.goto(url + "#firewall/filtering");
   await heading("AdGuard Home").waitFor();
   if (!page.url().endsWith("#filtering")) throw new Error("the old Firewall Filtering link did not redirect");
-  await button("Advanced mode").click();
+  await toggleMode();
   await page.waitForURL(current => current.hash === "#networks");
   await page.goto(url + "#firewall/rules");
   await heading("Add a rule").waitFor();
-  await button("Advanced mode").click();
+  await toggleMode();
   await page.goto(url + "#upnp");
   await page.getByText("UPnP & NAT-PMP", { exact: true }).waitFor();
   if (!page.url().endsWith("#firewall/forwarding")) throw new Error("the old UPnP link did not redirect");
   await navigate("firewall");
-  await button("Apply changes").click();
+  await page.locator("#head-apply").click();
   await button("Keep changes").click();
   await ruleRow.waitFor();
   await ruleRow.getByText("Pending apply", { exact: true }).waitFor({ state: "hidden" });
   await ruleRow.getByRole("button", { name: /^Delete / }).click();
   await button("Delete rule").click();
   await ruleRow.waitFor({ state: "hidden" });
+  await openPending();
   await page.locator("#pending-discard").click();
   await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
   await ruleRow.waitFor();
@@ -236,24 +246,24 @@ async function run(engine, size) {
   }
   page.setDefaultTimeout(10000);
   try {
-    const mode = page.getByRole("button", { name: "Advanced mode", exact: true });
-    const gear = page.locator("#adv-btn");
-    await mode.click();
+    const mode = which => page.locator(`#category-mode button[data-mode="${which}"]`);
+    if (await page.locator("#adv-btn").count()) fail("the gear button is back; Basic/Advanced lives in the section bar");
+    await mode("basic").click();
     await page.waitForURL(current => current.hash === "#notifications");
     await page.locator("#category-sections").waitFor({ state: "hidden" });
-    if (await mode.getAttribute("aria-pressed") !== "false" || await gear.getAttribute("aria-pressed") !== "false")
-      fail("switching to Basic left the controls out of sync");
+    if (await mode("basic").getAttribute("aria-pressed") !== "true" || await mode("advanced").getAttribute("aria-pressed") !== "false")
+      fail("switching to Basic left the switch out of sync");
     await page.goto(url + "#notifications");
-    await mode.click();
+    await mode("advanced").click();
     await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
-    if (await gear.getAttribute("aria-pressed") !== "true") fail("switching to Advanced left the gear out of sync");
-    await gear.click();
+    if (await mode("advanced").getAttribute("aria-pressed") !== "true") fail("switching to Advanced left the switch out of sync");
+    await mode("basic").click();
     await page.goto(url + "#networks");
     await page.getByRole("navigation", { name: "Networks sections" }).getByRole("link", { name: "Internet & QoS", exact: true }).click();
     await page.waitForURL(current => current.hash === "#qos");
     await page.goto(url + "#printing");
     await page.getByRole("heading", { name: "Advanced setting" }).waitFor();
-    await mode.click();
+    await mode("advanced").click();
     await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
   } catch (error) { fail(`category navigation: ${error.message}`); }
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));

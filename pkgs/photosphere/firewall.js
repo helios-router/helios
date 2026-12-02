@@ -90,7 +90,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
   };
   function ruleEndpoint(label, current, quick, destination) {
     if (quick) {
-      const select = firewallSelect([["", destination ? "Pick a destination…" : "Pick a device or network…"], ...endpointChoices(), ...(destination ? [["wan:", "WAN"]] : [])],
+      const select = firewallSelect([["", destination ? "Pick a destination…" : "Pick a source…"], ...endpointChoices(), ...(destination ? [["wan:", "WAN"]] : [])],
         current ? `${current.type}:${current.ids[0] || ""}` : "");
       return { field: firewallField(label, select), input: select, value: () => select.value ? endpointValue(select.value) : null };
     }

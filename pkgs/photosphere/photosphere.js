@@ -346,11 +346,16 @@ function legend(items) {
 
 /* ------------------------------------------------------------ pending bar */
 let pendingState = { dirty: false, changes: [], apply: {} };
+let pendingOpen = false;   // the full pending list, opened from the header pill
 function refreshPending() {
   return api("pending").then(p => {
     pendingState = p;
-    const bar = $("#pending");
-    bar.hidden = !p.dirty;
+    const bar = $("#pending"), pill = $("#head-pending");
+    pill.hidden = $("#head-apply").hidden = !p.dirty;
+    $("#head-pending-count").textContent = p.changes.length;
+    if (!p.dirty) pendingOpen = false;
+    bar.hidden = !p.dirty || !pendingOpen;
+    pill.setAttribute("aria-expanded", String(!bar.hidden));
     $("#pending-title").textContent = p.changes.length === 1 ? "1 pending change" : `${p.changes.length} pending changes`;
     const items = p.changes.slice(0, 6).map(c => h("li", {}, c));
     if (p.changes.length > 6) items.push(h("li", { class: "muted" }, `…and ${p.changes.length - 6} more`));
@@ -360,6 +365,13 @@ function refreshPending() {
   }).catch(() => {});
 }
 setInterval(refreshPending, 5000);
+// The header pill opens the full list (with Discard); Apply sits next to it
+$("#head-pending").addEventListener("click", () => {
+  pendingOpen = !pendingOpen;
+  $("#pending").hidden = !pendingOpen;
+  $("#head-pending").setAttribute("aria-expanded", String(pendingOpen));
+});
+$("#head-apply").addEventListener("click", () => $("#pending-apply").click());
 $("#pending-discard").addEventListener("click", () => {
   confirmDialog("Discard pending changes?", "Your edits since the last apply are thrown away. Nothing on the router changes.",
     "Discard", true).then(ok => ok && api("discard").then(() => { toast("Pending changes discarded"); refreshPending(); rerender(); }));
@@ -2847,18 +2859,14 @@ function syncCategorySections() {
   nav.replaceChildren(...(nav.hidden ? [] : items.map(([id, text]) =>
     h("a", { href: prefix + id, "aria-current": id === active ? "page" : null }, text))));
   mode.hidden = !isFirewall && !children.some(([, child]) => child.advanced);
-  mode.setAttribute("aria-pressed", String(advanced));
-  mode.textContent = advanced ? "Mode: Advanced" : "Mode: Basic";
+  for (const b of mode.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.dataset.mode === "advanced") === advanced));
   $("#category-toolbar").hidden = nav.hidden && mode.hidden;
 }
 function applyAdvanced() {
   const on = advancedOn();
   syncTabMenu();
   syncCategorySections();
-  const b = $("#adv-btn");
-  b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false");
-  b.title = on ? "Hide advanced settings" : "Show advanced settings";
-  b.setAttribute("aria-label", b.title);
+  document.documentElement.classList.toggle("advanced", on);
 }
 function changeAdvancedMode(on) {
   const page = currentTab();
@@ -2866,8 +2874,8 @@ function changeAdvancedMode(on) {
   if (!on && CHILD_PAGES[page]?.advanced) location.hash = "#" + categoryOf(page);
   else rerender();
 }
-for (const button of [$("#adv-btn"), $("#category-mode")]) {
-  button.addEventListener("click", () => changeAdvancedMode(!advancedOn()));
+for (const button of document.querySelectorAll("#category-mode button")) {
+  button.addEventListener("click", () => { const on = button.dataset.mode === "advanced"; if (on !== advancedOn()) changeAdvancedMode(on); });
 }
 const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
