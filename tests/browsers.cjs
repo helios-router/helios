@@ -14,6 +14,62 @@ if (!url || !outDir) { console.error("usage: node tests/browsers.cjs <demo-url> 
 fs.mkdirSync(outDir, { recursive: true });
 const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1366, height: 900 } };
 
+async function checkFirewall(page, size) {
+  const button = name => page.getByRole("button", { name, exact: true });
+  const heading = name => page.getByRole("heading", { name, exact: true });
+  const row = page.getByRole("row").filter({ hasText: "Allow pluto (IoT) → titan (Trusted)" });
+  const ruleRow = page.getByRole("row").filter({ hasText: "Browser test service" });
+  const navigate = async tab => {
+    if (size === "phone") await page.selectOption("#tab-menu", tab);
+    else await page.locator(`#tabs a[data-tab="${tab}"]`).click();
+  };
+  await navigate("firewall");
+  await heading("Firewall Rules").waitFor();
+  await button("Advanced firewall mode").click();
+  await heading("Quick Access Rule").waitFor();
+  await page.getByLabel("Source", { exact: true }).selectOption("device:ac:f1:08:7b:3e:55");
+  await page.getByLabel("Destination", { exact: true }).selectOption("device:11:22:33:44:55:66");
+  await button("+ New custom service").click();
+  const serviceDialog = page.getByRole("dialog", { name: "New custom service" });
+  await serviceDialog.getByLabel("Service name").fill("Browser test service");
+  await serviceDialog.getByLabel("Port or range").fill("8100-8000");
+  await button("Save service").click();
+  await serviceDialog.getByRole("alert").waitFor();
+  await serviceDialog.getByLabel("Port or range").fill("8000-8100");
+  await button("Save service").click();
+  await page.getByLabel("Service", { exact: true }).locator('option:checked').filter({ hasText: "Browser test service" }).waitFor({ state: "attached" });
+  await button("Add rule").click();
+  await page.locator("#pending").getByText("Add firewall service Browser test service", { exact: true }).waitFor();
+  await button("Advanced firewall mode").click();
+  await ruleRow.getByText("Pending apply", { exact: true }).waitFor();
+  const moveButton = ruleRow.getByRole("button", { name: /^Move .* up$/ });
+  await moveButton.focus();
+  await moveButton.press("Enter");
+  await page.locator(".firewall-advanced table tbody tr").nth(1).filter({ hasText: "Browser test service" }).waitFor();
+  if (await row.count() !== 1) throw new Error("the rule is missing its selected endpoints");
+  await navigate("devices");
+  await page.getByRole("link", { name: "Firewall for pluto", exact: true }).click();
+  await heading("Outgoing").waitFor();
+  await page.getByText(/Allow titan .*Browser test service/).waitFor();
+  await page.goto(url + "#filtering");
+  await heading("AdGuard Home").waitFor();
+  if (!page.url().endsWith("#firewall/filtering")) throw new Error("the old Filtering link did not redirect");
+  await page.goto(url + "#upnp");
+  await page.getByText("UPnP & NAT-PMP", { exact: true }).waitFor();
+  if (!page.url().endsWith("#firewall/forwarding")) throw new Error("the old UPnP link did not redirect");
+  await navigate("firewall");
+  await button("Apply changes").click();
+  await button("Keep changes").click();
+  await ruleRow.waitFor();
+  await ruleRow.getByText("Pending apply", { exact: true }).waitFor({ state: "hidden" });
+  await ruleRow.getByRole("button", { name: /^Delete / }).click();
+  await button("Delete rule").click();
+  await ruleRow.waitFor({ state: "hidden" });
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+  await ruleRow.waitFor();
+}
+
 async function run(engine, size) {
   const browser = await pw[engine].launch();
   const ctx = await browser.newContext({ viewport: SIZES[size], deviceScaleFactor: 1 });
@@ -68,6 +124,9 @@ async function run(engine, size) {
     await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true });
     res.pages++;
   }
+  page.setDefaultTimeout(10000);
+  await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
+  if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
   await browser.close();
   return res;
 }

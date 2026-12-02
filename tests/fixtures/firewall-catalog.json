@@ -1,0 +1,17 @@
+{
+  "services": [
+    { "id": "jellyfin", "builtin": true, "name": "Jellyfin / Emby", "entries": [{ "proto": "tcp", "ports": "8096" }, { "proto": "tcp", "ports": "8920" }] },
+    { "id": "ssh", "builtin": true, "name": "SSH", "entries": [{ "proto": "tcp", "ports": "22" }] },
+    { "id": "smb", "builtin": true, "name": "Samba (SMB)", "entries": [{ "proto": "tcp", "ports": "445" }, { "proto": "tcp", "ports": "139" }] },
+    { "id": "kde-connect", "builtin": true, "name": "KDE Connect", "entries": [{ "proto": "both", "ports": "1714-1764" }] },
+    { "id": "ipp", "builtin": true, "name": "IPP Printing", "entries": [{ "proto": "tcp", "ports": "631" }] }
+  ],
+  "groups": [
+    { "id": "phone", "name": "Phone" },
+    { "id": "kids", "name": "Kids" },
+    { "id": "iot", "name": "IoT devices" },
+    { "id": "tv", "name": "TV" },
+    { "id": "desktop", "name": "Desktop" },
+    { "id": "console", "name": "Console" }
+  ]
+}

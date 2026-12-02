@@ -621,6 +621,7 @@ function viewDevices(root) {
         h("td", {}, PROFILES[d.profile] ? PROFILES[d.profile].label : d.profile),
         h("td", { class: "muted small" }, d.online ? "Now" : d.lease_since ? fmtAgo(d.lease_since) : "—"),
         h("td", { class: "actions" },
+          firewallPolicy && d.known && d.ip ? h("a", { class: "btn btn-link btn-sm", href: firewallDeviceLink(d.mac), "aria-label": `Firewall for ${d.name}` }, "Firewall") : null,
           h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load) }, d.known ? "Edit" : "Name it")));
     }));
     if (!rows.length) body.replaceChildren(h("tr", {}, h("td", { colspan: 8 }, h("div", { class: "empty" }, "No devices match."))));
@@ -2813,7 +2814,7 @@ function viewAdvanced(root) {
 
 /* ---------------------------------------------------------- Advanced mode */
 const ADV_KEY = "photosphere-advanced";
-const ADV_TABS = new Set(["networks", "filtering", "printing", "hardware", "remote", "advanced"]);
+const ADV_TABS = new Set(["printing", "hardware", "remote", "advanced"]);
 const advancedOn = () => { try { return localStorage.getItem(ADV_KEY) === "1"; } catch (e) { return false; } };
 function setAdvanced(on) { try { on ? localStorage.setItem(ADV_KEY, "1") : localStorage.removeItem(ADV_KEY); } catch (e) { /* storage blocked */ } applyAdvanced(); }
 // Switchable services (Advanced → Services); tabs of services that are off stay hidden
@@ -2824,7 +2825,7 @@ const serviceOff = id => SERVICES[id] && !SERVICES[id].enabled;
 function syncTabMenu() {
   const sel = $("#tab-menu");
   if (!sel) return;
-  const cur = (location.hash || "#overview").slice(1).split("/")[0];
+  const cur = currentTab();
   sel.replaceChildren(...[...document.querySelectorAll("#tabs a")].filter(a => !a.hidden).map(a => {
     const badge = a.querySelector(".tab-badge");
     const label = a.firstChild.textContent.trim() + (badge && !badge.hidden && badge.textContent ? ` (${badge.textContent})` : "");
@@ -2848,12 +2849,14 @@ $("#adv-btn").addEventListener("click", () => {
 });
 $("#tab-menu").addEventListener("change", ev => { location.hash = "#" + ev.target.value; });
 window.addEventListener("hashchange", syncTabMenu);
-applyAdvanced();
-loadServices().catch(() => {});
-
-const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, filtering: viewFiltering, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, upnp: viewUpnp, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced }));
+const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
 function rerender() {
+  const oldFirewallLinks = { "#filtering": "#firewall/filtering", "#upnp": "#firewall/forwarding" };
+  if (oldFirewallLinks[location.hash]) {
+    history.replaceState(null, "", oldFirewallLinks[location.hash]);
+    syncTabMenu();
+  }
   cleanupView();
   const tab = currentTab();
   for (const a of document.querySelectorAll("#tabs a")) a.classList.toggle("active", a.dataset.tab === tab);
@@ -2866,15 +2869,18 @@ function rerender() {
   }
   VIEWS.get(tab)(root);
 }
+applyAdvanced();
+loadServices().catch(() => {});
 window.addEventListener("hashchange", rerender);
 let resizeT = null;
 window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => document.dispatchEvent(new CustomEvent("helios-samples")), 150); });
 
-api("status").then(st => {
+const initialStatus = api("status").then(st => {
+  firewallPolicy = st.firewall?.policy === true;
   RESERVED = ["heliosphere", ...(st.reservedNames || [])];
   if (st.domain) DOMAIN = st.domain;
   $("#head-title").textContent = `HeliOS on ${st.hostname}`; $("#head-sub").textContent = `Up ${fmtDur(st.uptime)}`; document.title = `HeliOS on ${st.hostname}`;
   const tb = $("#tab-new"); tb.hidden = !st.devices.new; tb.textContent = st.devices.new; syncTabMenu();
 }).catch(() => {});
 refreshPending();
-loadNetworks().catch(e => toast(e.message, true)).finally(rerender);
+Promise.all([initialStatus, loadNetworks().catch(e => toast(e.message, true))]).then(rerender);

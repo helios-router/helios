@@ -25,6 +25,7 @@ ln -s "$repo/tests/mock/base1" "$web/base1"
 for f in networks profiles services logwatch-models drivers; do
   ln -s "$repo/pkgs/$f.json" "$web/$f.json"
 done
+ln -s "$repo/tests/fixtures/firewall-catalog.json" "$web/firewall-catalog.json"
 
 echo "Photosphere demo: http://127.0.0.1:$port/photosphere/index.html"
 if [ "$bind" = 0.0.0.0 ]; then
@@ -34,7 +35,7 @@ if [ "$bind" = 0.0.0.0 ]; then
   done
   echo "  (if it doesn't load, allow TCP $port in this computer's firewall)"
 fi
-echo "Tabs: #overview #devices #networks #filtering #printing #hardware #remote #traffic #qos #upnp #notifications #history #advanced"
+echo "Tabs: #overview #devices #networks #firewall #printing #hardware #remote #traffic #qos #notifications #history #advanced"
 echo "Advanced tabs show after the gear button at the top right.  Ctrl-C to stop."
 cd "$web"
 # Like `python3 -m http.server`, but never cached, so the browser always shows the current files

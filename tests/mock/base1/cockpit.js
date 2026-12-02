@@ -65,6 +65,85 @@
   // Roles + default networks: the real pkgs/networks.json (demo.sh serves it next to the page)
   const CAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../networks.json", false); x.send(); return JSON.parse(x.responseText); })();
   let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
+  const firewallCatalog = (() => { const x = new XMLHttpRequest(); x.open("GET", "../firewall-catalog.json", false); x.send(); return JSON.parse(x.responseText); })();
+  const selector = (type, id) => ({ type, ids: id ? [id] : [] });
+  let firewallDraft = { services: [], rules: [
+    { id: "media-access", name: "Allow Jellyfin", action: "allow", enabled: true, log: false,
+      source: selector("group", "tv"), destination: selector("device", devices[0].mac), service: { type: "serviceObject", serviceId: "jellyfin" } },
+    { id: "iot-egress", name: "Block IoT egress", action: "block", enabled: true, log: false,
+      source: selector("network", "iot"), destination: selector("wan"), service: { type: "any" } },
+  ] };
+  let firewallApplied = structuredClone(firewallDraft);
+  let firewallActive = firewallApplied, firewallRevision = 0, firewallNextId = 0;
+  function firewallView() {
+    return { revision: firewallRevision, groups: firewallCatalog.groups, networks: networks.map(netView),
+      devices: devices.filter(d => d.ip).map(d => ({ mac: d.mac, name: d.name, vlan: d.vlan, groups: d.media ? ["tv"] : [] })),
+      rules: firewallDraft.rules, services: [...firewallCatalog.services, ...firewallDraft.services],
+      appliedRules: firewallActive.rules, appliedServices: [...firewallCatalog.services, ...firewallActive.services] };
+  }
+  function editFirewall({ revision, operation, rule, service, id, ids }) {
+    const fail = error => ({ ok: false, error });
+    if (["running", "confirm"].includes(apply.state)) return fail("Finish applying changes before editing the firewall.");
+    if (revision !== firewallRevision) return fail("Firewall settings changed. Reopen this page to reload the latest changes.");
+    const { rules, services } = firewallDraft;
+    switch (operation) {
+      case "save-rule": {
+        const index = rules.findIndex(r => r.id === rule.id);
+        if (rule.id && index < 0) return fail("This rule no longer exists.");
+        id = rule.id || `rule-${++firewallNextId}`;
+        rules.splice(index < 0 ? rules.length : index, index < 0 ? 0 : 1, { ...rule, id });
+        break;
+      }
+      case "reorder-rules": {
+        const byId = new Map(rules.map(r => [r.id, r]));
+        if (ids.length !== rules.length || new Set(ids).size !== rules.length || ids.some(key => !byId.has(key)))
+          return fail("The new order must include every rule once.");
+        firewallDraft.rules = ids.map(key => byId.get(key));
+        break;
+      }
+      case "delete-rule":
+        firewallDraft.rules = rules.filter(r => r.id !== id);
+        break;
+      case "save-service": {
+        const index = services.findIndex(s => s.id === service.id);
+        if (service.id && index < 0) return fail("This service is unavailable for editing.");
+        if ([...firewallCatalog.services, ...services].some(s => s.id !== service.id && s.name.toLowerCase() === service.name.toLowerCase()))
+          return fail("A service already has that name.");
+        id = service.id || `service-${++firewallNextId}`;
+        services.splice(index < 0 ? services.length : index, index < 0 ? 0 : 1, { ...service, id, builtin: false });
+        break;
+      }
+      case "delete-service":
+        if (rules.some(r => r.service.serviceId === id)) return fail("Remove this service from its firewall rules before deleting it.");
+        firewallDraft.services = services.filter(s => s.id !== id);
+        break;
+      default:
+        return fail("Unknown firewall operation.");
+    }
+    firewallRevision++;
+    return { ok: true, id, policy: firewallView() };
+  }
+  function firewallChanges() {
+    const changes = [];
+    for (const [collection, label] of [["services", "firewall service"], ["rules", "firewall rule"]]) {
+      const before = new Map(firewallApplied[collection].map(item => [item.id, item]));
+      for (const item of firewallDraft[collection]) {
+        const old = before.get(item.id);
+        if (JSON.stringify(old) !== JSON.stringify(item)) changes.push(`${old ? "Edit" : "Add"} ${label} ${item.name}`);
+        before.delete(item.id);
+      }
+      for (const item of before.values()) changes.push(`Remove ${label} ${item.name}`);
+    }
+    const retained = (from, other) => from.filter(rule => other.some(r => r.id === rule.id)).map(rule => rule.id).join(",");
+    if (retained(firewallDraft.rules, firewallApplied.rules) !== retained(firewallApplied.rules, firewallDraft.rules))
+      changes.push("Reorder firewall rules");
+    return changes;
+  }
+  function resetFirewallDraft() {
+    firewallDraft = structuredClone(firewallApplied);
+    firewallActive = firewallApplied;
+    firewallRevision++;
+  }
   const dnsPresets = { default: { label: "Default", resolver: "adguard", web: 3000 },
     family: { label: "Family", resolver: "adguard", web: 3001 },
     kids: { label: "Kids", resolver: "adguard", web: 3002 },
@@ -355,7 +434,7 @@
     if (JSON.stringify(lwState0) !== JSON.stringify(lwState)) msgs.push(Object.keys(lwState).length ? "Change AI log triage settings" : "AI log triage: back to defaults");
     if (JSON.stringify(maint0) !== JSON.stringify(maint)) msgs.push(maint.rebootWindow.enabled ? `Reboot window: ${maint.rebootWindow.days.join(", ")} ${maint.rebootWindow.time}` : "Reboot window off");
     if (restrictUnnamed !== restrictUnnamed0) msgs.push(`Restrict unnamed devices: ${restrictUnnamed ? "on" : "off"}`);
-    return msgs.concat(remoteChanges());
+    return msgs.concat(remoteChanges(), firewallChanges());
   }
   const tin = (rate, sent, avg, peak, drops, ecn) => ({ threshold_rate: rate, sent_bytes: sent, sent_packets: Math.round(sent / 900), drops, ecn_mark: ecn, ack_drops: 0, peak_delay_us: peak, avg_delay_us: avg, base_delay_us: 6, sparse_flows: 2, bulk_flows: 1, backlog_bytes: 0 });
 
@@ -368,7 +447,7 @@
         const list = devicesOut();
         const counts = Object.fromEntries(networks.map(n => [n.name, 0]));
         list.filter(d => d.online).forEach(d => counts[d.lease_vlan]++);
-        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"],
+        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"], firewall: { policy: true },
           solarWind: { enabled: true, exposure: "proxy", url: "https://alerts.example.com", configured: true }, uptime: 86400 * 6 + 3600 * 4 + 1260, load: [0.42, 0.37, 0.31], memory: { total: 8.2e9, used: 3.1e9 },
           wan: { ifname: "wan", up: true, ipv4: "98.42.17.201/22", ipv6: "2600:6c50:7f:1a::1/128", gateway: "98.42.16.1" },
           uplink: { state: "up", since: outages[2].up_at, last_outage: outages[2], outages_24h: 1 },
@@ -381,6 +460,8 @@
           qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
           pending: changes().length > 0, apply };
       }
+      case "firewall-policy": return { ok: true, ...firewallView() };
+      case "firewall-policy-set": return editFirewall(JSON.parse(rest[0]));
       case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10, dns: dnsSettings() };
       case "network-set": {
         const d = JSON.parse(rest[0]), from = d.from || d.name, old = networks.find(n => n.name === from);
@@ -610,15 +691,22 @@
         return { ok: true };
       }
       case "pending": { const c = changes(); return { ok: true, dirty: c.length > 0, changes: c, apply }; }
-      case "discard": dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
-      case "apply-start": apply = { state: "running", started: t, changes: changes() }; setTimeout(() => { apply = { ...apply, state: "confirm", deadline: T() + 120 }; }, 2500); return { ok: true };
+      case "discard": resetFirewallDraft(); dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
+      case "apply-start":
+        if (["running", "confirm"].includes(apply.state)) return { ok: false, error: "Apply already in progress." };
+        apply = { state: "running", started: t, changes: changes() };
+        setTimeout(() => {
+          firewallActive = structuredClone(firewallDraft);
+          apply = { ...apply, state: "confirm", deadline: T() + 120 };
+        }, 2500);
+        return { ok: true };
       case "apply-status": return { ok: true, apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined }, log: [
         "[10:41:02] nixos-rebuild switch …", "building the system configuration...", "these 4 derivations will be built:",
         "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
         "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
         ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] };
-      case "confirm": dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
-      case "rollback": apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
+      case "confirm": firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
+      case "rollback": resetFirewallDraft(); apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
       case "apply-dismiss": apply = {}; return { ok: true };
       case "counters": {
         const dt = t - lastT; lastT = t;
