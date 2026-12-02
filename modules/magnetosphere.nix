@@ -35,6 +35,8 @@ let
     config.Entrypoint = [ (lib.getExe package) ];
   };
   python = pkgs.python3.withPackages (ps: [ ps.bcrypt ps.pyyaml ]);
+  # The router's own lookups when AdGuard can't answer: one plain address per provider
+  routerFallbackDns = map (name: builtins.head providers.${name}.bootstrap) [ "quad9" "cloudflare" ];
   unit = tier: if tier == "default" then "adguardhome" else "adguardhome-${tier}";
   stateDir = tier: "/var/lib/helios-adguard/${tier}";
 in
@@ -56,6 +58,20 @@ in
     }) cfg.dns.networkTiers;
     services.resolved.enable = false;
     networking.nameservers = [ "127.0.0.1" ];
+    # With networkd, NixOS hands networking.nameservers only to resolved, which is
+    # off here, so resolvconf wrote a resolv.conf with no nameserver and the router
+    # couldn't resolve anything itself (`nix flake update` failed). Give resolvconf
+    # the list directly: AdGuard first, then two public resolvers. glibc moves on
+    # when AdGuard refuses (not started, wizard not done) or answers SERVFAIL
+    # (its upstreams are failing), so updates and NTP keep working.
+    networking.resolvconf = {
+      enable = true;
+      extraConfig = ''
+        name_servers='127.0.0.1'
+        name_servers_append='${lib.concatStringsSep " " routerFallbackDns}'
+      '';
+      extraOptions = [ "timeout:2" ];
+    };
     virtualisation.oci-containers.backend = "podman";
     virtualisation.oci-containers.containers = lib.mapAttrs' (tier: ports:
       lib.nameValuePair ("helios-" + unit tier) {

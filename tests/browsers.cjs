@@ -390,6 +390,17 @@ async function run(engine, size) {
     await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
   } catch (error) { fail(`category navigation: ${error.message}`); }
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
+  try {
+    // Overview warns about failing AdGuard upstreams, and only then
+    const overview = async () => { await page.goto(url + "#devices"); await page.goto(url + "#overview"); await page.locator(".tiles .tile").first().waitFor(); };
+    await overview();
+    await page.waitForTimeout(300);
+    if (await page.locator("#dns-health").count()) fail("overview: DNS upstream warning with healthy upstreams");
+    await page.evaluate(() => window.__solMock.setDnsUpstreamDown(true));
+    await overview();
+    await page.locator("#dns-health").getByText(/connection reset by peer/).waitFor();
+    await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
+  } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   if (errors.length) fail(`browser errors: ${errors.join(" | ")}`);
   await browser.close();
   return res;

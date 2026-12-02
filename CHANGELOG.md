@@ -62,6 +62,8 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Overview warns when AdGuard's upstream resolvers fail, with AdGuard's error for
+  each one (`helios-ctl dns-health`).
 - Hardware → Found on your network also finds switches and access points that
   don't speak LLDP: by hostname (RT-AX88U, Deco, UAP, TL-SG108E…) or a
   network-only MAC maker (nmap's prefix table), from DHCP leases and neighbours.
@@ -106,6 +108,14 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- The router can resolve names itself again: with networkd and resolved off,
+  `/etc/resolv.conf` had no nameserver, so `nix flake update` failed. It now
+  lists the router's AdGuard first, with 9.9.9.9 and 1.1.1.1 as fallbacks while
+  AdGuard is down, not set up, or its upstreams fail.
+- AdGuard's upstreams default to two providers (AdGuard DNS and Cloudflare,
+  unfiltered) with parallel requests. Instances still on a stock single upstream,
+  such as AdGuard's `dns10.quad9.net` that an ISP reset on every query, move over
+  when they start; lists set in the dashboard are kept.
 - Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
   `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps
