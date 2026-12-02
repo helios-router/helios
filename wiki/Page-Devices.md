@@ -1,6 +1,6 @@
 # Devices
 
-The Devices tab lists every device HeliOS knows about: devices you have named, and devices that have a DHCP lease but have not been named yet. Naming a device gives it a fixed IP address, a filtering profile, a local name (`name.home.arpa`, using your configured domain) and optional media permissions.
+The Devices tab lists every device HeliOS knows about: devices you have named, and devices that have a DHCP lease but have not been named yet. Naming a device gives it a fixed IP address, a local name (`name.home.arpa`, using your configured domain) and optional media permissions.
 
 Related pages: [Networks](Page-Networks), [DNS & filtering](Page-Filtering) (Advanced), [Firewall](Page-Firewall), [Overview](Page-Overview).
 
@@ -55,8 +55,8 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 | Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname), and the MAC address under that. Unnamed devices show their hostname in italics and "Not named yet". |
 | Network | The network pill. If a named device is currently leasing on a different network than the one you reserved for it, a line "reserved on <network>" shows in amber. |
 | Address | The current IP. Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
-| Filtering | The label of the device's filtering profile. For unnamed devices this always shows the "default" profile's label, even if their network has a different default profile (see Gotchas). |
-| DNS tier | The tier the device uses, with "Inherited" (it follows its network) or "Device override" underneath. The tier is the device's own if set, otherwise its network's, otherwise Default. |
+| DNS Profile | The effective profile and whether it comes from the network or a device override. |
+| Firewall groups | The names of all firewall groups assigned to the device. |
 | Seen | "Now" if online, otherwise how long ago the lease started, or a dash. |
 | Edit / Name it | Opens the editor. |
 
@@ -86,9 +86,8 @@ Open it with **Name it** (unnamed device) or **Edit** (named). Saving runs `heli
 | --- | --- |
 | Name | Lowercase letters, digits and dashes, up to 32 characters, starting with a letter or digit. Must be unique among devices and cannot start with `net-` (reserved for network defaults). The router's own name and `heliosphere` are left out of the suggestions, but saving does not check for them, so avoid using them. The device answers as `name.<your domain>` from every network. Under the field are one-click name suggestions: planets and moons for most networks, Kuiper-belt objects for networks whose role uses that theme (IoT and Mgmt by default). |
 | Network | Which network the device belongs to. The fixed IP is reserved on this network. |
-| Filtering profile | One of your profiles (see [Filtering](Page-Filtering)). New devices start with their network's default profile, or "default" if none is set. Changing the network on a new device changes the preselected profile only while you have not picked one yourself. |
-| DNS tier | **Inherit from network** (the default) follows the network's tier from [Networks](Page-Networks). **Default** or any other tier overrides it for this device only, even when the network uses another tier. The filtering profile applies while the device uses the Default tier; other tiers use their own resolver settings. A tier assigned to a device cannot be deleted until you change the device. |
-| Firewall groups | Groups whose firewall rules apply to this device. |
+| DNS Profile | **Inherit from network** follows the network's profile. Choose a profile explicitly to override it for this device. Each profile defines both the resolver and the filtering policy. Edit profiles in [DNS & filtering](Page-Filtering). |
+| Firewall groups | Assign the device to one or more groups. A firewall rule can select the group in **From** or **To** and match all its members. Create custom groups in **Firewall → Rules → Advanced**. See [Firewall groups](Page-Firewall#firewall-groups). |
 | Notes | Free text, up to 200 characters. |
 
 Manage stream access in **Firewall** using a service profile and an allow rule from the client to the server. Use **Firewall → Advanced → Rules → Preview media migration** to carry existing media grants into the rule list. Editing a device's name, profile or notes preserves its existing media settings.
@@ -104,20 +103,17 @@ Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget devi
 - Kea DHCP gets a reservation (MAC to fixed IP and hostname) for every named device.
 - `/etc/hosts` (read by AdGuard Home) gets `name.<domain>` for each device.
 - The firewall gets the media pinholes and the `media_clients` set.
-- AdGuard Home gets one client per device carrying its profile (synced right after the rebuild).
-- A device with its own DNS tier is matched by network and MAC address, over IPv4 and IPv6. Its DNS on port 53, to the router or to a resolver it hard-codes, and on its network's published DNS port goes to that tier. A tier that filters also blocks DNS-over-TLS, known DNS-over-HTTPS resolvers and WARP for that device, even on a network that doesn't filter. A device that picks Default on a filtered network keeps the network's protections. Lookups already in flight when the tier changes stop getting answers from the old tier; the next lookup uses the new one.
+- A device with its own DNS Profile is matched by network and MAC address, over IPv4 and IPv6. Its DNS on port 53, to the router or to a resolver it hard-codes, and on its network's published DNS port goes to that profile. A filtering profile also blocks DNS-over-TLS, known DNS-over-HTTPS resolvers and WARP for that device, even on a network that doesn't filter. A device that picks Default on a filtered network keeps the network's protections. Lookups already in flight when the DNS Profile changes stop getting answers from the old resolver; the next lookup uses the new one.
 
 ## Gotchas
 
 - Edits only take effect after **Apply**, except Pause.
 - A device that already holds a lease may keep its old address until the lease renews (leases last 2 hours) or it reconnects, even after you reserve a fixed IP.
 - Naming a device you are currently using, while restriction is on, matters: name it first.
-- Unnamed devices show the "default" profile label in the Filtering column, but if their network has a default profile set under [Filtering](Page-Filtering), that is what AdGuard actually applies to them.
-- "Forget device" does not remove its AdGuard client immediately; it goes at the next Apply (or "Sync profiles now").
 
 ## Under the hood
 
 - Page: `viewDevices` (`pkgs/photosphere/photosphere.js:556`), editor `editDevice` (`:676`), presets `MEDIA_PRESETS` (`:654`).
 - Backend: `cmd_devices` (`pkgs/helios-ctl.py:414`), `cmd_device_set` (`:501`), `cmd_device_remove` (`:570`), `cmd_block` (`:779`), `cmd_restrict_unnamed` (`:462`), `restrict_status` (`:451`).
-- State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `profile`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`, `dnsTier`) and `restrictUnnamed`.
+- State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`, `dnsTier`) and `restrictUnnamed`.
 - Router side: DHCP reservations and `/etc/hosts` in `modules/galileo.nix`; pause set, media pinholes and restriction chains in `modules/heliopause.nix`.

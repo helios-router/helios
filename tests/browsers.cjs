@@ -44,16 +44,64 @@ async function checkFirewall(page, size) {
   };
   await navigate("devices");
   const familyDevice = page.getByRole("row").filter({ has: page.getByRole("link", { name: "Firewall for europa", exact: true }) });
-  const dnsCell = (label, source) => familyDevice.locator('td[data-label="DNS tier"]').filter({ hasText: label }).filter({ hasText: source });
+  await familyDevice.waitFor();
+  const managementDevice = page.getByRole("row").filter({ hasText: "Managed switch" });
+  await managementDevice.waitFor();
+  await toggleMode();
+  await familyDevice.waitFor();
+  await managementDevice.waitFor({ state: "hidden" });
+  await navigate("networks");
+  const managementNetwork = page.getByRole("row").filter({ hasText: "10.99.0.0/24" });
+  await page.getByRole("row").filter({ hasText: "10.30.0.0/24" }).waitFor();
+  await managementNetwork.waitFor({ state: "hidden" });
+  await toggleMode();
+  await managementNetwork.getByRole("button", { name: "Edit", exact: true }).click();
+  const networkEditor = page.getByRole("dialog", { name: "Edit Mgmt" });
+  await networkEditor.getByText("Filtering for unnamed devices", { exact: true }).waitFor({ state: "hidden" });
+  await networkEditor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("link", { name: "DNS & filtering", exact: true }).click();
+  const profiles = page.locator("section").filter({ has: heading("DNS Profiles") });
+  const defaultProfile = profiles.getByRole("row").filter({ has: page.getByRole("cell", { name: "Default", exact: true }) });
+  await defaultProfile.getByRole("button", { name: "Edit", exact: true }).click();
+  const profileEditor = page.getByRole("dialog", { name: "Edit DNS Profile" });
+  await profileEditor.getByRole("checkbox", { name: "Manage filtering here" }).check();
+  await profileEditor.getByRole("checkbox", { name: "Adult content" }).check();
+  await profileEditor.getByLabel("Blocked service IDs").fill("tiktok, roblox");
+  await profileEditor.getByRole("button", { name: "Save", exact: true }).click();
+  await profiles.getByRole("row").filter({ hasText: "Shared AdGuard Home" }).getByText("Managed here").waitFor();
+  await profiles.getByRole("row").filter({ hasText: "Shared AdGuard Home" }).getByRole("button", { name: "Edit", exact: true }).click();
+  if (!await profileEditor.getByRole("checkbox", { name: "Adult content" }).isChecked())
+    throw new Error("the Default DNS Profile did not retain its filtering settings");
+  await profileEditor.getByRole("button", { name: "Cancel", exact: true }).click();
+  await button("Add DNS Profile").click();
+  const newProfile = page.getByRole("dialog", { name: "Add DNS Profile" });
+  await newProfile.getByLabel("Profile ID").fill("browser-dns");
+  await newProfile.getByLabel("Profile name").fill("Browser DNS");
+  await newProfile.getByLabel("Resolver").selectOption("quad9");
+  await newProfile.getByRole("checkbox", { name: "Adult content" }).waitFor({ state: "hidden" });
+  await newProfile.getByRole("button", { name: "Save", exact: true }).click();
+  await profiles.getByRole("row").filter({ hasText: "Browser DNS" }).getByText("Quad9", { exact: true }).waitFor();
+  await navigate("devices");
+  const dnsCell = (label, source) => familyDevice.locator('td[data-label="DNS"]').filter({ hasText: label }).filter({ hasText: source });
+  const deviceGroups = familyDevice.locator('td[data-label="Groups"]');
   await dnsCell("Family", "Inherited").waitFor();
   for (const [tier, label, source] of [["default", "Default", "Device override"], ["", "Family", "Inherited"]]) {
     await familyDevice.getByRole("button", { name: "Edit", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "Edit europa" });
-    const picker = editor.getByRole("combobox", { name: "DNS tier", exact: true });
+    const picker = editor.getByRole("combobox", { name: "DNS Profile", exact: true });
+    await picker.getByRole("option", { name: "Browser DNS", exact: true }).waitFor({ state: "attached" });
     await picker.getByRole("option", { name: "Inherit from network (Family)", exact: true }).waitFor({ state: "attached" });
+    const groups = editor.getByRole("group", { name: "Firewall groups" });
+    await groups.getByText(/match all its members/).waitFor();
+    const kids = groups.getByRole("checkbox", { name: "Kids", exact: true });
+    if (tier === "default") await kids.check();
+    else if (!await kids.isChecked()) throw new Error("the device editor did not retain the assigned firewall group");
     await picker.selectOption(tier);
+    if (await editor.locator('input[name="profile"]').count()) throw new Error("the device editor still offers a separate filtering profile");
     await editor.getByRole("button", { name: "Save", exact: true }).click();
-    await dnsCell(label, source).waitFor();
+    const cell = dnsCell(label, source);
+    await cell.waitFor();
+    await deviceGroups.getByText("Kids", { exact: true }).waitFor();
   }
   for (const [device, badge] of [["pluto", "Media"], ["titan", "Media server"]]) {
     const deviceRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: `Firewall for ${device}`, exact: true }) });
@@ -159,13 +207,53 @@ async function checkFirewall(page, size) {
   await moveButton.focus();
   await moveButton.press("Enter");
   await page.locator(".firewall-advanced table tbody tr").nth(1).filter({ hasText: "Browser test service" }).waitFor();
+  const groupList = page.locator(".firewall-group-list");
+  const groupRow = name => groupList.getByRole("listitem").filter({ hasText: name });
+  await groupRow("Kids").getByText(/Built-in/).waitFor();
+  await button("Add firewall group").click();
+  const newGroup = page.getByRole("dialog", { name: "New firewall group" });
+  await newGroup.getByLabel("Name", { exact: true }).fill("Browser test group");
+  await newGroup.getByRole("button", { name: "Save group" }).click();
+  await groupRow("Browser test group").getByText(/0 devices/).waitFor();
+
+  await navigate("devices");
+  await familyDevice.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit europa" });
+  await editor.getByRole("checkbox", { name: "Browser test group", exact: true }).check();
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await editor.waitFor({ state: "hidden" });
+  await navigate("firewall");
+  await button("Edit group Browser test group").click();
+  const editGroup = page.getByRole("dialog", { name: "Edit firewall group" });
+  await editGroup.getByLabel("Name", { exact: true }).fill("Browser renamed group");
+  await editGroup.getByRole("button", { name: "Save group" }).click();
+  await groupRow("Browser renamed group").getByText(/1 device/).waitFor();
+  await button("New rule").click();
+  const newRule = page.getByRole("dialog", { name: "New firewall rule" });
+  await newRule.getByLabel("Source", { exact: true }).selectOption("group");
+  await newRule.getByRole("option", { name: "Browser renamed group", exact: true }).waitFor({ state: "attached" });
+  await newRule.getByRole("button", { name: "Cancel", exact: true }).click();
+  await button("Delete group Browser renamed group").click();
+  await button("Delete group").click();
+  await page.getByText(/remove the firewall group from its devices first: europa/i).waitFor();
+
+  await navigate("devices");
+  await familyDevice.getByRole("button", { name: "Edit", exact: true }).click();
+  await editor.getByRole("checkbox", { name: "Browser renamed group", exact: true }).uncheck();
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await editor.waitFor({ state: "hidden" });
+  await deviceGroups.getByText("Browser renamed group", { exact: true }).waitFor({ state: "hidden" });
+  await navigate("firewall");
+  await button("Delete group Browser renamed group").click();
+  await button("Delete group").click();
+  await groupRow("Browser renamed group").waitFor({ state: "hidden" });
   if (await row.count() !== 1) throw new Error("the rule is missing its selected endpoints");
   await navigate("devices");
   await page.getByRole("link", { name: "Firewall for pluto", exact: true }).click();
   await heading("Outgoing").waitFor();
   await page.getByText(/Allow titan .*Browser test service/).waitFor();
   await page.goto(url + "#firewall/filtering");
-  await heading("AdGuard Home").waitFor();
+  await heading("DNS Profiles").waitFor();
   if (!page.url().endsWith("#filtering")) throw new Error("the old Firewall Filtering link did not redirect");
   await toggleMode();
   await page.waitForURL(current => current.hash === "#networks");
@@ -262,12 +350,12 @@ async function run(engine, size) {
       await page.getByText("Nothing changed since the last backup", { exact: true }).waitFor();
     }
     if (errors.length > before) fail(`${tab}: ${errors.slice(before).join(" | ")}`);
-    if (tab === "networks") {
-      const tiers = page.locator("section").filter({ has: page.getByRole("heading", { name: "DNS tiers", exact: true }) });
+    if (tab === "filtering") {
+      const tiers = page.locator("section").filter({ has: page.getByRole("heading", { name: "DNS Profiles", exact: true }) });
       const row = tiers.getByRole("row").filter({ has: page.getByRole("cell", { name: "Default", exact: true }) });
       const link = row.getByRole("link", { name: /Open AdGuard/ });
       if (await link.count() !== 1 || await link.getAttribute("href") !== "http://10.20.0.1:3000/") {
-        fail("networks: Default DNS tier does not link to the shared AdGuard dashboard");
+        fail("DNS & filtering: Default does not link to the shared AdGuard dashboard");
       }
     }
     await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true });
