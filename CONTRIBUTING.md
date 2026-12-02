@@ -55,6 +55,12 @@ CI (`.github/workflows/`) runs all of these on every pull request:
 | Photosphere in Firefox, WebKit, Chromium | `tests/demo.sh 8765`, then `node tests/browsers.cjs …` (see `ci.yml`) |
 | CodeQL, zizmor, actionlint, dependency review, PR guard | on GitHub only |
 
+GitHub Actions runs the offline installer VM in parallel with the router and
+sign-in VMs. The Nix build check on `main` saves the Cockpit and Caddy package
+outputs and their runtime dependencies in Actions cache. Pull request jobs can
+restore them, and a cache miss uses the normal Nix build. The offline installer
+guest still runs without network access.
+
 ## Licence
 
 HeliOS is GPL-3.0 ([LICENSE](LICENSE)). By contributing you agree that your
