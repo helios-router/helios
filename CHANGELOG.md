@@ -149,6 +149,18 @@ track `main` through the flake, and the commit hash is the version.
   With "keep loaded" on, llama.cpp starts once the model arrives.
 - Log AI models are root's with group `llm`, mode 0640 (were `llm`'s, 0400), so
   llama-cpp can read them but can't change them.
+- Printing works again. Every job failed with "Unable to open print file:
+  Permission denied" because the CUPS spool and cache directories were created
+  as `0700 root:root`, and CUPS runs its filters and backends as `cups:lp`. They
+  now use the standard CUPS layout (spool `0710 root:lp`, its `tmp` `1770`,
+  cache `0770`, `/var/lib/cups` and its `ppd`/`ssl` dirs in group `lp`), and the next switch corrects existing
+  installs. The Canon UFR II LT cache is owned by `cups:lp` at every level.
+  The VM test now prints a PDF through the real filter chain.
+- Photosphere's Printing page shows what CUPS reports: the printer's state
+  message, each queued job's status, and a Failed jobs card with the error for
+  recent jobs CUPS gave up on. Before, a stuck job only showed as "Printing".
+- CUPS device scans no longer log `driverless-fax ... stopped with status 2`:
+  the fax backend is left out (HeliOS sets up no fax queues).
 - Passkey sign-in: blank white or grey pages at `/auth` in Chrome
   (`ERR_QUIC_PROTOCOL_ERROR`). The gate advertised HTTP/3, which the firewall
   doesn't open; it serves HTTP/1.1 and HTTP/2 only now.

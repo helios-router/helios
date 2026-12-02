@@ -2789,25 +2789,48 @@ def cups_running():
     return r.returncode == 0 and r.stdout.strip() == "scheduler is running"
 
 
-def cups_status():
-    """Live CUPS view: {printers: {name: {state, job}}, default, jobs: [...], uris: {name: uri}} or None."""
-    if not cups_running():
-        return None
-    lp = _lines(["lpstat", "-p"]) or []
-    printers = {}
-    for line in lp:
-        m = re.match(r"^printer (\S+) (?:is (idle)|now printing (\S+)|disabled)", line)
-        if m:
-            printers[m.group(1)] = {"state": "idle" if m.group(2) else "printing" if m.group(3) else "paused", "job": m.group(3)}
-    dflt = next((l.split(":", 1)[1].strip() for l in (_lines(["lpstat", "-d"]) or []) if ":" in l), None)
+# job-state-reasons that mean CUPS gave up on a job (lpstat shows them as "Alerts:").
+JOB_FAILED = {"aborted-by-system", "job-completed-with-errors", "document-format-error",
+              "document-unprintable-error", "document-access-error"}
+
+
+def _cups_jobs(lines):
+    """Parse `lpstat -l -o`: each job line, then indented Status:/Alerts: lines."""
     jobs = []
-    for line in _lines(["lpstat", "-o"]) or []:
+    for line in lines:
+        if line[:1].isspace():
+            key, _, value = line.strip().partition(": ")
+            if jobs and key == "Status":
+                jobs[-1]["status"] = value.strip()
+            elif jobs and key == "Alerts":
+                jobs[-1]["alerts"] = value.split()
+            continue
         f = line.split()
         if len(f) >= 3 and "-" in f[0]:
             name, _, jid = f[0].rpartition("-")
             jobs.append({"id": f[0], "printer": name, "user": f[1], "size": int(f[2]) if f[2].isdigit() else None,
-                         "submitted": " ".join(f[3:])})
-    return {"printers": printers, "default": dflt, "jobs": jobs}
+                         "submitted": " ".join(f[3:]), "status": "", "alerts": []})
+    return jobs
+
+
+def cups_status():
+    """Live CUPS view: {printers: {name: {state, job, message}}, default, jobs: [...], failed: [...]} or None."""
+    if not cups_running():
+        return None
+    lp = _lines(["lpstat", "-p"]) or []
+    printers, last = {}, None
+    for line in lp:
+        m = re.match(r"^printer (\S+) (?:is (idle)|now printing (\S+)|disabled)", line)
+        if m:
+            last = m.group(1)
+            printers[last] = {"state": "idle" if m.group(2) else "printing" if m.group(3) else "paused", "job": m.group(3), "message": ""}
+        elif last and line[:1].isspace() and not printers[last]["message"]:
+            # printer-state-message, e.g. the error that stopped the queue
+            printers[last]["message"] = line.strip()
+    dflt = next((l.split(":", 1)[1].strip() for l in (_lines(["lpstat", "-d"]) or []) if ":" in l), None)
+    jobs = _cups_jobs(_lines(["lpstat", "-l", "-o"]) or [])
+    failed = [j for j in _cups_jobs(_lines(["lpstat", "-W", "completed", "-l", "-o"]) or []) if JOB_FAILED & set(j["alerts"])][-5:]
+    return {"printers": printers, "default": dflt, "jobs": jobs, "failed": failed}
 
 
 def discover_printers():
@@ -2838,7 +2861,7 @@ def cmd_printing(a):
         lv = (live or {}).get("printers", {}).get(x["name"]) if live else None
         printers.append({**x, "live": lv, "jobs": [j for j in (live or {}).get("jobs", []) if j["printer"] == x["name"]]})
     out({"ok": True, "enabled": bool(PRN.get("enabled", True)), "running": live is not None,
-         "printers": printers, "jobs": (live or {}).get("jobs", []),
+         "printers": printers, "jobs": (live or {}).get("jobs", []), "failed": (live or {}).get("failed", []),
          "discovered": [d for d in discover_printers() if d["uri"] not in used] if live is not None else [],
          "drivers": [{"id": k, **v, "enabled": k in ps["drivers"]} for k, v in PRN_CATALOG.items()],
          "siteDrivers": PRN.get("siteDrivers", []),

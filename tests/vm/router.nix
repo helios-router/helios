@@ -26,6 +26,20 @@ let common = import ./common.nix; in
         };
       });
       helios.printing.enable = lib.mkOverride 40 true;
+      # A one-page PDF for the CUPS filter chain, and a JetDirect-style
+      # listener on loopback that keeps whatever the socket backend sends.
+      environment.etc."helios-print-test.pdf".source = pkgs.runCommand "helios-print-test.pdf"
+        { nativeBuildInputs = [ pkgs.ghostscript ]; } ''
+        gs -q -dNOPAUSE -dBATCH -dSAFER -sDEVICE=pdfwrite -sOutputFile="$out" \
+          -c "/Helvetica findfont 24 scalefont setfont 72 720 moveto (HeliOS print test) show showpage"
+      '';
+      systemd.services.fake-printer = {
+        serviceConfig = {
+          ExecStart = "${pkgs.netcat}/bin/nc -lk 127.0.0.1 9100";
+          StandardInput = "null";
+          StandardOutput = "truncate:/var/lib/fake-printer.out";
+        };
+      };
       helios.solarWind.enable = lib.mkOverride 40 true;
       environment.systemPackages = [ pkgs.curl ];
       # Podman unpacks the service images onto the guest disk.
@@ -142,6 +156,40 @@ let common = import ./common.nix; in
         router.fail("curl -kfsS https://127.0.0.1:631/admin/")
         router.succeed('curl -kfsS -u "print-admin:$(cat /var/lib/helios/cups-password)" https://127.0.0.1:631/admin/')
         iot.fail("nc -z -w 2 10.40.0.1 631")
+
+    with subtest("CUPS filters can use the spool: a PDF goes through the real filter chain"):
+        # The layout cupsd expects. Filters and backends run as cups:lp, so a
+        # 0700 root:root spool or cache stops every job ("Permission denied").
+        lp_gid = router.succeed("getent group lp | cut -d: -f3").strip()
+        for path, want in [("/var/spool/cups", "710 0"), ("/var/spool/cups/tmp", "1770 0"),
+                           ("/var/cache/cups", "770 0"), ("/var/lib/cups/ppd", "755 0")]:
+            got = router.succeed(f"stat -c '%a %u %g' {path}").strip()
+            assert got == f"{want} {lp_gid}", f"{path}: {got}"
+        # An install made by an earlier version is corrected by tmpfiles.
+        router.succeed("chown root:root /var/spool/cups /var/cache/cups && chmod 0700 /var/spool/cups /var/cache/cups")
+        router.succeed("systemd-tmpfiles --create --prefix=/var/spool/cups --prefix=/var/cache/cups")
+        router.succeed(f"test \"$(stat -c '%a %g' /var/spool/cups /var/cache/cups | tr '\\n' ' ')\" = '710 {lp_gid} 770 {lp_gid} '")
+
+        cups = "CUPS_SERVER=/run/cups/cups.sock"
+        router.succeed("systemctl start fake-printer.service")
+        router.wait_until_succeeds("ss -ltnH 'sport = :9100' | grep -q 127.0.0.1")
+        # Generic PCL needs PDF -> raster (ghostscript) -> rastertohp, run as cups:lp.
+        router.succeed(f"{cups} lpadmin -p chain -E -v socket://127.0.0.1:9100 -m drv:///sample.drv/generpcl.ppd")
+        job = router.succeed(f"{cups} lp -d chain /etc/helios-print-test.pdf").split()[3]
+        try:
+            router.wait_until_succeeds(f"{cups} lpstat -W completed -o chain | grep -q '^{job} '", timeout=180)
+        except Exception:
+            print(router.execute(f"{cups} lpstat -l -p chain; {cups} lpstat -l -o; journalctl -u cups --no-pager | tail -n 60")[1])
+            raise
+        router.succeed(f"{cups} lpstat -p chain | grep -q 'is idle'")
+        router.succeed("test -s /var/lib/fake-printer.out")
+        router.fail("journalctl -u cups --no-pager | grep -q 'Job.*Permission denied'")
+        router.succeed(f"{cups} lpadmin -x chain")
+        router.succeed("systemctl stop fake-printer.service")
+
+    with subtest("CUPS device discovery runs without the failing driverless-fax backend"):
+        router.succeed("CUPS_SERVER=/run/cups/cups.sock timeout 120 lpinfo -v")
+        router.fail("journalctl -u cups --no-pager | grep -q driverless-fax")
 
     with subtest("internet through the router (NAT)"):
         isp.wait_for_unit("internet.service")
