@@ -2805,6 +2805,7 @@ function viewMore(root) {
     !SERVICES.remote || serviceOff("remote") ? null : group("Remote access", [["#remote", "Tailscale, WireGuard, OpenVPN and proxy"]]),
     group("Insights", [["#traffic", "Traffic"], ["#history", "Activity & history"]]),
     group("System", [["#notifications", "Notifications"], ["#printing", "Printing", adv ? null : "Advanced"],
+      ["#hardware", "Hardware & drivers", adv ? null : "Advanced"],
       ["#advanced", "Advanced settings", adv ? null : "Advanced"], ["../system/logs", "Logs", "Cockpit"], ["../system/terminal", "Terminal", "Cockpit"]])));
 }
 
@@ -2836,6 +2837,8 @@ function syncTabMenu() {
     a.classList.toggle("active", a.dataset.tab === active);
     if (a.dataset.tab === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
+  // Phones show the page's name in the header instead of the router's
+  $("#head-page").textContent = category === "more" ? "More" : tabLabel($(`#tabs a[data-tab="${category}"]`));
   const badge = $("#tab-new"), bottom = $("#bottom-new");
   bottom.hidden = badge.hidden; bottom.textContent = badge.textContent;
   $('#tabs a[data-tab="remote"]').hidden = !SERVICES.remote || serviceOff("remote");

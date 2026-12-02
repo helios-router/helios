@@ -371,16 +371,29 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
   // Basic: UPnP at a glance, managed under UPnP & Port Forwarding
   function upnpCard() {
     const body = h("div", { class: "grid" }, h("div", { class: "loading" }, "Loading UPnP…"));
-    api("upnp").then(r => body.replaceChildren(
-      h("div", { class: "muted small" }, r.enabled ? "Automatic: devices open ports themselves. Block any that misbehave." : "UPnP is off."),
+    const toggle = h("label", { class: "switch small" }, h("input", { type: "checkbox", onchange: event =>
+      api("settings-set", "--upnp", event.target.checked ? "on" : "off")
+        .then(() => { refreshPending(); toast(`UPnP ${event.target.checked ? "on" : "off"}: apply to keep it`); })
+        .catch(error => { event.target.checked = !event.target.checked; toast(error.message, true); }) }), "Automatic");
+    // A misbehaving device: close its port now and keep it from opening more (named devices)
+    const closeAndBlock = m => confirmDialog(m.device ? `Close and block ${m.device}?` : `Close ${m.ext_port}/${m.proto.toLowerCase()}?`,
+      m.device ? `Closes its open ports now and stops it opening new ones once you apply.` : "Closes this port now. It can be opened again.",
+      m.device ? "Close and block" : "Close", true).then(ok => ok && (m.device ? api("upnp-block", JSON.stringify({ device: m.device }))
+        : api("upnp-close", m.proto, String(m.ext_port))).then(() => { refreshPending(); load(); toast(m.device ? `${m.device} blocked` : "Port closed"); })
+      .catch(error => toast(error.message, true)));
+    const load = () => api("upnp").then(r => { toggle.firstChild.checked = r.enabled; body.replaceChildren(
+      h("div", { class: "muted small" }, r.enabled ? "Devices open ports themselves. Block any that misbehave." : "UPnP is off."),
       r.mappings.length ? h("ul", { class: "list" }, r.mappings.slice(0, 4).map(m => h("li", {},
-        h("span", {}, m.device || "Unnamed device"), h("span", { class: "mono small" }, `${m.ext_port}/${m.proto.toLowerCase()}`))))
+        h("span", {}, m.device || "Unnamed device", h("div", { class: "mono small muted" }, `${m.ext_port}/${m.proto.toLowerCase()}`)),
+        m.blocked ? h("span", { class: "badge paused" }, "blocked") : h("button", { type: "button", class: "btn btn-sm btn-danger-outline",
+          onclick: () => closeAndBlock(m) }, m.device ? "Close and block" : "Close"))))
         : h("div", { class: "muted small" }, "No open ports right now."),
       h("div", { class: "small" }, h("span", { class: "muted" }, "Blocked: "),
         [...r.blockedDevices, ...r.blockedPorts.map(p => `port ${p}`)].join(", ") || "nothing"),
-      h("a", { href: "#firewall/forwarding" }, "Manage UPnP & port forwarding")))
+      h("a", { href: "#firewall/forwarding" }, "Manage UPnP & port forwarding")); })
       .catch(error => body.replaceChildren(h("div", { class: "alert alert-bad" }, error.message)));
-    return card("UPnP", null, body);
+    load();
+    return card("UPnP", toggle, body);
   }
 
   function deviceSummary() {
@@ -417,29 +430,31 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       const moveButton = (label, delta, id, disabled, nextDisabled) => firewallButton(delta < 0 ? "↑" : "↓",
         () => move(rule.id, index + delta, nextDisabled ? (delta < 0 ? down : up) : id),
         { id, disabled, "aria-label": `Move ${name} ${label}`, title: `Move ${label}` });
-      return h("tr", {
+      const pending = rulePending(rule, index), isNew = !data.appliedRules.some(r => r.id === rule.id);
+      return h("tr", { class: pending ? "pending-row" : null,
         ondragover: event => { if (dragged) event.preventDefault(); },
         ondrop: event => { if (dragged) { event.preventDefault(); move(dragged, index); } },
       },
-        h("td", {}, focus ? index + 1 : [h("span", { class: "firewall-drag", draggable: true, title: "Drag to reorder",
+        h("td", { class: "rule-order" }, focus ? index + 1 : [h("span", { class: "firewall-drag", draggable: true, title: "Drag to reorder",
           ondragstart: event => { dragged = rule.id; event.dataTransfer.setData("text/plain", rule.id); },
           ondragend: () => { dragged = null; } }, index + 1),
           h("div", { class: "firewall-reorder" }, moveButton("up", -1, up, index === 0, index === 1),
             moveButton("down", 1, down, index === data.rules.length - 1, index === data.rules.length - 2))]),
-        h("td", {}, h("input", { type: "checkbox", checked: rule.enabled, "aria-label": `Enable ${name}`,
+        h("td", { "data-label": "On" }, h("input", { type: "checkbox", checked: rule.enabled, "aria-label": `Enable ${name}`,
           onchange: async event => {
             const input = event.currentTarget;
             input.disabled = true;
             try { await change("save-rule", { rule: { ...rule, enabled: input.checked } }, "Rule staged"); draw(); }
             catch (error) { input.checked = rule.enabled; input.disabled = false; toast(error.message, true); }
           } })),
-        h("td", {}, h("strong", {}, name), rulePending(rule, index) ? h("div", { class: "small muted" }, "Pending apply") : null),
-        h("td", {}, endpointLabel(rule.source)),
-        h("td", {}, endpointLabel(rule.destination)),
-        h("td", {}, serviceLabel(rule.service)),
-        h("td", {}, statusEl(rule.action === "allow" ? "ok" : "bad", firewallAction(rule.action))),
-        h("td", { class: "muted" }, rule.log ? "On" : "Off"),
-        h("td", {}, h("div", { class: "firewall-row-actions" },
+        h("td", { class: "rule-name" }, h("strong", {}, name), isNew ? h("span", { class: "badge new" }, "New") : null,
+          pending ? h("div", { class: "small muted" }, "Pending apply") : null),
+        h("td", { "data-label": "From" }, endpointLabel(rule.source)),
+        h("td", { "data-label": "To" }, endpointLabel(rule.destination)),
+        h("td", { "data-label": "Service" }, serviceLabel(rule.service)),
+        h("td", { "data-label": "Action" }, statusEl(rule.action === "allow" ? "ok" : "bad", firewallAction(rule.action))),
+        h("td", { class: "muted", "data-label": "Log" }, rule.log ? "On" : "Off"),
+        h("td", { class: "rule-actions" }, h("div", { class: "firewall-row-actions" },
           firewallButton("Edit", () => editRule(rule), { "aria-label": `Edit ${name}` }),
           firewallButton("Clone", () => editRule({ ...rule, id: undefined, name: `${name} (copy)` }), { "aria-label": `Clone ${name}` }),
           firewallButton("Delete", async () => {
@@ -451,9 +466,9 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       h("p", { class: "muted small" }, "First match wins, top to bottom."),
       data.legacyMedia && !data.mediaMigrated ? h("div", { class: "card-actions" },
         firewallButton("Preview media migration", previewMigration)) : null,
-      rows.length ? h("div", { class: "table-wrap" }, h("table", {},
+      rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "rules-table" },
         h("thead", {}, h("tr", {}, ["#", "On", "Name", "From", "To", "Service", "Action", "Log", "Actions"].map(label => h("th", { scope: "col" }, label)))),
-        h("tbody", {}, rows, h("tr", {}, h("td", { colspan: 9, class: "muted small" },
+        h("tbody", {}, rows, h("tr", { class: "rules-fallback" }, h("td", { colspan: 9, class: "muted small" },
           "No rule matched: each network's access settings apply (Networks → Who can reach whom).")))))
         : h("div", { class: "empty" }, "No firewall rules."));
   }
@@ -469,7 +484,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
             if (await confirmDialog(`Delete ${service.name}?`, "This removes the service when pending changes are applied.", "Delete service", true))
               action("delete-service", { id: service.id }, "Service removal staged");
           }, { "aria-label": `Delete ${service.name}` })) : null)));
-    return card("Service Objects", firewallButton("+ New custom service", () => editService(null, draw)), list);
+    return card("Service Objects", firewallButton("+ New", () => editService(null, draw), { "aria-label": "+ New custom service" }), list);
   }
 
   function draw() {

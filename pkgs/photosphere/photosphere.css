@@ -426,7 +426,7 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .firewall-field { display: grid; gap: 4px; min-width: 0; }
 .firewall-field > input, .firewall-field > select { width: 100%; min-width: 0; }
 .firewall-form-foot p { margin: 0; }
-.firewall-advanced { grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr); align-items: start; }
+.firewall-advanced { grid-template-columns: minmax(0, 1fr) 300px; align-items: start; }
 .firewall-advanced > .card { min-width: 0; }
 .firewall-reorder, .firewall-row-actions { display: flex; gap: 4px; }
 .firewall-drag { cursor: grab; }
@@ -435,7 +435,9 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
   .firewall-advanced { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 700px) {
-  .firewall-rule-fields, .firewall-entry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .firewall-rule-fields { grid-template-columns: minmax(0, 1fr); }
+  .firewall-rule-fields .segmented { display: flex; }
+  .firewall-entry { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .firewall-entry > button { justify-self: start; }
 }
 
@@ -494,4 +496,34 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
   .app:has(#category-toolbar[hidden]) .app-head { margin-bottom: 12px; }
   .category-toolbar { margin-bottom: 12px; }
   .mode-switch button { min-height: 36px; }
+}
+
+/* Phones: the page's name in the header; sections and Basic/Advanced share one row */
+.head-page { display: none; }
+@media (max-width: 1000px) {
+  .brand > div { display: none; }
+  .head-page { display: block; font-size: 18px; }
+  .category-toolbar { flex-wrap: nowrap; }
+  .section-tabs { flex-wrap: nowrap; overflow-x: auto; min-width: 0; scrollbar-width: none; }
+  .section-tabs a { white-space: nowrap; }
+  .mode-switch { flex: none; }
+  .mode-switch button { padding: 0 10px; font-size: 13px; }
+}
+
+/* Firewall Advanced: staged rules stand out; on phones each rule is a card */
+.btn-danger-outline { background: transparent; color: var(--bad); border: 1px solid var(--bad); }
+.rules-table tr.pending-row > td { background: var(--warn-soft); }
+.rules-table .badge.new { margin-left: 6px; }
+@media (max-width: 700px) {
+  .rules-table thead { display: none; }
+  .rules-table, .rules-table tbody { display: block; }
+  .rules-table tr { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 4px 10px; padding: 12px 4px; border-bottom: 1px solid var(--line-soft); }
+  .rules-table td { display: block; padding: 0; border: 0; grid-column: 2; }
+  .rules-table td.rule-order { grid-column: 1; grid-row: 1 / span 8; }
+  .rules-table td.rule-order .firewall-reorder { flex-direction: column; margin-top: 4px; }
+  .rules-table td.rule-order .firewall-reorder button { min-width: 44px; min-height: 32px; }
+  .rules-table td[data-label] { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
+  .rules-table td[data-label]::before { content: attr(data-label); color: var(--text-2); font-size: 12px; min-width: 56px; }
+  .rules-table tr.rules-fallback { display: block; }
+  .rules-table tr.rules-fallback td { grid-column: auto; }
 }
