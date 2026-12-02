@@ -33,6 +33,14 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | `helios.interfaces.rescueMac` | `null` | MAC of a spare NIC used as an out-of-band rescue port (static IP, password SSH). `null` means none. Named `rescue0`. |
 | `helios.interfaces.rescueAddress` | `"192.168.255.1"` | Rescue port address (/24). Plug a laptop in with `.2`. |
 | `helios.interfaces.wanVlan` | `10` | VLAN (2 to 4094) the modem is on at the switch. |
+| `helios.interfaces.wanMac` | `null` | MAC the router shows the modem on `wan`. `null` means the trunk NIC's MAC (`trunkMac`), or the WAN port's own MAC when a router port is mapped as WAN. It stays the same when router ports switch the layout between plain and bridged. |
+
+**The modem and the WAN MAC.** Many cable modems hand out an address to the first
+MAC they see and ignore any other until they are power-cycled. Whenever the WAN MAC
+changes (a new trunk NIC, moving the modem to a router port, or setting or clearing
+`wanMac`), unplug the modem for 30 seconds after applying. To change that hardware
+without a power-cycle, pin the MAC the modem already knows: read it with
+`ip link show wan` before the change and set `wanMac` to it.
 
 ### Tailscale (the router itself)
 

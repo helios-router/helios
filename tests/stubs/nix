@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+# nix for `helios-ctl update`: `flake update helios` copies $STUB_NIX_NEW_LOCK over
+# ./flake.lock; `flake archive --json` lists the helios input at
+# $STUB_NIX_SRC/<locked rev> (the test puts a CHANGELOG.md in each).
+import json, os, shutil, sys
+
+args = sys.argv[1:]
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write("nix " + " ".join(args) + "\n")
+if args[:2] == ["flake", "update"]:
+    if os.environ.get("STUB_NIX_FAIL"):
+        print("error: unable to download 'https://github.com/helios-router/helios': Could not resolve host", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("STUB_NIX_NEW_LOCK"):
+        shutil.copy(os.environ["STUB_NIX_NEW_LOCK"], "flake.lock")
+elif args[:3] == ["flake", "archive", "--json"]:
+    with open("flake.lock") as f:
+        lock = json.load(f)
+    rev = lock["nodes"][lock["nodes"]["root"]["inputs"]["helios"]]["locked"]["rev"]
+    print(json.dumps({"path": os.getcwd(), "inputs": {"helios": {"path": os.path.join(os.environ["STUB_NIX_SRC"], rev), "inputs": {}}}}))
+else:
+    print(f"stub nix: unsupported {args}", file=sys.stderr)
+    sys.exit(2)

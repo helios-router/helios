@@ -13,6 +13,11 @@ Environment overrides (used by the test suite):
   HELIOS_REBUILD     default "nixos-rebuild switch"
   HELIOS_FAKE_ROOT   prefix for /sys, /proc, /run and /var/lib reads
   HELIOS_NO_SYSTEMD  run apply in-process instead of via systemd-run
+  HELIOS_NIX         default "nix" (helios-ctl update)
+
+`helios-ctl update` moves the helios flake input through the same window: it
+activates the new HeliOS with `nixos-rebuild test` (not the boot default), and
+only a confirm makes it the boot default and commits flake.lock.
 """
 import argparse
 import base64
@@ -1541,18 +1546,24 @@ def cmd_apply_start(a):
             fail(f"pick a defined DNS profile for {', '.join(stale)}")
         changes = describe_change(head_state(), state)
         open(APPLY_LOG, "w").close()
-        set_apply(state="running", started=now(), finished=None, deadline=None, changes=changes,
+        set_apply(state="running", kind="apply", started=now(), finished=None, deadline=None, changes=changes,
                   stateHash=state_hash(), message="Starting…")
+    start_apply_run()
+    out({"ok": True, "state": "running", "changes": changes})
+
+
+def start_apply_run():
     self_cmd = self_exe() + ["apply-run"]
     if os.environ.get("HELIOS_NO_SYSTEMD"):
         subprocess.Popen(self_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         # Detached from the Cockpit session, so closing the browser can't kill a rebuild
         run(["systemd-run", "--unit=helios-apply", "--collect", "--quiet", "--property=Type=exec", *self_cmd], check=True)
-    out({"ok": True, "state": "running", "changes": changes})
 
 
 def cmd_apply_run(a):
+    if (read_json(APPLY_STATUS, {}) or {}).get("kind") == "update":
+        return update_run()
     try:
         st = read_json(APPLY_STATUS, {}) or {}
         if st.get("state") != "running" or st.get("stateHash") != state_hash():
@@ -1575,23 +1586,32 @@ def cmd_apply_run(a):
             set_apply(state="failed", finished=now(), message="Rebuild failed — see log")
             return
         log("Checking for legacy AdGuard client profiles …")
-        try:
-            log(adguard_sync())
-        except Exception as e:  # noqa: BLE001
-            log(f"AdGuard sync skipped: {e}")
-        try:
-            log(printers_cleanup())
-        except Exception as e:  # noqa: BLE001
-            log(f"Printer cleanup skipped: {e}")
-        deadline = now() + CONFIRM_SECONDS
-        if not os.environ.get("HELIOS_NO_SYSTEMD"):
-            run(["systemd-run", f"--on-active={CONFIRM_SECONDS}", "--unit=helios-autorollback", "--collect", "--quiet",
-                 *self_exe(), "rollback", "--auto"])
-        log(f"Applied. Waiting for confirmation (auto-rollback in {CONFIRM_SECONDS}s).")
-        set_apply(state="confirm", deadline=deadline, message="Applied — confirm to keep")
+        after_activation()
+        wait_for_confirm()
     except Exception as e:  # noqa: BLE001
         log(f"Error: {e}")
         set_apply(state="failed", finished=now(), message=str(e))
+
+
+def after_activation():
+    """Bring what lives outside the Nix build in line with the configuration now active."""
+    try:
+        log(adguard_sync())
+    except Exception as e:  # noqa: BLE001
+        log(f"AdGuard sync skipped: {e}")
+    try:
+        log(printers_cleanup())
+    except Exception as e:  # noqa: BLE001
+        log(f"Printer cleanup skipped: {e}")
+
+
+def wait_for_confirm(**extra):
+    deadline = now() + CONFIRM_SECONDS
+    if not os.environ.get("HELIOS_NO_SYSTEMD"):
+        run(["systemd-run", f"--on-active={CONFIRM_SECONDS}", "--unit=helios-autorollback", "--collect", "--quiet",
+             *self_exe(), "rollback", "--auto"])
+    log(f"Applied. Waiting for confirmation (auto-rollback in {CONFIRM_SECONDS}s).")
+    set_apply(state="confirm", deadline=deadline, message="Applied — confirm to keep", **extra)
 
 
 def cmd_confirm(a):
@@ -1599,6 +1619,10 @@ def cmd_confirm(a):
         st = read_json(APPLY_STATUS, {}) or {}
         if st.get("state") != "confirm":
             fail("nothing waiting for confirmation")
+        if st.get("kind") == "update":
+            update_confirm(st)
+            out({"ok": True, "state": "done"})
+            return
         if st.get("stateHash") and st["stateHash"] != state_hash():
             fail("settings changed after the rebuild; roll back and apply again")
         changes = st.get("changes") or ["Update"]
@@ -1618,6 +1642,11 @@ def cmd_rollback(a):
             return
         if current == "running":
             fail("wait for the rebuild before rolling back")
+        st = read_json(APPLY_STATUS, {}) or {}
+        if current == "confirm" and st.get("kind") == "update":
+            update_rollback(a.auto)
+            out({"ok": True, "state": "rolledback"})
+            return
         log("Rolling back to the previous system generation …" + (" (not confirmed in time)" if a.auto else ""))
         rb = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch")) + ["--rollback"]
         with open(APPLY_LOG, "a") as f:
@@ -1625,14 +1654,7 @@ def cmd_rollback(a):
         if result.returncode:
             fail("rollback failed; see the apply log")
         git("checkout", "HEAD", "--", STATE_NAME)
-        try:
-            log(adguard_sync())
-        except Exception as e:  # noqa: BLE001
-            log(f"AdGuard sync skipped: {e}")
-        try:
-            log(printers_cleanup())
-        except Exception as e:  # noqa: BLE001
-            log(f"Printer cleanup skipped: {e}")
+        after_activation()
         set_apply(state="rolledback", finished=now(), deadline=None,
                   message="Rolled back automatically" if a.auto else "Rolled back")
         if not a.auto:
@@ -1657,6 +1679,252 @@ def cmd_apply_dismiss(a):
         require_idle_apply()
         write_json(APPLY_STATUS, {})
     out({"ok": True})
+
+
+# --------------------------------------------------------------- updates
+# `nix flake update helios` + `nixos-rebuild switch` makes a new HeliOS the boot
+# default before anyone has seen it work, with no way back but the boot menu.
+# `helios-ctl update` goes through the apply window instead: the new HeliOS is
+# activated with `nixos-rebuild test` (so a restart still boots the old one), and
+# only a confirm runs `nixos-rebuild boot` and commits flake.lock. No confirm
+# within CONFIRM_SECONDS: the old system is switched back in and flake.lock restored.
+UPDATE_CHECK = os.path.join(DATA_DIR, "update.json")
+LOCK_NAME = "flake.lock"
+UPDATE_INPUT = "helios"
+UPDATE_CHECK_FRESH = 3600   # a reviewed check older than this is fetched again
+CHANGELOG_MAX = 300
+
+
+def nix(*args, timeout=900):
+    return run([*shlex.split(os.environ.get("HELIOS_NIX", "nix")), *args], timeout=timeout, cwd=CONFIG_DIR)
+
+
+def rebuild_cmd(action):
+    """HELIOS_REBUILD with its action swapped for `action` (test, boot)."""
+    cmd = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch"))
+    return cmd[:-1] + [action] if cmd[-1] == "switch" else cmd + [action]
+
+
+def read_lock_text():
+    try:
+        with open(os.path.join(CONFIG_DIR, LOCK_NAME)) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def write_lock_text(text):
+    with open(os.path.join(CONFIG_DIR, LOCK_NAME), "w") as f:
+        f.write(text)
+
+
+def text_hash(text):
+    return hashlib.sha256((text or "").encode()).hexdigest()
+
+
+def lock_node(text):
+    """The helios input's `locked` attributes in a flake.lock, or None."""
+    try:
+        lock = json.loads(text or "")
+        nodes = lock["nodes"]
+        name = nodes[lock.get("root", "root")]["inputs"][UPDATE_INPUT]
+        locked = nodes[name]["locked"] if isinstance(name, str) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return locked if isinstance(locked, dict) else None
+
+
+def rev_info(locked):
+    return {"rev": locked.get("rev") or locked.get("narHash"), "date": locked.get("lastModified")}
+
+
+def short_rev(info):
+    return (info or {}).get("rev", "")[:7] or "unknown"
+
+
+def input_source():
+    """Store path of the helios input as flake.lock pins it now (fetched if needed)."""
+    r = nix("flake", "archive", "--json")
+    if r.returncode:
+        raise RuntimeError("couldn't fetch HeliOS: " + (r.stderr.strip().splitlines() or ["nix flake archive failed"])[-1])
+    path = ((json.loads(r.stdout).get("inputs") or {}).get(UPDATE_INPUT) or {}).get("path")
+    if not path:
+        raise RuntimeError(f"nix flake archive didn't list the {UPDATE_INPUT} input")
+    return path
+
+
+def changelog_entries(text):
+    """(release, section, entry) for each top-level bullet of a Keep a Changelog file."""
+    release = section = cur = None
+    entries = []
+    for line in (text or "").splitlines():
+        if line.startswith("## "):
+            release, section, cur = re.sub(r"\[([^\]]*)\]", r"\1", line[3:]).strip(), None, None
+        elif line.startswith("### "):
+            section, cur = line[4:].strip(), None
+        elif line.startswith("- ") and release:
+            cur = [line[2:].strip()]
+            entries.append((release, section, cur))
+        elif cur is not None and line.startswith("  ") and line.strip():
+            cur.append(line.strip())
+        else:
+            cur = None
+    return [(r, s, " ".join(c)) for r, s, c in entries]
+
+
+def changelog_since(old, new):
+    """Entries in the new CHANGELOG.md that the old one doesn't have. Matched by text,
+    so entries that only moved from Unreleased to a release aren't listed again."""
+    seen = {e for _, _, e in changelog_entries(old)}
+    return [{"release": r, "section": s, "text": e} for r, s, e in changelog_entries(new) if e not in seen]
+
+
+def read_changelog(src):
+    try:
+        with open(os.path.join(src, "CHANGELOG.md")) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def update_public(chk):
+    return {k: v for k, v in chk.items() if k not in ("lock", "fromLockHash")}
+
+
+def update_check():
+    """Fetch the newest helios input and list what changed. flake.lock is left as it
+    was; the new one is kept in UPDATE_CHECK for `update`. Call with Lock held."""
+    git_ready()
+    old = read_lock_text()
+    if lock_node(old) is None:
+        fail(f"{CONFIG_DIR} has no flake.lock with a {UPDATE_INPUT!r} input: update this setup by hand (see the wiki)")
+    if git("status", "--porcelain", "--", LOCK_NAME, check=False).stdout.strip():
+        fail("flake.lock has changes that aren't committed: commit or revert them first")
+    try:
+        old_src = input_source()
+        r = nix("flake", "update", UPDATE_INPUT)
+        if r.returncode:
+            raise RuntimeError("nix flake update failed: " + (r.stderr.strip().splitlines() or ["no output"])[-1])
+        new = read_lock_text()
+        new_src = input_source() if new != old else old_src
+    except (RuntimeError, ValueError) as e:
+        fail(str(e))
+    finally:
+        if read_lock_text() != old:
+            write_lock_text(old)
+    current, available = rev_info(lock_node(old)), rev_info(lock_node(new) or {})
+    entries = changelog_since(read_changelog(old_src), read_changelog(new_src)) if new != old else []
+    chk = {"checked": now(), "current": current, "available": available if new != old else None,
+           "entries": entries[:CHANGELOG_MAX], "truncated": len(entries) > CHANGELOG_MAX,
+           "fromLockHash": text_hash(old), "lock": new if new != old else None}
+    write_json(UPDATE_CHECK, chk)
+    return chk
+
+
+def cmd_update_status(a):
+    chk = read_json(UPDATE_CHECK, {}) or {}
+    locked = lock_node(read_lock_text())
+    if chk.get("fromLockHash") != text_hash(read_lock_text()):
+        chk = {}   # checked against a flake.lock that has moved on since
+    out({"ok": True, "supported": locked is not None, "current": rev_info(locked) if locked else None,
+         **{k: v for k, v in update_public(chk).items() if k != "current"}})
+
+
+def cmd_update(a):
+    with Lock():
+        require_idle_apply()
+        if a.check:
+            out({"ok": True, **update_public(update_check())})
+            return
+        git_ready()
+        if state_dirty():
+            fail("apply or discard the pending settings changes first")
+        chk = read_json(UPDATE_CHECK, {}) or {}
+        if chk.get("fromLockHash") != text_hash(read_lock_text()) or now() - chk.get("checked", 0) > UPDATE_CHECK_FRESH:
+            chk = update_check()
+        available = chk.get("available")
+        if not available or not chk.get("lock"):
+            out({"ok": True, "state": "current", **update_public(chk)})
+            return
+        if a.rev and (len(a.rev) < 7 or not available["rev"].startswith(a.rev)):
+            fail(f"the update available now is {short_rev(available)}, not the one you reviewed: check again")
+        write_lock_text(chk["lock"])
+        changes = [f"Update HeliOS {short_rev(chk['current'])} → {short_rev(available)}"]
+        open(APPLY_LOG, "w").close()
+        set_apply(state="running", kind="update", started=now(), finished=None, deadline=None, changes=changes,
+                  stateHash=state_hash(), lockHash=text_hash(chk["lock"]), system=None, message="Starting…")
+    start_apply_run()
+    out({"ok": True, "state": "running", "changes": changes, **update_public(chk)})
+
+
+def update_run():
+    activated = False
+    try:
+        st = read_json(APPLY_STATUS, {}) or {}
+        if st.get("state") != "running" or st.get("lockHash") != text_hash(read_lock_text()) \
+                or st.get("stateHash") != state_hash():
+            raise RuntimeError("flake.lock or the settings changed before the update started")
+        log("nixos-rebuild test … (the router runs the update but still boots the old HeliOS until you confirm)")
+        before = os.path.realpath(CURRENT)
+        with open(APPLY_LOG, "a") as f:
+            r = subprocess.run(rebuild_cmd("test"), stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+        after = os.path.realpath(CURRENT)
+        activated = r.returncode == 0 or after != before
+        if not activated:
+            log(f"Update failed (exit {r.returncode}). Nothing was changed: the router keeps the HeliOS it had.")
+            git("checkout", "HEAD", "--", LOCK_NAME, check=False)
+            set_apply(state="failed", finished=now(), message="Update failed — see log")
+            return
+        if r.returncode:
+            log(f"Update finished with errors (exit {r.returncode}), but the new configuration is active.")
+        after_activation()
+        wait_for_confirm(system=after)
+    except Exception as e:  # noqa: BLE001
+        log(f"Error: {e}")
+        if not activated:
+            git("checkout", "HEAD", "--", LOCK_NAME, check=False)
+        set_apply(state="failed", finished=now(), message=str(e))
+
+
+def update_confirm(st):
+    if st.get("lockHash") != text_hash(read_lock_text()):
+        fail("flake.lock changed after the update was activated; roll back and update again")
+    if st.get("stateHash") and st["stateHash"] != state_hash():
+        fail("settings changed after the update was activated; roll back and update again")
+    if st.get("system") and os.path.realpath(CURRENT) != st["system"]:
+        fail("the router no longer runs the update (did it restart?); roll back and update again")
+    log("Making the update the boot default (nixos-rebuild boot) …")
+    with open(APPLY_LOG, "a") as f:
+        r = subprocess.run(rebuild_cmd("boot"), stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+    if r.returncode:
+        log(f"nixos-rebuild boot failed (exit {r.returncode}): the update runs, but a restart would boot the old HeliOS.")
+        fail("couldn't make the update the boot default (see the log): confirm again, or roll back")
+    git("commit", "-q", "-m", (st.get("changes") or ["Update HeliOS"])[0], "--", LOCK_NAME)
+    log("Confirmed: the update is the boot default and flake.lock is committed.")
+    set_apply(state="done", finished=now(), deadline=None, message="Updated")
+    run(["systemctl", "stop", "helios-autorollback.timer"])
+    write_json(UPDATE_CHECK, {})
+
+
+def update_rollback(auto):
+    """Switch back to the boot default (the HeliOS from before the update) and restore flake.lock."""
+    log("Going back to the previous HeliOS …" + (" (not confirmed in time)" if auto else ""))
+    profile = os.environ.get("HELIOS_SYSTEM_PROFILE", "/nix/var/nix/profiles/system")
+    with open(APPLY_LOG, "a") as f:
+        try:
+            r = subprocess.run([os.path.join(profile, "bin", "switch-to-configuration"), "test"],
+                               stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+        except OSError as e:
+            f.write(f"{e}\n")
+            r = None
+    if r is None or r.returncode:
+        fail("rollback failed; see the apply log")
+    git("checkout", "HEAD", "--", LOCK_NAME)
+    after_activation()
+    set_apply(state="rolledback", finished=now(), deadline=None,
+              message="Update rolled back automatically" if auto else "Update rolled back")
+    if not auto:
+        run(["systemctl", "stop", "helios-autorollback.timer"])
 
 
 # --------------------------------------------------------------- AdGuard
@@ -6085,6 +6353,11 @@ def main():
     sub.add_parser("apply-status").set_defaults(fn=cmd_apply_status)
     sub.add_parser("apply-dismiss").set_defaults(fn=cmd_apply_dismiss)
     sub.add_parser("confirm").set_defaults(fn=cmd_confirm)
+    x = sub.add_parser("update", help="update the helios flake input with confirm-or-rollback")
+    x.add_argument("--check", action="store_true", help="fetch and list what changed, install nothing")
+    x.add_argument("--rev", help="install only if the update found is this revision (what you reviewed)")
+    x.set_defaults(fn=cmd_update)
+    sub.add_parser("update-status").set_defaults(fn=cmd_update_status)
     x = sub.add_parser("rollback")
     x.add_argument("--auto", action="store_true")
     x.set_defaults(fn=cmd_rollback)

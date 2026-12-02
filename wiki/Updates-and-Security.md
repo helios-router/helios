@@ -6,12 +6,25 @@ Nothing updates itself: the modules do not enable automatic upgrades. You choose
 
 | Setup | How |
 |---|---|
-| Flake (installer or template) | In `/etc/nixos`: `nix flake update helios`, then `sudo nixos-rebuild switch`. |
-| Non-flake | Update the `helios/` checkout in `/etc/nixos` (for example `git pull`), then `sudo nixos-rebuild switch`. |
+| Flake (installer or template) | Photosphere: Advanced → **HeliOS updates** → Check for updates → Install update → Keep update. Or over SSH: `sudo helios-ctl update --check`, `sudo helios-ctl update`, then `sudo helios-ctl confirm` (or `rollback`). |
+| Non-flake | Update the `helios/` checkout in `/etc/nixos` (for example `git pull`), then `sudo nixos-rebuild switch`. No confirm window. |
+
+### How an update is applied
+
+An update goes through the same confirm-or-rollback window as Apply:
+
+1. **Check** (`helios-ctl update --check`) runs `nix flake update helios` in the config directory, fetches the old and new HeliOS sources, lists the CHANGELOG.md entries the new one adds (matched by text, so an entry that only moved from Unreleased to a release isn't listed again), and puts `flake.lock` back. Nothing is installed. The new lock is kept in `/var/lib/helios/update.json`.
+2. **Install** (`helios-ctl update [--rev <rev>]`) refuses while settings changes are pending, while an apply runs, or when `flake.lock` has uncommitted edits. With `--rev` (Photosphere passes the revision you reviewed) it also refuses if a newer check found something else. It writes the new `flake.lock` and runs `nixos-rebuild test`: the new HeliOS runs, but the boot entry still starts the old one.
+3. If the build fails, `flake.lock` is restored and nothing changed.
+4. Otherwise the 120 second timer starts. **Keep update** (`helios-ctl confirm`) runs `nixos-rebuild boot` to make it the boot default and commits `flake.lock` ("Update HeliOS aaaaaaa → bbbbbbb"). If that boot step fails, the update keeps running and the timer keeps counting: confirm again or roll back.
+5. **Revert now**, or no confirmation in time, switches back to the boot default (`/nix/var/nix/profiles/system/bin/switch-to-configuration test`) and restores `flake.lock` from git. A restart before confirming boots the old HeliOS; confirm then refuses, and Revert now tidies up `flake.lock`.
+
+`nix flake update helios` followed by `nixos-rebuild switch` still works, but that path has no confirm window: a broken update becomes the boot default at once, and only the boot menu or `nixos-rebuild switch --rollback` gets you back.
 
 Notes:
 
-* The Photosphere Apply button only works while `state.json` has a pending change; with none, `helios-ctl apply-start` answers "nothing to apply". After a flake update, run `nixos-rebuild switch` yourself. That path has no 120 second auto-rollback; the previous generation stays in the boot menu and `nixos-rebuild switch --rollback` returns to it.
+* The input must be called `helios` in `flake.lock` (the installer and the template do this). Otherwise the card says the router is updated by hand.
+* The check needs the internet and can take a few minutes the first time; the button waits for it.
 * Changes made in Photosphere are applied with confirm-or-rollback; see [How It Works](How-It-Works).
 * The router's nixpkgs follows `nixos-25.11` through your own `flake.lock` (the template sets `helios.inputs.nixpkgs.follows = "nixpkgs"`).
 * Most updates take effect at once. A new kernel needs a reboot: `helios-reboot-check` runs daily and notifies once, [Overview](Page-Overview) shows a banner, and the optional reboot window on the [Advanced](Page-Advanced) page reboots at a time you choose, only if needed, never during an apply.

@@ -1,7 +1,11 @@
 #!/bin/sh
-echo "nixos-rebuild switch $*" >> "$STUB_LOG"
+case "$1" in
+  test|boot) echo "nixos-rebuild $*" >> "$STUB_LOG" ;;
+  *) echo "nixos-rebuild switch $*" >> "$STUB_LOG" ;;
+esac
 echo "building the system configuration..."
 sleep 0.3
 if [ -n "$STUB_FAIL" ]; then echo "error: attribute 'ceres' missing" ; exit 1; fi
+[ "$1" = boot ] && exit 0
 echo "activating the configuration..."
 echo "restarting the following units: kea-dhcp4-server.service, nftables.service"

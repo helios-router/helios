@@ -62,6 +62,14 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- HeliOS updates get the same two-minute confirm-or-rollback window as Apply.
+  `helios-ctl update` (and **Install update** in the new HeliOS updates card on
+  Advanced) fetches the newest `helios` input, lists the CHANGELOG.md entries
+  since the version you run, and starts it with `nixos-rebuild test`. Only
+  **Keep update** makes it the boot default (`nixos-rebuild boot`) and commits
+  `flake.lock`. Without a confirm, or after a restart, the router goes back to
+  the HeliOS it had. Before, `nix flake update helios` + `nixos-rebuild switch`
+  had no way back but the boot menu, and a broken update took a house offline.
 - Hardware → Found on your network also finds switches and access points that
   don't speak LLDP: by hostname (RT-AX88U, Deco, UAP, TL-SG108E…) or a
   network-only MAC maker (nmap's prefix table), from DHCP leases and neighbours.
@@ -118,6 +126,17 @@ track `main` through the flake, and the commit hash is the version.
   With "keep loaded" on, llama.cpp starts once the model arrives.
 - Log AI models are root's with group `llm`, mode 0640 (were `llm`'s, 0400), so
   llama-cpp can read them but can't change them.
+- The WAN MAC no longer changes when router ports switch the layout. `wan` took
+  its parent's MAC, so moving it from the `lan0` bridge (a MAC networkd made up)
+  to `trunk0` (the NIC's MAC) left cable modems bound to the old MAC and the house
+  without IPv4. `wan` and `lan0` now always use the trunk NIC's MAC, and the new
+  `helios.interfaces.wanMac` option pins another (see wiki: Configuration).
+  **Power-cycle the modem (unplug it for 30 seconds) after updating** if any router
+  port is mapped as access or trunk (Photosphere → Hardware), since the WAN MAC
+  changes once. To skip that, note the MAC in `ip link show wan` before updating
+  and set `wanMac` to it in `site.nix` with the update. Power-cycle the modem whenever the WAN MAC must change later
+  (new trunk NIC, a WAN router port, or a new `wanMac`). Devices on bridged
+  layouts may take a minute to relearn the gateway's MAC after the update.
 - Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
   `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps

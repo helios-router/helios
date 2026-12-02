@@ -24,6 +24,7 @@
       trunkMac = "CHANGE-ME";         # NIC cabled to the switch trunk (`ip link`)
       rescueMac = null;               # optional spare NIC for out-of-band rescue (password SSH)
       wanVlan = 10;                   # switch VLAN the modem's port is in
+      wanMac = null;                  # MAC the modem sees; null = the trunk NIC's (see wiki: Configuration)
     };
 
     # Networks (VLANs) live in state.json "networks" — edit them in Photosphere → Networks.
