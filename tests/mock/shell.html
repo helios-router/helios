@@ -15,7 +15,8 @@
     :root.dark { --nav: #0f151b; --nav-line: #25313d; --accent: #73bcf7; --bar: #26292d; --bar-line: #44484d; --bar-text: #e0e0e0; --page: #1b1d21; }
     * { box-sizing: border-box; }
     html, body { margin: 0; height: 100%; font-family: "Red Hat Text", "RedHatText", system-ui, sans-serif; font-size: 14px; background: var(--page); }
-    .shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr); height: 100%; }
+    body { display: flex; flex-direction: column; }
+    .shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr); flex: 1; min-height: 0; position: relative; }
     .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: var(--nav); color: var(--nav-text);
       border-bottom: 3px solid var(--accent); }
     .top .host { font-weight: 600; color: #fff; }
@@ -42,13 +43,14 @@
     @media (max-width: 768px) {
       .shell { grid-template-columns: minmax(0, 1fr); }
       .menu-btn { display: inline-block; }
-      nav { position: fixed; top: 48px; left: 0; bottom: 0; width: 260px; z-index: 10; transform: translateX(-100%); transition: transform .15s; }
+      nav { position: absolute; top: 48px; left: 0; bottom: 0; width: 260px; z-index: 10; transform: translateX(-100%); transition: transform .15s; }
       .shell.open nav { transform: none; box-shadow: 0 0 0 100vmax rgba(0,0,0,.4); }
       .top .label { display: none; }
     }
   </style>
 </head>
 <body>
+  <div id="demo-slot"></div>
   <div class="shell" id="shell">
     <header class="top">
       <button class="menu-btn" id="menu-btn" type="button" aria-label="Menu" aria-expanded="false">&#9776;</button>
