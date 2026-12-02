@@ -132,6 +132,10 @@ in
         router.succeed("systemctl cat helios-ai-model.timer | grep -q OnBootSec")
         assert "multi-user" not in router.succeed("systemctl show -P WantedBy helios-ai-model.service")
         router.succeed("systemctl stop logwatch.timer")
+        # A busy test VM trips the guard (CPU pressure while booting), which then rightly
+        # skips everything AI for hours: lift that pause, and keep it from coming back
+        router.succeed("systemctl stop helios-ai-guard.timer && helios-ctl logwatch-resume")
+        router.succeed("helios-ctl logwatch-guard --check")
         # No model yet: logwatch is skipped by an ExecCondition (which still counts as a
         # run, so its timer keeps going), not by a Condition (which would leave it stuck)
         router.fail(f"test -e {model}")
