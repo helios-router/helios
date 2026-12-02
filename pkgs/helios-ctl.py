@@ -391,11 +391,12 @@ def describe_change(old, new):
     before, after = old.get("dnsTiers", {}), new.get("dnsTiers", {})
     for tier in sorted(set(before) | set(after)):
         if tier not in before:
-            msgs.append(f"Add DNS tier {tier}")
+            action = "Edit" if tier == "default" or tier in DNS_CONFIG.get("presets", {}) else "Add"
+            msgs.append(f"{action} DNS profile {tier}")
         elif tier not in after:
-            msgs.append(f"Remove DNS tier {tier}")
+            msgs.append(f"Remove DNS profile {tier}")
         elif before[tier] != after[tier]:
-            msgs.append(f"Edit DNS tier {tier}")
+            msgs.append(f"Edit DNS profile {tier}")
     msgs += describe_services(old, new)
     msgs += describe_firewall(old, new)
     before = {f["id"]: f for f in port_forward_records(old)}
@@ -596,7 +597,7 @@ def cmd_device_set(a):
         dns_tier = d.get("dnsTier", (old or {}).get("dnsTier"))
         if dns_tier is not None:
             if not isinstance(dns_tier, str) or dns_tier not in configured_dns_tiers(s):
-                fail("unknown DNS tier")
+                fail("unknown DNS profile")
             try:
                 address = ipaddress.IPv4Address(ip)
                 subnet = ipaddress.IPv4Network(VLANS[vlan]["net"] + ".0/24")
@@ -683,12 +684,16 @@ def network_view(n, devices):
             "ipv6": n.get("ipv6"), "role": n.get("role"), "color": n.get("color") or role.get("color", "#888888"),
             "desc": role.get("desc", ""), "access": resolve_access(n), "overrides": sorted((n.get("access") or {}).keys()),
             "devices": sum(1 for d in devices if d.get("vlan") == n["name"]),
-            "defaultProfile": n.get("defaultProfile"), "dnsTier": n.get("dnsTier")}
+            "defaultProfile": network_filtering_profile(n), "dnsTier": n.get("dnsTier")}
+
+
+def network_filtering_profile(network):
+    return network.get("defaultProfile") if network.get("role") != "mgmt" else None
 
 
 def network_default_profile(s, name):
     n = next((x for x in (s.get("networks") or CATALOG.get("defaults", [])) if x["name"] == name), None)
-    return (n or {}).get("defaultProfile")
+    return network_filtering_profile(n or {})
 
 
 def cmd_networks(a):
@@ -785,7 +790,11 @@ def cmd_network_set(a):
             if access.get("reach") == ROLES[role]["access"].get("reach"):
                 access.pop("reach", None)
         new = {"name": name, "label": label, "vlan": vlan, "prefix": prefix, "ipv6": ipv6, "role": role}
-        dp = d.get("defaultProfile") if "defaultProfile" in d else (old or {}).get("defaultProfile")
+        dp = d.get("defaultProfile", network_filtering_profile(old or {}))
+        if role == "mgmt":
+            if d.get("defaultProfile") is not None:
+                fail("the management network does not support a default filtering profile")
+            dp = None
         if dp is not None:
             if dp not in profile_names(s):
                 fail(f"unknown profile {dp!r}")
@@ -797,7 +806,7 @@ def cmd_network_set(a):
             dns_tier = save_dns_tier(s, {**d["newDnsTier"], "create": True})
         if dns_tier is not None:
             if not isinstance(dns_tier, str) or ("dnsTier" in d and dns_tier not in configured_dns_tiers(s)):
-                fail("unknown DNS tier")
+                fail("unknown DNS profile")
             new["dnsTier"] = dns_tier
         if color:
             new["color"] = color
@@ -1529,7 +1538,7 @@ def cmd_apply_start(a):
         tiers = configured_dns_tiers(state)
         stale = sorted(d["name"] for d in state["devices"] if d.get("dnsTier") is not None and d["dnsTier"] not in tiers)
         if stale:
-            fail(f"pick a defined DNS tier for {', '.join(stale)}")
+            fail(f"pick a defined DNS profile for {', '.join(stale)}")
         changes = describe_change(head_state(), state)
         open(APPLY_LOG, "w").close()
         set_apply(state="running", started=now(), finished=None, deadline=None, changes=changes,
@@ -1565,7 +1574,7 @@ def cmd_apply_run(a):
             git("reset", "-q", "--", STATE_NAME, check=False)
             set_apply(state="failed", finished=now(), message="Rebuild failed — see log")
             return
-        log("Syncing AdGuard client profiles …")
+        log("Checking for legacy AdGuard client profiles …")
         try:
             log(adguard_sync())
         except Exception as e:  # noqa: BLE001
@@ -1651,20 +1660,6 @@ def cmd_apply_dismiss(a):
 
 
 # --------------------------------------------------------------- AdGuard
-def profile_settings(p):
-    """AdGuard per-client settings for a profile object (pkgs/profiles.json format)."""
-    if p.get("global"):
-        return {"use_global_settings": True, "use_global_blocked_services": True}
-    services = list(p.get("blockedServices") or [])
-    ss, yt = bool(p.get("safeSearch")), bool(p.get("youtubeRestricted"))
-    return {"use_global_settings": False,
-            "use_global_blocked_services": not services, "blocked_services": services,
-            "filtering_enabled": bool(p.get("filtering")), "parental_enabled": bool(p.get("parental")),
-            "safebrowsing_enabled": bool(p.get("safeBrowsing")),
-            "safe_search": {"enabled": ss or yt, "bing": ss, "duckduckgo": ss, "google": ss,
-                            "pixabay": ss, "yandex": ss, "youtube": yt}}
-
-
 ADGUARD_YAML = "/var/lib/AdGuardHome/AdGuardHome.yaml"
 ADGUARD_TIER_ROOT = "/var/lib/helios-adguard"
 DNS_CONFIG = CFG.get("dns") or {}
@@ -1714,40 +1709,18 @@ def adguard_api(conf, path, body=None):
 
 
 def adguard_sync():
+    managed = set(read_json(ADGUARD_MANAGED, []) or [])
+    if not managed:
+        return "No legacy AdGuard client profiles to remove"
     conf = adguard_config()
     if not conf:
         return "AdGuard credentials are unavailable — skipping"
-    s = read_json(STATE, {}) or {}
-    managed = set(read_json(ADGUARD_MANAGED, []) or [])
-    existing = {c["name"]: c for c in (adguard_api(conf, "/control/clients").get("clients") or [])}
-    profs = {x["name"]: x for x in state_profiles(s)}
-    fallback = profs.get("default") or {"global": True}
-    wanted = {}
-    for d in s.get("devices", []):
-        ids = [x for x in (d.get("ip"), d.get("mac")) if x]
-        wanted[d["name"]] = {"name": d["name"], "ids": ids, "tags": [], "blocked_services": [], "upstreams": [],
-                             **profile_settings(profs.get(d.get("profile", "default"), fallback))}
-    # A network's default profile: one client for its whole subnet. AdGuard prefers
-    # an exact IP/MAC client, so named devices keep their own profile.
-    for n in (s.get("networks") or CATALOG.get("defaults", [])):
-        if n.get("defaultProfile") in profs:
-            wanted[NET_CLIENT_PREFIX + n["name"]] = {"name": NET_CLIENT_PREFIX + n["name"], "ids": [f"{n['prefix']}.0/24"], "tags": [],
-                                                     "blocked_services": [], "upstreams": [],
-                                                     **profile_settings(profs[n["defaultProfile"]])}
-    added = updated = removed = 0
-    for name, body in wanted.items():
-        if name in existing:
-            adguard_api(conf, "/control/clients/update", {"name": name, "data": body})
-            updated += 1
-        else:
-            adguard_api(conf, "/control/clients/add", body)
-            added += 1
-    for name in managed - set(wanted):
-        if name in existing:
-            adguard_api(conf, "/control/clients/delete", {"name": name})
-            removed += 1
-    write_json(ADGUARD_MANAGED, sorted(wanted))
-    return f"Magnetosphere (AdGuard): {added} added, {updated} updated, {removed} removed"
+    existing = {c["name"] for c in (adguard_api(conf, "/control/clients").get("clients") or [])}
+    removed = managed & existing
+    for name in sorted(removed):
+        adguard_api(conf, "/control/clients/delete", {"name": name})
+    write_json(ADGUARD_MANAGED, [])
+    return f"Removed {len(removed)} legacy AdGuard client profiles"
 
 
 # ---------------------------------------------------------- reboots
@@ -2334,23 +2307,30 @@ def device_dns_settings(state):
 def save_dns_tier(state, data):
     tier, resolver = data.get("id"), data.get("resolver")
     label = data.get("label")
-    if not isinstance(tier, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", tier) or tier in ("default", "site"):
-        fail("DNS tier ID must be 1–24 lowercase letters, digits or hyphens, starting with a letter")
+    if not isinstance(tier, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", tier) or tier == "site":
+        fail("DNS profile ID must be 1–24 lowercase letters, digits or hyphens, starting with a letter")
     if not isinstance(label, str) or not label.strip() or len(label.strip().encode()) > 96:
-        fail("enter a DNS tier label up to 96 bytes")
+        fail("enter a DNS profile label up to 96 bytes")
     if not isinstance(resolver, str) or resolver not in DNS_CONFIG.get("resolvers", {}):
         fail("unknown DNS resolver")
     tiers = state.setdefault("dnsTiers", {})
-    if data.get("create") is True and tier in tiers:
-        fail("a DNS tier with this ID already exists")
+    presets = DNS_CONFIG.get("presets", {})
+    if data.get("create") is True and (tier == "default" or tier in tiers or tier in presets):
+        fail("a DNS profile with this ID already exists")
+    if tier == "default" and resolver != "adguard":
+        fail("the Default DNS profile uses shared AdGuard")
     slot = (tiers.get(tier) or {}).get("slot")
     entry = {"label": label.strip(), "resolver": resolver}
-    if tier not in DNS_CONFIG.get("presets", {}):
+    if (filtering := data.get("filtering")) is not None:
+        if resolver != "adguard" or not isinstance(filtering, dict):
+            fail("filtering settings require an AdGuard DNS profile")
+        entry["filtering"] = normalize_filtering(filtering)
+    if tier != "default" and tier not in presets:
         occupied = {item.get("slot") for item in tiers.values()}
         if slot is None:
             slot = next((n for n in DNS_CONFIG.get("slots", []) if n not in occupied), None)
         if slot is None:
-            fail("all custom DNS tier slots are in use")
+            fail("all custom DNS profile slots are in use")
         entry["slot"] = slot
     tiers[tier] = entry
     return tier
@@ -2370,15 +2350,17 @@ def cmd_podman_tier_remove(a):
     with Lock():
         state = load_state()
         tiers = state.get("dnsTiers", {})
+        if a.id == "default":
+            fail("the Default DNS profile cannot be removed")
         if a.id not in tiers:
-            fail("unknown saved DNS tier")
+            fail("unknown saved DNS profile")
         site = DNS_CONFIG.get("siteNetworkTiers", {})
         networks = state.get("networks") or CATALOG.get("defaults", [])
         used = [n["name"] for n in networks if n.get("dnsTier") == a.id]
         used += [name for name, tier in site.items() if tier == a.id]
         used += [f"device {d['name']}" for d in state["devices"] if d.get("dnsTier") == a.id]
         if used:
-            fail(f"reassign this DNS tier first ({', '.join(sorted(set(used)))})")
+            fail(f"reassign this DNS profile first ({', '.join(sorted(set(used)))})")
         del tiers[a.id]
         if not tiers:
             state.pop("dnsTiers", None)
@@ -2463,7 +2445,7 @@ def cmd_podman_dns_set(a):
     with Lock():
         s = load_state()
         if not DNS_CONFIG or (a.tier != "site" and a.tier not in configured_dns_tiers(s)):
-            fail("unknown DNS tier")
+            fail("unknown DNS profile")
         selected = next((n for n in (s.get("networks") or CATALOG.get("defaults", []))
                          if n["name"] == a.network), None)
         if selected is None:
@@ -2743,11 +2725,27 @@ def cmd_profiles(a):
         use.setdefault(d.get("profile", "default"), []).append(d["name"])
     nets = {}
     for n in (s.get("networks") or CATALOG.get("defaults", [])):
-        if n.get("defaultProfile"):
-            nets.setdefault(n["defaultProfile"], []).append(n["name"])
+        profile = network_filtering_profile(n)
+        if profile:
+            nets.setdefault(profile, []).append(n["name"])
     out({"ok": True, "profiles": [{**p, "devices": use.get(p["name"], []), "networks": nets.get(p["name"], [])} for p in state_profiles(s)],
          "settings": PROFILE_CATALOG.get("settings", {}), "adguard": adguard_status(), "dns": DNS_CONFIG,
          "dirty": state_dirty()})
+
+
+def normalize_filtering(data):
+    result = {}
+    for key in PROFILE_KEYS:
+        if key == "global":
+            continue
+        value = data.get(key, False)
+        if not isinstance(value, bool):
+            fail(f"{key} must be true or false")
+        result[key] = value
+    services = data.get("blockedServices", [])
+    if not isinstance(services, list) or len(services) > 100 or not all(isinstance(x, str) and SERVICE_RE.match(x) for x in services):
+        fail("blockedServices: a list of AdGuard service ids (up to 100)")
+    return {**result, "blockedServices": sorted(set(services))}
 
 
 def cmd_profile_set(a):
@@ -2762,15 +2760,11 @@ def cmd_profile_set(a):
     if not isinstance(desc, str) or len(desc) > 160:
         fail("description: up to 160 characters")
     new = {"name": name, "label": label.strip(), "desc": desc.strip()}
-    for k in PROFILE_KEYS:
-        v = d.get(k, False)
-        if not isinstance(v, bool):
-            fail(f"{k} must be true or false")
-        new[k] = v
-    svc = d.get("blockedServices") or []
-    if not isinstance(svc, list) or len(svc) > 100 or not all(isinstance(x, str) and SERVICE_RE.match(x) for x in svc):
-        fail("blockedServices: a list of AdGuard service ids (up to 100)")
-    new["blockedServices"] = sorted(set(svc))
+    global_settings = d.get("global", False)
+    if not isinstance(global_settings, bool):
+        fail("global must be true or false")
+    new["global"] = global_settings
+    new.update(normalize_filtering({**d, "blockedServices": d.get("blockedServices") or []}))
     frm = d.get("from")
     with Lock():
         s = load_state()
@@ -2792,7 +2786,7 @@ def cmd_profile_set(a):
                     if dev.get("profile") == old["name"]:
                         dev["profile"] = name
                 for n in state_networks(s):
-                    if n.get("defaultProfile") == old["name"]:
+                    if network_filtering_profile(n) == old["name"]:
                         n["defaultProfile"] = name
         s["profiles"] = profs
         save_state(s)
@@ -2806,7 +2800,7 @@ def cmd_profile_remove(a):
         if not any(x["name"] == a.name for x in profs):
             fail(f"no profile {a.name!r}")
         devs = [d["name"] for d in s["devices"] if d.get("profile", "default") == a.name]
-        nets = [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", [])) if n.get("defaultProfile") == a.name]
+        nets = [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", [])) if network_filtering_profile(n) == a.name]
         if devs or nets:
             who = ", ".join(devs[:5] + [f"network {x}" for x in nets]) + ("…" if len(devs) > 5 else "")
             fail(f"still in use by {who}: pick another profile for them first")
@@ -3024,10 +3018,16 @@ def cmd_qos_set(a):
     out({"ok": True, "settings": q, "dirty": True})
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def probe_cable_modem():
-    """Cable (DOCSIS) modems answer on 192.168.100.1 from the customer side."""
+    """Cable (DOCSIS) modems answer on 192.168.100.1 from the customer side. Many
+    redirect to HTTPS with a self-signed certificate: the redirect is the answer."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(MODEM_URL, method="GET"), timeout=2) as r:
+        with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(MODEM_URL, method="GET"), timeout=3) as r:
             return r.status < 500
     except urllib.error.HTTPError as e:
         return e.code < 500
@@ -3036,28 +3036,32 @@ def probe_cable_modem():
 
 
 def _transfer(url, seconds, upload=False, streams=4):
-    """Bytes moved in parallel streams within `seconds` (download, or POST uploads)."""
+    """Bytes moved in parallel streams within `seconds` (download, or POST uploads),
+    and the last error if a stream gave up."""
     import threading
-    total, stop, lock = [0], time.time() + seconds, threading.Lock()
+    total, stop, lock, err = [0], time.time() + seconds, threading.Lock(), [None]
     chunk = os.urandom(1 << 20)
+    # Cloudflare answers 403 to urllib's default User-Agent
+    headers = {"User-Agent": "HeliOS-qos/1"}
 
     def worker():
         while time.time() < stop:
             try:
                 if upload:
                     body = chunk * 8
-                    urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST"), timeout=seconds + 5).read()
+                    urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST", headers=headers), timeout=seconds + 5).read()
                     with lock:
                         total[0] += len(body)
                 else:
-                    with urllib.request.urlopen(url, timeout=seconds + 5) as r:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=seconds + 5) as r:
                         while time.time() < stop:
                             b = r.read(1 << 16)
                             if not b:
                                 break
                             with lock:
                                 total[0] += len(b)
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                err[0] = e
                 return
     start = time.time()
     ts = [threading.Thread(target=worker, daemon=True) for _ in range(streams)]
@@ -3065,7 +3069,7 @@ def _transfer(url, seconds, upload=False, streams=4):
         t.start()
     for t in ts:
         t.join(seconds + 6)
-    return total[0], max(time.time() - start, 0.1)
+    return total[0], max(time.time() - start, 0.1), err[0]
 
 
 def _ping_ms(count=5):
@@ -3086,12 +3090,15 @@ def qos_measure(seconds=8):
         loaded = []
         pinger = threading.Thread(target=lambda: loaded.append(_ping_ms(8)), daemon=True)
         pinger.start()
-        down, dt = _transfer("https://speed.cloudflare.com/__down?bytes=250000000", seconds)
+        # Cloudflare refuses single downloads somewhere over 50 MB; streams reopen when one ends
+        down, dt, derr = _transfer("https://speed.cloudflare.com/__down?bytes=25000000", seconds)
         pinger.join(15)
-        up, ut = _transfer("https://speed.cloudflare.com/__up", seconds, upload=True)
+        up, ut, uerr = _transfer("https://speed.cloudflare.com/__up", seconds, upload=True)
     finally:
         if was:
             run(["systemctl", "start", "helios-sqm.service"], timeout=30)
+    if not down or not up:
+        fail(f"the speed test couldn't reach Cloudflare ({derr if not down else uerr or 'no data'})")
     return {"down": round(down * 8 / dt / 1e6, 1), "up": round(up * 8 / ut / 1e6, 1),
             "idleMs": idle, "loadedMs": loaded[0] if loaded else None}
 

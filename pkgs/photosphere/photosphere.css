@@ -134,6 +134,7 @@ h3 { font-size: 14px; font-weight: 600; }
 .badge.new { background: var(--primary-soft); color: var(--primary); }
 .badge.paused { background: var(--bad-soft); color: var(--bad); }
 .badge.media { background: var(--info-soft); color: var(--text-2); border: 1px solid var(--line-soft); font-weight: 500; }
+.device-groups, .device-groups .badge { max-width: 100%; overflow-wrap: anywhere; }
 :root.dark .badge.media { background: var(--card-2); }
 
 /* --------------------------------------------------------------- tables */
@@ -430,7 +431,8 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .firewall-advanced > .card { min-width: 0; }
 .firewall-reorder, .firewall-row-actions { display: flex; gap: 4px; }
 .firewall-drag { cursor: grab; }
-.firewall-service-list li { flex-wrap: wrap; }
+.firewall-service-list li, .firewall-group-list li { flex-wrap: wrap; }
+.firewall-group-list li > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .port-forward-list li, .port-forward-list .firewall-row-actions { flex-wrap: wrap; }
 @media (max-width: 1200px) {
   .firewall-advanced { grid-template-columns: minmax(0, 1fr); }

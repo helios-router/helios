@@ -123,9 +123,13 @@ in
           ${pkgs.coreutils}/bin/mv -f "$tmp" "$leases"
         fi
       '';
+      # A loaded machine can take over 30 s after networkd starts to hand it the
+      # trunk NIC (udev is still loading modules), so allow 90 s and leave the
+      # unit's own start timeout room for that wait.
       serviceConfig.ExecStartPre = [
-        ("${config.systemd.package}/lib/systemd/systemd-networkd-wait-online --timeout=30 "
+        ("${config.systemd.package}/lib/systemd/systemd-networkd-wait-online --timeout=90 "
           + lib.concatMapStringsSep " " (n: "-i ${n}:routable") upnpNets)
       ];
+      serviceConfig.TimeoutStartSec = 150;
     };
 }
