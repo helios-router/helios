@@ -1,4 +1,0 @@
-#!/bin/sh
-if [ -n "${STUB_LISTEN_PORT:-}" ]; then
-  printf 'tcp LISTEN 0 128 127.0.0.1:%s 0.0.0.0:*\n' "$STUB_LISTEN_PORT"
-fi

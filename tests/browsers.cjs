@@ -116,6 +116,12 @@ async function checkFirewall(page, size) {
   await conflict.getByText(/UPnP lease UDP 3074/).waitFor();
   await conflict.getByRole("button", { name: "Close lease", exact: true }).click();
   await conflict.waitFor({ state: "hidden" });
+  await button("Edit Browser test forward").click();
+  const editForward = page.getByRole("dialog", { name: "Edit port forward" });
+  await editForward.getByLabel("Public port (optional)", { exact: true }).fill("443");
+  await button("Save port forward").click();
+  await editForward.waitFor({ state: "hidden" });
+  await page.getByText(/443\/tcp to 7451/).waitFor();
   await button("Disable Browser test forward").click();
   await button("Enable Browser test forward").waitFor();
   await toggleMode();

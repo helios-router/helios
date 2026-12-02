@@ -115,16 +115,15 @@ let
     proxy = { enabled = false; socksPort = 1080; httpPort = 3128; networks = [ ]; users = [ ]; } // (builtins.removeAttrs (hsIn.proxy or { }) [ "wan" ]);
     egress = { mode = "direct"; killswitch = true; proxy = null; } // (hsState.egress or { });
   };
-  hsPorts = lib.optional remote.wireguard.enabled remote.wireguard.port
-    ++ lib.optional remote.openvpn.enabled remote.openvpn.port
+  wanRemotePorts = lib.optional remote.wireguard.enabled remote.wireguard.port
+    ++ lib.optional remote.openvpn.enabled remote.openvpn.port;
+  hsPorts = wanRemotePorts
     ++ lib.optionals remote.proxy.enabled [ remote.proxy.socksPort remote.proxy.httpPort ];
-  portForwardReservedPorts = lib.unique ([
-    22 23 53 67 68 80 123 443 546 547 631 853 1900 2222 2586 3493 5000 5351 5353 8080 8090 9089 9090 41641
-  ] ++ dnsPorts ++ lib.optional (on "notifications") cfg.solarWind.port
-    ++ config.services.openssh.ports ++ config.networking.firewall.allowedTCPPorts ++ config.networking.firewall.allowedUDPPorts);
+  # Manual DNAT only matches WAN ingress, so only WAN-facing ports can conflict.
+  portForwardReservedPorts = [ 68 546 ] ++ lib.optional cfg.tailscale.enable 41641;
   portForwards = import ./port-forwards.nix {
     inherit lib state byName;
-    reservedPorts = portForwardReservedPorts ++ hsPorts;
+    reservedPorts = portForwardReservedPorts ++ lib.optionals (on "remote") wanRemotePorts;
   };
 in
 {

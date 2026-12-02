@@ -469,6 +469,15 @@ def dns(res):
 
 def manual_forwards(res):
     wan = "192.0.2.254"
+    load("manual-forward-https")
+    srv = Peer("F", "listen", "tcp", "10.30.0.100", 17451)
+    router = Peer("R", "listen", "tcp", "10.20.0.1", 443)
+    Peer("isp", "connect", "tcp", wan, 443).say("wan-https")
+    Peer("T", "connect", "tcp", "10.20.0.1", 443).say("lan-https")
+    res["WAN TCP 443 reaches the device while LAN TCP 443 still reaches the router"] = (
+        srv.got("wan-https") and router.got("lan-https"))
+    stop_traffic()
+
     for proto in ("tcp", "udp"):
         load("manual-forward")
         srv = Peer("F", "listen", proto, "10.30.0.100", 17451)
@@ -487,8 +496,12 @@ def manual_forwards(res):
     srv = Peer("F", "listen", "udp", "10.30.0.100", 17452)
     target = Peer("F", "listen", "udp", "10.30.0.100", 17451)
     Peer("isp", "connect", "udp", wan, 17452).say("other-port")
+    ns("isp", "ip route add 10.30.0.100/32 via 192.0.2.254")
+    Peer("isp", "connect", "udp", "10.30.0.100", 17452).say("direct-other-port")
+    ns("isp", "ip route del 10.30.0.100/32")
     Peer("T", "connect", "udp", wan, 17450).say("hairpin")
     res["adjacent public port stays closed"] = not srv.got("other-port")
+    res["WAN cannot reach an unrelated port on the target device directly"] = not srv.got("direct-other-port")
     res["manual forwards are WAN-only"] = not target.got("hairpin")
     stop_traffic()
 

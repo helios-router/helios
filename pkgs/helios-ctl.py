@@ -1333,11 +1333,10 @@ def port_forward_records(state):
 
 
 def port_forward_reserved(state):
-    ports = HS_RESERVED_PORTS | set(CFG.get("portForwardReservedPorts", []))
-    ingress = hs_resolve(state)["ingress"]
-    for method, keys in (("wireguard", ("port",)), ("openvpn", ("port",)), ("proxy", ("socksPort", "httpPort"))):
-        if ingress[method]["enabled"]:
-            ports.update(ingress[method][key] for key in keys)
+    ports = set(CFG.get("portForwardReservedPorts", [68, 546] + ([41641] if TS_CFG.get("enable", True) else [])))
+    if service_states(state)["remote"]["enabled"]:
+        ingress = hs_resolve(state)["ingress"]
+        ports.update(ingress[method]["port"] for method in ("wireguard", "openvpn") if ingress[method]["enabled"])
     return ports
 
 
@@ -1434,21 +1433,6 @@ def port_forward_conflict(forwards):
     return None
 
 
-def port_forward_check_listeners(forwards):
-    ports = {m["publicPort"] for f, mappings in forwards if f["enabled"] for m in mappings}
-    if not ports:
-        return
-    current = run(["ss", "-H", "-lntu"])
-    if current.returncode:
-        fail("could not check the router's listening ports")
-    for line in current.stdout.splitlines():
-        columns = line.split()
-        if len(columns) >= 5:
-            port = columns[4].rsplit(":", 1)[-1]
-            if port.isascii() and port.isdigit() and int(port) in ports:
-                fail(f"public port {port} is already listening on the router")
-
-
 def require_unused_port_forward_target(state, mac):
     names = [f["name"] for f in port_forward_records(state) if f["device"] == mac]
     if names:
@@ -1542,7 +1526,6 @@ def cmd_apply_start(a):
         if conflict:
             out({"ok": False, **conflict})
             return
-        port_forward_check_listeners(forwards)
         tiers = configured_dns_tiers(state)
         stale = sorted(d["name"] for d in state["devices"] if d.get("dnsTier") is not None and d["dnsTier"] not in tiers)
         if stale:

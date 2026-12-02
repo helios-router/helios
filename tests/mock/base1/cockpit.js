@@ -121,8 +121,13 @@
           !Number.isInteger(externalPort) || externalPort < 1 || externalPort > 65535))
         return fail("A custom public port requires a single device port.");
       const ports = mappings.map(m => m.publicPort);
-      const reserved = [22, 53, 67, 68, 80, 123, 443, 631, 5000, 5353, 9090, 41641];
-      if (ports.some(port => reserved.includes(port))) return fail("That public port is reserved by the router.");
+      const reserved = [68, 546, 41641];
+      if (svcOn("remote")) {
+        const { wireguard, openvpn } = remote.ingress;
+        if (wireguard.enabled) reserved.push(wireguard.port);
+        if (openvpn.enabled) reserved.push(openvpn.port);
+      }
+      if (ports.some(port => reserved.includes(port))) return fail("That public port is reserved by the router or Remote access.");
       const other = list.find(f => f.id !== id && f.enabled && forwardMappings(f).some(m => ports.includes(m.publicPort)));
       if (enabled && other) return fail(`That public port is already used by ${other.name}.`);
       const index = list.findIndex(f => f.id === id);

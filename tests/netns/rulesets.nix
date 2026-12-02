@@ -46,6 +46,10 @@ let
     externalPort = 17450;
     service = { type = "custom"; entries = [ { proto = "both"; ports = "17451"; } ]; };
   };
+  webForward = forward // {
+    externalPort = 443;
+    service = forward.service // { entries = [ { proto = "tcp"; ports = "17451"; } ]; };
+  };
   forwardSite = f: upnp: (site template.networks devices) // { portForwards = [ f ]; inherit upnp; };
   variants = {
     base = site template.networks devices;
@@ -69,6 +73,7 @@ let
     dns-network = site familyTier devices;
     dns-network-default = site familyTier (dnsTier { f-tablet = "default"; });
     manual-forward = forwardSite forward { enabled = false; };
+    manual-forward-https = forwardSite webForward { enabled = false; };
     manual-forward-with-upnp = forwardSite forward { enabled = true; };
     manual-forward-disabled = forwardSite (forward // { enabled = false; }) { enabled = true; };
   };
@@ -78,10 +83,13 @@ let
     { mac = "02:00:00:00:00:99"; name = "mgmt-switch"; vlan = "mgmt"; ip = "10.99.0.100"; }
   ]; portForwards = [ (forward // { device = "02:00:00:00:00:99"; confirmAdmin = true; }) ]; };
   mgmtRejected = !(builtins.tryEval (builtins.stringLength (ruleset targetMgmt))).success;
+  dhcpRejected = !(builtins.tryEval (builtins.stringLength
+    (ruleset (forwardSite (forward // { externalPort = 68; }) { enabled = false; })))).success;
   upnpConfig = (configuration variants.manual-forward-with-upnp).services.miniupnpd.appendConfig;
   reserveBeforeAllow = builtins.match ".*deny 17450 0.0.0.0/0 0-65535.*allow 1024-65535.*" upnpConfig != null;
 in
 assert lib.assertMsg mgmtRejected "manual forwards must reject management targets";
+assert lib.assertMsg dhcpRejected "manual forwards must reject the WAN DHCP client port";
 assert lib.assertMsg reserveBeforeAllow "manual forward ports must be denied before any UPnP allows";
 pkgs.runCommand "heliopause-rulesets" { } (''
   mkdir $out

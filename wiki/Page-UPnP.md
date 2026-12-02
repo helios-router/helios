@@ -12,7 +12,7 @@ Choose **Add port forward**, name it, and select a device with a fixed IPv4 rese
 
 Apply to open an enabled forward. Applying after disabling or deleting it closes its open connections as well. Enabled forwards reserve their public ports from UPnP for both protocols. If an active UPnP lease already holds the port, Apply identifies it and offers **Close lease**. Close the lease, then apply again.
 
-The management network is excluded. Forwarding to a device on another admin network requires explicit confirmation. Router listeners and remote access ports are reserved. Remove a device's forwards before moving or forgetting it, and remove references to an Apps & ports entry before deleting it.
+The management network is excluded. Forwarding to a device on another admin network requires explicit confirmation. WAN DHCP ports and enabled WAN access ports for Tailscale, WireGuard, and OpenVPN are reserved. A forward can reuse a LAN-only router port such as 22 or 443. Remove a device's forwards before moving or forgetting it, and remove references to an Apps & ports entry before deleting it.
 
 Manual forwards accept IPv4 connections arriving on WAN. LAN hairpin access, IPv6 pinholes, and port ranges are follow-ups.
 

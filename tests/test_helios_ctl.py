@@ -126,6 +126,9 @@ class HeliosCtl(unittest.TestCase):
         conf["solarWind"]["url"] = f"http://127.0.0.1:{self.srv.server_port}"
         conf["heliosphere"] = {"enabled": True, "publicHost": None, "dir": os.path.join(self.tmp, "hs"), "container": "heliosphere",
                                "wgSubnet": "10.61.0", "ovpnSubnet": "10.62.0"}
+        conf["serviceDefaults"] = {"remote": True}
+        conf["tailscale"] = {"enable": True}
+        conf["portForwardReservedPorts"] = [68, 546, 41641]
         conf["detectFile"] = os.path.join(self.tmp, "detect", "hardware.json")
         conf["solarWind"]["tokenFile"] = os.path.join(self.data, "solarwind-token")
         conf["admin"] = {"user": "admin", "sshKeys": 1, "totpDir": os.path.join(self.data, "totp")}
@@ -243,7 +246,9 @@ class HeliosCtl(unittest.TestCase):
             ({"device": management["mac"], "confirmAdmin": True}, "management network"),
             ({"device": "11:22:33:44:55:66"}, "explicitly confirm"),
             ({"device": "cc:00:00:00:00:01"}, "valid IPv4 reservation"),
-            ({"externalPort": 9090}, "reserved"),
+            ({"externalPort": 68, "service": {"type": "custom", "entries": [{"proto": "udp", "ports": "7451"}]}}, "reserved"),
+            ({"externalPort": 546}, "reserved"),
+            ({"externalPort": 41641, "service": {"type": "custom", "entries": [{"proto": "udp", "ports": "7451"}]}}, "reserved"),
             ({"externalPort": True}, "whole number"),
             ({"service": {"type": "custom", "entries": [{"proto": "udp", "ports": "8000-8010"}]}}, "individual ports"),
             ({"service": {"type": "serviceObject", "serviceId": "jellyfin"}}, "single device port"),
@@ -265,25 +270,31 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual(edit(operation="delete", id=saved["id"])["forwards"], [])
         self.assertNotIn("portForwards", load_json(os.path.join(self.cfg, "state.json")))
 
-    def test_port_forward_apply_preflight_blocks_upnp_and_live_listener(self):
+        wireguard = {**forward, "externalPort": 51820}
+        self.helios("remote-set", json.dumps({"ingress": {"wireguard": {"enabled": True}}}))
+        self.assertIn("reserved", edit(forward=wireguard, ok=False)["error"])
+        self.helios("remote-set", json.dumps({"ingress": {"wireguard": {"enabled": False}}}))
+        self.assertEqual(edit(forward=wireguard)["forwards"][0]["mappings"][0]["publicPort"], 51820)
+
+    def test_port_forward_apply_allows_lan_listener_ports_and_blocks_upnp(self):
         device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
         self.helios("device-set", json.dumps(device))
-        forward = {"name": "Test console", "device": device["mac"], "enabled": True, "externalPort": 17450,
-                   "service": {"type": "custom", "entries": [{"proto": "tcp", "ports": "7451"}]}}
-        self.helios("port-forward-set", json.dumps({"operation": "save", "forward": forward,
-                                                  "revision": self.helios("port-forwards")["revision"]}))
+        # The test HTTP service is listening on loopback throughout Apply.
+        for port in sorted({22, 443, self.srv.server_port}):
+            forward = {"name": f"Forward {port}", "device": device["mac"], "enabled": True, "externalPort": port,
+                       "service": {"type": "custom", "entries": [{"proto": "tcp", "ports": "7451"}]}}
+            revision = self.helios("port-forwards")["revision"]
+            saved = self.helios("port-forward-set", json.dumps({"operation": "save", "forward": forward, "revision": revision}))
+            self.assertEqual(saved["forwards"][-1]["mappings"][0]["publicPort"], port)
         leases = os.path.join(self.fake, "run", "miniupnpd.leases")
-        write_file(leases, "UDP:17450:10.30.0.101:7453:0:Conflict fixture\n")
+        write_file(leases, "UDP:443:10.30.0.101:7453:0:Conflict fixture\n")
         conflict = self.helios("apply-start", ok=False)
-        self.assertIn("UPnP lease UDP 17450", conflict["error"])
+        self.assertIn("UPnP lease UDP 443", conflict["error"])
         self.assertEqual(conflict["lease"]["ip"], "10.30.0.101")
         self.assertEqual(self.helios("apply-status")["apply"], {})
-        self.assertEqual(self.helios("upnp-close", "UDP", "17450")["removed"], 1)
-        write_file(leases, "UDP:17450:10.30.0.101:7453:1:Expired fixture\n")
-        self.env["STUB_LISTEN_PORT"] = "17450"
-        self.assertIn("already listening", self.helios("apply-start", ok=False)["error"])
+        self.assertEqual(self.helios("upnp-close", "UDP", "443")["removed"], 1)
+        write_file(leases, "UDP:443:10.30.0.101:7453:1:Expired fixture\n")
         self.assertNotIn("nixos-rebuild", self.stub_log())
-        del self.env["STUB_LISTEN_PORT"]
         self.helios("apply-start")
         self.wait_apply("confirm")
         self.helios("confirm")
