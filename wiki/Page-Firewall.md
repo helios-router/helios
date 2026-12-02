@@ -25,10 +25,6 @@ A second line says where the rule lands: "Goes in as rule 5 of 5. The first matc
 
 One card per device that is named in a rule, listing the rules that apply to it. A picker at the top adds any other device. Devices not named in any rule follow their network's access settings.
 
-### UPnP
-
-A short UPnP card: the Automatic switch, the open ports, and a **Close** or **Close and block** button per device. For the full page, use "Manage UPnP & port forwarding".
-
 ## Rules, Advanced
 
 Switch to Advanced (at the right of the section bar) for the full rule table and the list of apps and ports.
@@ -36,6 +32,10 @@ Switch to Advanced (at the right of the section bar) for the full rule table and
 The table has these columns: #, On, Name, From, To, App or port, Action and Log. Each row has Edit, Clone and Delete. Reorder rules with the move up and move down buttons, or drag a row. Rules you have changed but not yet applied are highlighted, and new ones are tagged **New**.
 
 **Apps & ports** is the list of reusable port definitions that rules point to. Built-in entries cannot be edited. Add your own with **+ Add**. Each entry shows how many rules use it, and deleting one takes effect when you apply.
+
+## UPnP & Port Forwarding
+
+This section has separate cards for saved manual forwards and automatic UPnP leases. Basic shows a compact list. Advanced adds a forward table, lease details, and device and port blocking. From a reserved device's editor, choose **Port forwards** to filter the manual list to that device. [UPnP & Port Forwarding](Page-UPnP)
 
 ## Order and what happens when nothing matches
 

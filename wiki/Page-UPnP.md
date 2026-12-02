@@ -4,7 +4,17 @@ UPnP and NAT-PMP let an app or game on your network ask the router to open a por
 
 Defaults: UPnP is **on**, but only networks that have the "UPnP" access option (see [Networks](Page-Networks)) can use it. Devices on other networks can never open ports. The router's own remote access container (Heliosphere) can never use it either.
 
-Open **Firewall → UPnP & Port Forwarding**. The [Firewall](Page-Firewall) page also has a short UPnP card with the same switch and per-device Close and Block. Here, Basic shows open ports, the UPnP switch, and the close controls. Advanced adds mapping details and the device and port block lists. Old `#upnp` links open this page.
+Open **Firewall → UPnP & Port Forwarding**. Basic shows open ports, the UPnP switch, and the close controls. Advanced adds mapping details and the device and port block lists. Old `#upnp` links open this page.
+
+## Manual port forwards
+
+Choose **Add port forward**, name it, and select a device with a fixed IPv4 reservation. Choose an Apps & ports entry or enter individual TCP or UDP ports. Leave the public port blank to use the device's port numbers. Set a different public port when the selection contains a single device port.
+
+Apply to open an enabled forward. Applying after disabling or deleting it closes its open connections as well. Enabled forwards reserve their public ports from UPnP for both protocols. If an active UPnP lease already holds the port, Apply identifies it and offers **Close lease**. Close the lease, then apply again.
+
+The management network is excluded. Forwarding to a device on another admin network requires explicit confirmation. Router listeners and remote access ports are reserved. Remove a device's forwards before moving or forgetting it, and remove references to an Apps & ports entry before deleting it.
+
+Manual forwards accept IPv4 connections arriving on WAN. LAN hairpin access, IPv6 pinholes, and port ranges are follow-ups.
 
 ## Toolbar
 

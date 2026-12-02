@@ -3,6 +3,7 @@ let firewallPolicy = false;
 let firewallDemo = false;
 
 const firewallDeviceLink = mac => `#firewall/device/${encodeURIComponent(mac)}`;
+const portForwardDeviceLink = mac => `#firewall/forwarding/${encodeURIComponent(mac)}`;
 const firewallSections = {
   rules: "Rules", forwarding: "UPnP & Port Forwarding",
 };
@@ -23,7 +24,14 @@ function viewFirewall(root) {
   const host = h("div", { class: "grid" });
   root.append(host);
 
-  if (section === "forwarding") { viewUpnp(host, advanced); return; }
+  if (section === "forwarding") {
+    if (!firewallPolicy) { viewUpnp(host, advanced); return; }
+    const forwards = h("div", { class: "grid" }), automatic = h("div", { class: "grid" });
+    host.append(h("div", { class: advanced ? "grid" : "grid g-2" }, forwards, automatic));
+    const reloadForwards = viewPortForwards(forwards, advanced, deviceId);
+    viewUpnp(automatic, advanced, reloadForwards);
+    return;
+  }
 
   const policy = h("div", { class: "grid firewall-policy" }, h("div", { class: "loading" }, "Loading firewall policy…"));
   if (firewallDemo) host.append(h("div", { class: "alert alert-warn small" }, "Demo policy · Changes apply to sample data."));
@@ -54,19 +62,150 @@ function firewallSelect(options, value, onchange) {
   return select;
 }
 
-function firewallEntry(entry = { proto: "tcp", ports: "" }) {
+function firewallEntry(entry = { proto: "tcp", ports: "" }, single = false) {
   const protocol = firewallSelect(firewallProtocols, entry.proto);
-  const ports = h("input", { type: "text", value: entry.ports, placeholder: "443 or 8000-8100", required: true, inputmode: "text" });
+  const ports = h("input", { type: "text", value: entry.ports, placeholder: single ? "8080" : "443 or 8000-8100",
+    required: true, inputmode: single ? "numeric" : "text" });
   return {
-    fields: [firewallField("Protocol", protocol), firewallField("Port or range", ports)],
+    fields: [firewallField("Protocol", protocol), firewallField(single ? "Device port" : "Port or range", ports)],
     value() {
       const range = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(ports.value.trim());
       const first = range ? Number(range[1]) : 0;
       const last = range?.[2] ? Number(range[2]) : first;
       if (first < 1 || last > 65535 || first > last) throw new Error("Enter a port from 1 to 65535 or an ascending port range.");
+      if (single && range[2]) throw new Error("Enter one device port per row.");
       return { proto: protocol.value, ports: first === last ? String(first) : `${first}-${last}` };
     },
   };
+}
+
+function portForwardConflictDialog(message, lease, reload = rerender) {
+  const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+  modal({ title: "UPnP lease holds a public port", body: [h("p", {}, message),
+    h("p", {}, "Closing the lease takes effect immediately. Apply your changes to reserve the port."), error],
+    foot: close => [firewallButton("Close lease", async ev => {
+      const button = ev.currentTarget;
+      button.disabled = true;
+      try {
+        await api("upnp-close", lease.proto, String(lease.ext_port));
+        close(); reload();
+        toast("UPnP lease closed");
+      } catch (e) {
+        error.hidden = false; error.textContent = e.message; button.disabled = false;
+      }
+    }, { class: "btn btn-primary" }), firewallButton("Cancel", close)],
+  });
+}
+
+function viewPortForwards(root, advanced, encodedDevice) {
+  let data;
+  async function load() {
+    try { data = await api("port-forwards"); draw(); }
+    catch (error) { root.replaceChildren(h("div", { class: "alert alert-bad" }, error.message)); }
+  }
+  async function change(operation, fields) {
+    data = await api("port-forward-set", JSON.stringify({ operation, revision: data.revision, ...fields }));
+    refreshPending();
+    draw();
+  }
+  function edit(forward, target) {
+    const name = h("input", { type: "text", maxlength: 100, value: forward?.name || "" });
+    const device = firewallSelect([["", "Pick a reserved device..."], ...data.devices.map(d =>
+      [d.mac, `${d.name} (${d.label})`])], forward?.device || target || "");
+    const apps = data.services.filter(app => app.entries.every(e => /^\d+$/.test(e.ports)));
+    const app = firewallSelect([["custom", "Specific ports"], ...apps.map(x => [x.id, `${x.name} (${firewallEntries(x.entries)})`])],
+      forward?.service.serviceId || "custom");
+    const publicPort = h("input", { type: "number", min: 1, max: 65535, step: 1,
+      placeholder: "Same as device port", value: forward?.externalPort });
+    const enabled = h("input", { type: "checkbox", checked: forward?.enabled ?? true });
+    const confirmed = h("input", { type: "checkbox", checked: forward?.confirmAdmin });
+    const adminCheck = h("label", { class: "switch" }, confirmed, "Confirm public access to this device on an admin network");
+    const entries = [], rows = h("div", { class: "grid" });
+    const custom = h("div", { class: "grid" }, rows, h("div", {}, firewallButton("Add port", () => addPort())));
+    function addPort(value) {
+      const entry = firewallEntry(value, true);
+      const remove = firewallButton("Remove port", () => {
+        entries.splice(entries.indexOf(entry), 1);
+        row.remove();
+        updateRemove();
+      });
+      entry.remove = remove;
+      const row = h("div", { class: "firewall-entry" }, entry.fields, remove);
+      entries.push(entry);
+      rows.append(row);
+      updateRemove();
+    }
+    function updateRemove() { entries.forEach(entry => { entry.remove.disabled = entries.length === 1; }); }
+    const update = () => {
+      custom.hidden = app.value !== "custom";
+      adminCheck.hidden = !data.devices.find(d => d.mac === device.value)?.admin;
+    };
+    device.addEventListener("change", () => { confirmed.checked = false; update(); });
+    app.addEventListener("change", update);
+    (forward?.service.entries || [undefined]).forEach(addPort);
+    update();
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    modal({ title: forward ? "Edit port forward" : "New port forward",
+      body: h("div", { class: "grid" }, error, firewallField("Name", name), firewallField("Device", device),
+        firewallField("App or port", app), custom, firewallField("Public port (optional)", publicPort),
+        h("div", { class: "muted small" }, "Leave blank to use the device ports. A custom public port needs a single device port."),
+        adminCheck, h("label", { class: "switch" }, enabled, "Enabled")),
+      foot: close => [firewallButton("Save port forward", async ev => {
+        const button = ev.currentTarget;
+        button.disabled = true;
+        try {
+          if (!name.value.trim() || !device.value) throw new Error("Enter a name and choose a reserved device.");
+          if (!publicPort.validity.valid) throw new Error("Enter a public port from 1 to 65535.");
+          const service = app.value === "custom" ? { type: "custom", entries: entries.map(entry => entry.value()) }
+            : { type: "serviceObject", serviceId: app.value };
+          await change("save", { forward: { ...(forward?.id ? { id: forward.id } : {}), name: name.value, device: device.value,
+            service, enabled: enabled.checked, confirmAdmin: !adminCheck.hidden && confirmed.checked,
+            externalPort: publicPort.value === "" ? null : publicPort.valueAsNumber } });
+          close();
+        } catch (e) {
+          error.hidden = false; error.textContent = e.message; button.disabled = false;
+        }
+      }, { class: "btn btn-primary" }), firewallButton("Cancel", close)],
+    });
+    name.focus();
+  }
+  async function act(operation, fields) {
+    try { await change(operation, fields); }
+    catch (error) { toast(error.message, true); }
+  }
+  function draw() {
+    const focus = data.devices.find(d => encodeURIComponent(d.mac) === encodedDevice);
+    const items = data.forwards.filter(f => !focus || f.device === focus.mac);
+    const rows = items.map(f => {
+      const target = data.devices.find(d => d.mac === f.device);
+      const ports = f.mappings.map(m => `${m.publicPort}/${m.proto}${m.publicPort !== m.devicePort ? ` to ${m.devicePort}` : ""}`).join(", ");
+      const details = h("span", {}, f.enabled ? "Enabled" : "Disabled",
+        f.pending ? h("span", { class: "muted small" }, " · Pending apply") : null);
+      const actions = h("div", { class: "firewall-row-actions" },
+        firewallButton("Edit", () => edit(f), { "aria-label": `Edit ${f.name}` }),
+        firewallButton(f.enabled ? "Disable" : "Enable", () => act("save", { forward: { ...f, enabled: !f.enabled } }),
+          { "aria-label": `${f.enabled ? "Disable" : "Enable"} ${f.name}` }),
+        firewallButton("Delete", async () => {
+          if (await confirmDialog(`Delete ${f.name}?`, "The public ports close when pending changes are applied.", "Delete port forward", true))
+            act("delete", { id: f.id });
+        }, { "aria-label": `Delete ${f.name}` }));
+      return advanced ? h("tr", {}, h("td", {}, f.name), h("td", {}, target.name, h("div", { class: "mono small muted" }, target.ip)),
+        h("td", {}, ports), h("td", {}, details), h("td", {}, actions))
+        : h("li", {}, h("div", {}, h("strong", {}, f.name), h("div", { class: "muted small" }, `${target.name} · ${ports}`), details), actions);
+    });
+    const conflict = data.conflict;
+    root.replaceChildren(card("Port forwards", firewallButton("Add port forward", () => edit(null, focus?.mac)),
+      focus ? h("p", {}, focus.name, " · ", h("a", { href: "#firewall/forwarding" }, "Show all port forwards")) : null,
+      conflict ? h("div", { class: "alert alert-warn" }, h("p", {}, conflict.error),
+        firewallButton("Resolve UPnP conflict", () => portForwardConflictDialog(conflict.error, conflict.lease))) : null,
+      !rows.length ? h("div", { class: "empty" }, "No manual port forwards.")
+        : advanced ? h("div", { class: "table-wrap" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Name", "Device", "Public ports", "State", "Actions"].map(label => h("th", {}, label)))),
+          h("tbody", {}, rows))) : h("ul", { class: "list port-forward-list" }, rows)));
+  }
+  root.append(h("div", { class: "loading" }, "Loading port forwards..."));
+  load();
+  return load;
 }
 
 function firewallPolicyEditor(root, data, advanced, encodedDevice) {
@@ -368,34 +507,6 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       cards.length ? h("div", { class: "reach-grid" }, cards) : h("div", { class: "card empty" }, "No rules name a device yet."));
   }
 
-  // Basic: UPnP at a glance, managed under UPnP & Port Forwarding
-  function upnpCard() {
-    const body = h("div", { class: "grid" }, h("div", { class: "loading" }, "Loading UPnP…"));
-    const toggle = h("label", { class: "switch small" }, h("input", { type: "checkbox", onchange: event =>
-      api("settings-set", "--upnp", event.target.checked ? "on" : "off")
-        .then(() => { refreshPending(); toast(`UPnP ${event.target.checked ? "on" : "off"}: apply to keep it`); })
-        .catch(error => { event.target.checked = !event.target.checked; toast(error.message, true); }) }), "Automatic");
-    // A misbehaving device: close its port now and keep it from opening more (named devices)
-    const closeAndBlock = m => confirmDialog(m.device ? `Close and block ${m.device}?` : `Close ${m.ext_port}/${m.proto.toLowerCase()}?`,
-      m.device ? `Closes its open ports now and stops it opening new ones once you apply.` : "Closes this port now. It can be opened again.",
-      m.device ? "Close and block" : "Close", true).then(ok => ok && (m.device ? api("upnp-block", JSON.stringify({ device: m.device }))
-        : api("upnp-close", m.proto, String(m.ext_port))).then(() => { refreshPending(); load(); toast(m.device ? `${m.device} blocked` : "Port closed"); })
-      .catch(error => toast(error.message, true)));
-    const load = () => api("upnp").then(r => { toggle.firstChild.checked = r.enabled; body.replaceChildren(
-      h("div", { class: "muted small" }, r.enabled ? "Devices open ports themselves. Block any that misbehave." : "UPnP is off."),
-      r.mappings.length ? h("ul", { class: "list" }, r.mappings.slice(0, 4).map(m => h("li", {},
-        h("span", {}, m.device || "Unnamed device", h("div", { class: "mono small muted" }, `${m.ext_port}/${m.proto.toLowerCase()}`)),
-        m.blocked ? h("span", { class: "badge paused" }, "blocked") : h("button", { type: "button", class: "btn btn-sm btn-danger-outline",
-          onclick: () => closeAndBlock(m) }, m.device ? "Close and block" : "Close"))))
-        : h("div", { class: "muted small" }, "No open ports right now."),
-      h("div", { class: "small" }, h("span", { class: "muted" }, "Blocked: "),
-        [...r.blockedDevices, ...r.blockedPorts.map(p => `port ${p}`)].join(", ") || "nothing"),
-      h("a", { href: "#firewall/forwarding" }, "Manage UPnP & port forwarding")); })
-      .catch(error => body.replaceChildren(h("div", { class: "alert alert-bad" }, error.message)));
-    load();
-    return card("UPnP", toggle, body);
-  }
-
   function deviceSummary() {
     const select = firewallSelect([["", "Pick a device…"], ...data.devices.map(d => [d.mac, d.name])], deviceId,
       event => { location.hash = event.target.value ? firewallDeviceLink(event.target.value) : "#firewall"; });
@@ -491,7 +602,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     if (advanced && focus) root.replaceChildren(deviceSummary(), ruleTable());
     else if (advanced) root.replaceChildren(h("div", { class: "grid firewall-advanced" }, ruleTable(), serviceList()));
     else if (focus) root.replaceChildren(quickRule(), deviceSummary());
-    else root.replaceChildren(h("div", { class: "firewall-basic" }, h("div", { class: "grid" }, quickRule(), reachCards()), upnpCard()));
+    else root.replaceChildren(quickRule(), reachCards());
   }
   draw();
 }

@@ -67,7 +67,7 @@
   let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
   const firewallCatalog = (() => { const x = new XMLHttpRequest(); x.open("GET", "../firewall-catalog.json", false); x.send(); return JSON.parse(x.responseText); })();
   const selector = (type, id) => ({ type, ids: id ? [id] : [] });
-  let firewallDraft = { services: [], rules: [
+  let firewallDraft = { services: [], portForwards: [], rules: [
     { id: "media-access", name: "Allow Jellyfin", action: "allow", enabled: true, log: false,
       source: selector("group", "tv"), destination: selector("device", devices[0].mac), service: { type: "serviceObject", serviceId: "jellyfin" } },
     { id: "iot-egress", name: "Block IoT egress", action: "block", enabled: true, log: false,
@@ -75,6 +75,65 @@
   ] };
   let firewallApplied = structuredClone(firewallDraft);
   let firewallActive = firewallApplied, firewallRevision = 0, firewallNextId = 0;
+  const forwardServices = () => [...firewallCatalog.services, ...firewallDraft.services];
+  const forwardDevices = () => devices.flatMap(d => {
+    const network = networks.find(n => n.name === d.vlan && n.role !== "mgmt");
+    return d.ip && network ? [{ mac: d.mac, name: d.name, ip: d.ip, label: network.label, admin: access(network).admin }] : [];
+  });
+  function forwardMappings(f) {
+    const d = forwardDevices().find(d => d.mac === f.device);
+    const entries = f.service.type === "custom" ? f.service.entries :
+      forwardServices().find(s => s.id === f.service.serviceId)?.entries;
+    return (entries || []).flatMap(e => (e.proto === "both" ? ["tcp", "udp"] : [e.proto]).map(proto =>
+      ({ proto, publicPort: f.externalPort ?? Number(e.ports), devicePort: Number(e.ports), ip: d?.ip })));
+  }
+  function forwardConflict() {
+    for (const f of firewallDraft.portForwards.filter(f => f.enabled)) {
+      const lease = upnpMaps.find(lease => forwardMappings(f).some(m => m.publicPort === lease.ext_port));
+      if (lease) return { error: `UPnP lease ${lease.proto} ${lease.ext_port} to ${lease.ip}:${lease.int_port} holds the public port for ${f.name}`, lease };
+    }
+    return null;
+  }
+  function portForwardsView() {
+    return { ok: true, revision: firewallRevision, services: forwardServices(), devices: forwardDevices(), conflict: forwardConflict(),
+      forwards: firewallDraft.portForwards.map(f => ({ ...f, mappings: forwardMappings(f),
+        pending: JSON.stringify(f) !== JSON.stringify(firewallActive.portForwards.find(a => a.id === f.id)) })) };
+  }
+  function editPortForward({ revision, operation, forward, id }) {
+    const fail = error => ({ ok: false, error });
+    if (["running", "confirm"].includes(apply.state)) return fail("Finish applying changes before editing port forwards.");
+    if (revision !== firewallRevision) return fail("Port forward settings changed. Reload before editing.");
+    const list = firewallDraft.portForwards;
+    if (operation === "save") {
+      const { name, device, service, externalPort, enabled, confirmAdmin } = forward;
+      const target = forwardDevices().find(d => d.mac === device);
+      if (!target || !name.trim()) return fail("Enter a name and choose a reserved device.");
+      if (target.admin && !confirmAdmin) return fail("Confirm forwarding to this admin device.");
+      if (forward.id && !list.some(f => f.id === forward.id)) return fail("No such forward.");
+      id = forward.id || `port-forward-${++firewallNextId}`;
+      const item = { id, name: name.trim(), device, service, enabled };
+      if (externalPort != null) item.externalPort = externalPort;
+      if (confirmAdmin) item.confirmAdmin = true;
+      const mappings = forwardMappings(item);
+      if (!mappings.length || mappings.some(m => !Number.isInteger(m.devicePort) || m.devicePort < 1 || m.devicePort > 65535))
+        return fail("Choose individual device ports from 1 to 65535.");
+      if (externalPort != null && (new Set(mappings.map(m => m.devicePort)).size !== 1 ||
+          !Number.isInteger(externalPort) || externalPort < 1 || externalPort > 65535))
+        return fail("A custom public port requires a single device port.");
+      const ports = mappings.map(m => m.publicPort);
+      const reserved = [22, 53, 67, 68, 80, 123, 443, 631, 5000, 5353, 9090, 41641];
+      if (ports.some(port => reserved.includes(port))) return fail("That public port is reserved by the router.");
+      const other = list.find(f => f.id !== id && f.enabled && forwardMappings(f).some(m => ports.includes(m.publicPort)));
+      if (enabled && other) return fail(`That public port is already used by ${other.name}.`);
+      const index = list.findIndex(f => f.id === id);
+      if (index < 0) list.push(item); else list[index] = item;
+    } else if (operation === "delete") {
+      if (!list.some(f => f.id === id)) return fail("No such forward.");
+      firewallDraft.portForwards = list.filter(f => f.id !== id);
+    } else return fail("Unknown port forward operation.");
+    firewallRevision++;
+    return portForwardsView();
+  }
   function firewallView() {
     return { revision: firewallRevision, groups: firewallCatalog.groups, networks: networks.map(netView),
       devices: devices.filter(d => d.ip).map(d => ({ mac: d.mac, name: d.name, vlan: d.vlan, groups: d.media ? ["tv"] : [] })),
@@ -115,6 +174,7 @@
       }
       case "delete-service":
         if (rules.some(r => r.service.serviceId === id)) return fail("Remove this service from its firewall rules before deleting it.");
+        if (firewallDraft.portForwards.some(f => f.service.serviceId === id)) return fail("Remove this app from its port forwards first.");
         firewallDraft.services = services.filter(s => s.id !== id);
         break;
       default:
@@ -125,7 +185,7 @@
   }
   function firewallChanges() {
     const changes = [];
-    for (const [collection, label] of [["services", "app or port"], ["rules", "firewall rule"]]) {
+    for (const [collection, label] of [["services", "app or port"], ["rules", "firewall rule"], ["portForwards", "port forward"]]) {
       const before = new Map(firewallApplied[collection].map(item => [item.id, item]));
       for (const item of firewallDraft[collection]) {
         const old = before.get(item.id);
@@ -462,6 +522,8 @@
       }
       case "firewall-policy": return { ok: true, ...firewallView() };
       case "firewall-policy-set": return editFirewall(JSON.parse(rest[0]));
+      case "port-forwards": return portForwardsView();
+      case "port-forward-set": return editPortForward(JSON.parse(rest[0]));
       case "networks": return { ok: true, networks: networks.map(netView), roles: CAT.roles, access: CAT.access, wanVlan: 10, dns: dnsSettings() };
       case "network-set": {
         const d = JSON.parse(rest[0]), from = d.from || d.name, old = networks.find(n => n.name === from);
@@ -707,6 +769,7 @@
       case "discard": resetFirewallDraft(); dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
       case "apply-start":
         if (["running", "confirm"].includes(apply.state)) return { ok: false, error: "Apply already in progress." };
+        if (forwardConflict()) return { ok: false, ...forwardConflict() };
         apply = { state: "running", started: t, changes: changes() };
         setTimeout(() => {
           firewallActive = structuredClone(firewallDraft);
@@ -879,7 +942,7 @@
         const why = m => { const bd = (upnp.blockedDevices || []).find(n => ipName[m.ip] === n); if (bd) return `device ${bd} is blocked`;
           const bp = (upnp.blockedPorts || []).find(p_ => { const [lo, hi] = p_.split("-").map(Number); return m.ext_port >= lo && m.ext_port <= (hi || lo); }); return bp ? `port ${bp} is blocked` : null; };
         return { ok: true, enabled: upnp.enabled, blockedDevices: upnp.blockedDevices || [], blockedPorts: upnp.blockedPorts || [],
-          networks: networks.filter(n => access(n).upnp).map(n => n.name),
+          networks: networks.filter(n => n.role !== "mgmt" && access(n).upnp).map(n => n.name),
           mappings: upnp.enabled ? upnpMaps.map(m => ({ ...m, device: ipName[m.ip] || null, blocked: why(m) })) : [] };
       }
       case "upnp-clear": { const n = upnpMaps.length; upnpMaps = []; return { ok: true, removed: n }; }

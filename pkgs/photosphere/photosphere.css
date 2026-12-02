@@ -431,6 +431,7 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .firewall-reorder, .firewall-row-actions { display: flex; gap: 4px; }
 .firewall-drag { cursor: grab; }
 .firewall-service-list li { flex-wrap: wrap; }
+.port-forward-list li, .port-forward-list .firewall-row-actions { flex-wrap: wrap; }
 @media (max-width: 1200px) {
   .firewall-advanced { grid-template-columns: minmax(0, 1fr); }
 }
@@ -442,8 +443,6 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 }
 
 /* Firewall Basic: rule builder, reach cards, UPnP side card */
-.firewall-basic { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 20px; align-items: start; }
-@media (max-width: 1000px) { .firewall-basic { grid-template-columns: minmax(0, 1fr); } }
 .firewall-field-label { font-weight: inherit; }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; align-self: start; }
 .segmented button { min-height: 36px; padding: 0 16px; border: 0; background: var(--card); color: var(--text); font: inherit; cursor: pointer; }

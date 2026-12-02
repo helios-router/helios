@@ -167,7 +167,16 @@ let
   caddyUid = let u = config.users.users.caddy.uid or null; in if u != null then u else config.ids.uids.caddy;
   rescueNet = "${lib.concatStringsSep "." (lib.take 3 (lib.splitString "." rescue))}.0/24";
   # Networks whose devices may open ports with UPnP / NAT-PMP (voyager.nix)
-  upnpNets = lib.optionals ((cfg.state.upnp or { }).enabled or true) (where (a: a.upnp));
+  upnpNets = lib.optionals ((cfg.state.upnp or { }).enabled or true)
+    (builtins.filter (n: I.byName.${n}.role != "mgmt") (where (a: a.upnp)));
+  # Keep manual NAT distinguishable even after its rule is removed. A label
+  # survives the usual forward-chain reset of the connection mark.
+  manualLabel = "0x1";
+  manualFwd = map (m: fwd "wan" m.network
+    "ct label & ${manualLabel} == ${manualLabel} ct status dnat ip daddr ${m.ip} ${m.proto} dport ${toString m.devicePort} ct original proto-dst ${toString m.publicPort}"
+    "manual port forward") I.manualMappings;
+  manualNat = lines (map (m: ''iifname "wan" meta nfproto ipv4 fib daddr type local ${m.proto} dport ${toString m.publicPort} ct label set ${manualLabel} dnat ip to ${m.ip}:${toString m.devicePort}'') I.manualMappings);
+  reservedForward = "meta nfproto ipv4 meta l4proto { tcp, udp } ct status dnat ct original proto-dst ${set (map toString I.manualPublicPorts)}";
   sw = cfg.solarWind;
   trapPorts = lib.concatMapStringsSep ", " toString ([ 22 23 80 443 2222 8080 8090 9090 ] ++ map (tier: tier.web) (builtins.attrValues I.adguardTiers)
     ++ lib.mapAttrsToList (_: ports: ports.web) (lib.filterAttrs (_: ports: ports ? web) dnsNetworkPorts) ++ lib.optional (I.on "notifications") sw.port);
@@ -192,7 +201,7 @@ let
     ++ mediaFwd ++ castFwd
     # Internet access; anything not allowed above never crosses networks
     ++ map (n: fwd n "wan" "" "internet") internet;
-  allFwd = quarantineFwd ++ builtins.filter (r: r.tag != null) userFwd ++ forwardRules;
+  allFwd = quarantineFwd ++ builtins.filter (r: r.tag != null) userFwd ++ manualFwd ++ forwardRules;
   fwdTags = lib.unique (map (r: r.tag) allFwd);
   # An ICMP error about a connection travels its path, either way
   fwdRelated = lib.unique (lib.concatMap (r: [ ''${r.tag} . "${r.oif}" . "${r.iif}"'' ''${r.tag} . "${r.iif}" . "${r.oif}"'' ])
@@ -337,6 +346,12 @@ in
           # change (reach, internet, quarantine, a port forward, remote access)
           # applies to connections that are already open, in both directions.
           ct state invalid drop
+          # A dynamic mapping obtained during Apply cannot use a reserved
+          # public port, including replies carrying an older UPnP tag.
+          ${lib.optionalString (I.manualPublicPorts != [ ]) ''
+          iifname "wan" ct direction original ${reservedForward} jump manual_port_owner
+          oifname "wan" ct direction reply ${reservedForward} jump manual_port_owner
+          ''}
           # ICMP errors about a connection only along that connection's path: a
           # forged one quoting another network's connection doesn't cross over
           ${lib.optionalString (fwdRelated != [ ]) "ct state related ct mark . iifname . oifname ${set fwdRelated} accept"}
@@ -363,12 +378,26 @@ in
           ${onDevices "udp dport 2408 reject"}
 
           ${render userFwd}
+          ${render manualFwd}
+          iifname "wan" ct label & ${manualLabel} == ${manualLabel} drop
           ${render forwardRules}
         }
+        ${lib.optionalString (I.manualPublicPorts != [ ]) ''
+        chain manual_port_owner {
+          ct label & ${manualLabel} == ${manualLabel} return
+          drop
+        }
+        ''}
       }
 
       table inet heliopause-nat {
         set known_macs { type ether_addr; ${macElems} }
+        ${lib.optionalString (I.manualMappings != [ ]) ''
+        chain manual_prerouting {
+          type nat hook prerouting priority dstnat - 10;
+          ${manualNat}
+        }
+        ''}
         chain prerouting {
           type nat hook prerouting priority dstnat;
           # Device DNS tiers first, then published VLAN ports (client addresses preserved, tier listeners reused).

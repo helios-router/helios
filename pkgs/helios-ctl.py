@@ -313,7 +313,7 @@ def load_state():
 
 def save_state(s):
     require_idle_apply()
-    firewall_validate(s)
+    port_forwards_validate(s, firewall_validate(s))
     s["devices"].sort(key=lambda d: (list(VLANS).index(d["vlan"]) if d["vlan"] in VLANS else 99,
                                      ipaddress.ip_address(d["ip"]) if d.get("ip") else ipaddress.ip_address("0.0.0.0")))
     write_json(STATE, s)
@@ -398,6 +398,12 @@ def describe_change(old, new):
             msgs.append(f"Edit DNS tier {tier}")
     msgs += describe_services(old, new)
     msgs += describe_firewall(old, new)
+    before = {f["id"]: f for f in port_forward_records(old)}
+    for f in port_forward_records(new):
+        prior = before.pop(f["id"], None)
+        if prior != f:
+            msgs.append(f"{'Edit' if prior else 'Add'} port forward {f['name']}")
+    msgs.extend(f"Remove port forward {f['name']}" for f in before.values())
     return msgs
 
 
@@ -578,6 +584,8 @@ def cmd_device_set(a):
             ip = next_free_ip(s, vlan, exclude_mac=mac)
         if any(x.get("ip") == ip for x in others):
             fail(f"IP {ip} is already reserved")
+        if old and (old["vlan"], old.get("ip")) != (vlan, ip):
+            require_unused_port_forward_target(s, mac)
         new = {
             "mac": mac, "name": name, "vlan": vlan, "ip": ip, "profile": profile,
             "blocked": bool(d.get("blocked", (old or {}).get("blocked", False))),
@@ -642,6 +650,7 @@ def cmd_device_remove(a):
         gone = next((x for x in s["devices"] if x["mac"].lower() == mac), None)
         if gone is None:
             fail("no such device")
+        require_unused_port_forward_target(s, mac)
         require_unused_firewall_reference(s, "device", mac)
         s["devices"] = [x for x in s["devices"] if x["mac"].lower() != mac]
         for x in s["devices"]:
@@ -797,6 +806,10 @@ def cmd_network_set(a):
         if not any(resolve_access(n).get("admin") for n in others + [new]):
             fail("at least one network must keep admin access, or you'd lock yourself out")
         if old is not None:
+            if (old_name, old["vlan"], old["prefix"]) != (name, vlan, prefix):
+                for dev in s["devices"]:
+                    if dev.get("vlan") == old_name:
+                        require_unused_port_forward_target(s, dev["mac"].lower())
             # Renamed: follow the name everywhere. Renumbered: move fixed IPs, keeping the host part.
             for dev in s["devices"]:
                 if dev.get("vlan") == old_name:
@@ -1120,7 +1133,8 @@ def firewall_validate(state):
 
 
 def firewall_revision(state):
-    payload = [state.get("firewall", {}), state["devices"], state.get("networks", [])]
+    payload = [state.get("firewall", {}), state["devices"], state.get("networks", []),
+               state.get("portForwards", []), state.get("heliosphere", {})]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -1178,6 +1192,10 @@ def require_unused_firewall_reference(state, kind, identifier):
     names = [rule["name"] for rule in firewall_data(state)["rules"] if matches(rule)]
     if names:
         fail(f"remove this {kind} from its firewall rules first: {', '.join(names[:5])}")
+    if kind == "service":
+        forwards = [f["name"] for f in port_forward_records(state) if f["service"].get("serviceId") == identifier]
+        if forwards:
+            fail(f"remove this app or port from its port forwards first: {', '.join(forwards[:5])}")
     if kind == "group":
         members = [device["name"] for device in state["devices"] if identifier in device.get("groups", [])]
         if members:
@@ -1309,6 +1327,192 @@ def cmd_firewall_media_migration(a):
     out({"ok": True, "revision": revision, "services": services, "rules": rules, "staged": a.revision is not None})
 
 
+# ------------------------------------------------------- manual port forwards
+def port_forward_records(state):
+    return firewall_list(state.get("portForwards", []), "port forwards", 64)
+
+
+def port_forward_reserved(state):
+    ports = HS_RESERVED_PORTS | set(CFG.get("portForwardReservedPorts", []))
+    ingress = hs_resolve(state)["ingress"]
+    for method, keys in (("wireguard", ("port",)), ("openvpn", ("port",)), ("proxy", ("socksPort", "httpPort"))):
+        if ingress[method]["enabled"]:
+            ports.update(ingress[method][key] for key in keys)
+    return ports
+
+
+def port_forwards_validate(state, policy):
+    records = port_forward_records(state)
+    if not records:
+        return []
+    networks, devices = firewall_targets(state)
+    raw_devices = {d["mac"].lower(): d for d in state["devices"]}
+    services = {s["id"]: s for s in firewall_catalog()["services"] + policy["services"]}
+    reserved = port_forward_reserved(state)
+    seen, occupied, result = set(), {}, []
+    for raw in records:
+        forward = firewall_object(raw, "port forward")
+        key, name = forward["id"], forward["name"]
+        if key in seen:
+            fail("port forward IDs must be unique")
+        seen.add(key)
+        mac = raw.get("device")
+        if not isinstance(mac, str) or not MAC_RE.fullmatch(mac):
+            fail(f"{name}: choose a reserved IPv4 device by MAC")
+        if sum(d["mac"].lower() == mac for d in state["devices"]) > 1:
+            fail(f"{name}: the device MAC must have a unique reservation")
+        device = devices.get(mac)
+        if not device:
+            if network_access(state, raw_devices.get(mac, {}).get("vlan")):
+                vlan = raw_devices[mac]["vlan"]
+                if vlan not in networks:
+                    fail(f"{name}: port forwards cannot target the management network")
+            fail(f"{name}: choose a device with a valid IPv4 reservation")
+        if device["ip"].endswith(".1"):
+            fail(f"{name}: the router's address cannot be a port forward target")
+        if sum(d.get("ip") == device["ip"] for d in state["devices"]) > 1:
+            fail(f"{name}: the target IPv4 address must have a unique reservation")
+        enabled, confirmed = raw.get("enabled"), raw.get("confirmAdmin", False)
+        if type(enabled) is not bool or type(confirmed) is not bool:
+            fail(f"{name}: enabled and confirmAdmin must be booleans")
+        if resolve_access(networks[device["vlan"]]).get("admin") and not confirmed:
+            fail(f"{name}: explicitly confirm forwarding to a device on an admin network")
+        service = raw.get("service")
+        if not isinstance(service, dict):
+            fail(f"{name}: choose an app or port")
+        if service.get("type") == "serviceObject":
+            service_id = firewall_id(service.get("serviceId"), "app or port")
+            if service_id not in services:
+                fail(f"{name}: unknown app or port")
+            entries = services[service_id]["entries"]
+            service = {"type": "serviceObject", "serviceId": service_id}
+        elif service.get("type") == "custom":
+            entries = firewall_entries(service.get("entries"))
+            service = {"type": "custom", "entries": entries}
+        else:
+            fail(f"{name}: choose an app or specific ports")
+        if any("-" in e["ports"] for e in entries):
+            fail(f"{name}: port forwards require individual ports")
+        internal = {int(e["ports"]) for e in entries}
+        external = raw.get("externalPort")
+        if external is not None:
+            if type(external) is not int or not 1 <= external <= 65535:
+                fail(f"{name}: public port must be a whole number from 1 to 65535")
+            if len(internal) != 1:
+                fail(f"{name}: a custom public port requires a single device port")
+
+        pairs = {(proto, int(e["ports"])) for e in entries
+                 for proto in (("tcp", "udp") if e["proto"] == "both" else (e["proto"],))}
+        mappings = []
+        for proto, port in sorted(pairs, key=lambda pair: (pair[1], pair[0])):
+            public = external if external is not None else port
+            if public in reserved:
+                fail(f"{name}: public port {public} is reserved by the router or Remote access")
+            if enabled and public in occupied and occupied[public] != key:
+                other = next(f["name"] for f, _ in result if f["id"] == occupied[public])
+                fail(f"{name}: public port {public} is already used by {other}")
+            if enabled:
+                occupied[public] = key
+            mappings.append({"proto": proto, "publicPort": public, "devicePort": port,
+                             "ip": device["ip"], "network": device["vlan"]})
+        forward.update(device=mac, enabled=enabled, service=service)
+        if external is not None:
+            forward["externalPort"] = external
+        if confirmed:
+            forward["confirmAdmin"] = True
+        result.append((forward, mappings))
+    return result
+
+
+def port_forward_conflict(forwards):
+    ports = {m["publicPort"]: f["name"] for f, mappings in forwards if f["enabled"] for m in mappings}
+    for lease in parse_upnp():
+        if lease["ext_port"] in ports and (lease["expires"] is None or lease["expires"] > now()):
+            message = (f"UPnP lease {lease['proto']} {lease['ext_port']} to {lease['ip']}:{lease['int_port']}"
+                       f" holds the public port for {ports[lease['ext_port']]}")
+            return {"error": message, "lease": lease}
+    return None
+
+
+def port_forward_check_listeners(forwards):
+    ports = {m["publicPort"] for f, mappings in forwards if f["enabled"] for m in mappings}
+    if not ports:
+        return
+    current = run(["ss", "-H", "-lntu"])
+    if current.returncode:
+        fail("could not check the router's listening ports")
+    for line in current.stdout.splitlines():
+        columns = line.split()
+        if len(columns) >= 5:
+            port = columns[4].rsplit(":", 1)[-1]
+            if port.isascii() and port.isdigit() and int(port) in ports:
+                fail(f"public port {port} is already listening on the router")
+
+
+def require_unused_port_forward_target(state, mac):
+    names = [f["name"] for f in port_forward_records(state) if f["device"] == mac]
+    if names:
+        fail(f"remove this device from its port forwards first: {', '.join(names[:5])}")
+
+
+def port_forward_view(state, forwards):
+    networks, devices = firewall_targets(state)
+    applied = {entry["id"]: entry for entry in CFG.get("portForwardsApplied", [])}
+    return {
+        "revision": firewall_revision(state),
+        "forwards": [{**f, "mappings": mappings, "pending": applied.get(f["id"]) != {**f, "mappings": mappings}}
+                     for f, mappings in forwards],
+        "devices": [{"mac": mac, "name": d["name"], "ip": d["ip"], "label": networks[d["vlan"]].get("label") or d["vlan"],
+                     "admin": bool(resolve_access(networks[d["vlan"]]).get("admin"))}
+                    for mac, d in devices.items() if not d["ip"].endswith(".1")],
+        "services": firewall_catalog()["services"] + firewall_data(state)["services"],
+        "conflict": port_forward_conflict(forwards),
+    }
+
+
+def cmd_port_forwards(a):
+    state = load_state()
+    out({"ok": True, **port_forward_view(state, port_forwards_validate(state, firewall_validate(state)))})
+
+
+def cmd_port_forward_set(a):
+    request = parse_json_arg(a.json)
+    with Lock():
+        require_idle_apply()
+        state = load_state()
+        if request.get("revision") != firewall_revision(state):
+            fail("port forward settings changed; reload before editing")
+        records = {entry["id"]: entry for entry in port_forward_records(state)}
+        operation = request.get("operation")
+        if operation == "save":
+            raw = request.get("forward")
+            if not isinstance(raw, dict):
+                fail("expected a port forward object")
+            if "id" in raw:
+                key = firewall_id(raw["id"], "port forward")
+                if key not in records:
+                    fail("no port forward with that ID")
+            else:
+                key = f"forward-{secrets.token_hex(8)}"
+            records[key] = {**raw, "id": key}
+        elif operation == "delete":
+            key = firewall_id(request.get("id"), "port forward")
+            if key not in records:
+                fail("no port forward with that ID")
+            del records[key]
+        else:
+            fail("unknown port forward operation")
+        state["portForwards"] = list(records.values())
+        validated = port_forwards_validate(state, firewall_validate(state))
+        if validated:
+            state["portForwards"] = [forward for forward, _ in validated]
+        else:
+            state.pop("portForwards")
+        save_state(state)
+        view = port_forward_view(state, validated)
+    out({"ok": True, **view})
+
+
 # ---------------------------------------------------------------- apply
 def set_apply(**kw):
     st = read_json(APPLY_STATUS, {}) or {}
@@ -1333,7 +1537,12 @@ def cmd_apply_start(a):
         if not state_dirty():
             fail("nothing to apply")
         state = load_state()
-        firewall_validate(state)
+        forwards = port_forwards_validate(state, firewall_validate(state))
+        conflict = port_forward_conflict(forwards)
+        if conflict:
+            out({"ok": False, **conflict})
+            return
+        port_forward_check_listeners(forwards)
         tiers = configured_dns_tiers(state)
         stale = sorted(d["name"] for d in state["devices"] if d.get("dnsTier") is not None and d["dnsTier"] not in tiers)
         if stale:
@@ -3035,7 +3244,8 @@ def cmd_upnp(a):
         m["blocked"] = upnp_blocked(s, m)
     out({"ok": True, "enabled": s["upnp"]["enabled"], "mappings": maps,
          "blockedDevices": s["upnp"].get("blockedDevices", []), "blockedPorts": s["upnp"].get("blockedPorts", []),
-         "networks": [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", [])) if resolve_access(n).get("upnp")]})
+         "networks": [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", []))
+                      if n.get("role") != "mgmt" and resolve_access(n).get("upnp")]})
 
 
 def cmd_upnp_clear(a):
@@ -5848,6 +6058,10 @@ def main():
     x.add_argument("--upnp", choices=["on", "off"])
     x.set_defaults(fn=cmd_settings_set)
     sub.add_parser("firewall-policy").set_defaults(fn=cmd_firewall_policy)
+    sub.add_parser("port-forwards").set_defaults(fn=cmd_port_forwards)
+    x = sub.add_parser("port-forward-set")
+    x.add_argument("json")
+    x.set_defaults(fn=cmd_port_forward_set)
     x = sub.add_parser("firewall-policy-set")
     x.add_argument("json")
     x.set_defaults(fn=cmd_firewall_policy_set)

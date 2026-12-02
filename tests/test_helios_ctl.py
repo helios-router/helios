@@ -227,6 +227,68 @@ class HeliosCtl(unittest.TestCase):
             **rule, "source": {"type": "network", "ids": ["mgmt"]}, "destination": {"type": "wan", "ids": []}})["error"])
         self.assertEqual(self.helios("firewall-policy")["rules"], [])
 
+    def test_port_forward_staging_checks_references_and_reservations(self):
+        def edit(operation="save", revision=None, ok=True, **fields):
+            revision = self.helios("port-forwards")["revision"] if revision is None else revision
+            return self.helios("port-forward-set", json.dumps({"operation": operation, "revision": revision, **fields}), ok=ok)
+
+        device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
+        self.helios("device-set", json.dumps(device))
+        management = {**device, "mac": "cc:00:00:00:00:09", "name": "switch", "vlan": "mgmt"}
+        self.helios("device-set", json.dumps(management))
+        app = self.firewall_edit("save-service", service={"name": "Local test", "entries": [{"proto": "both", "ports": "7451"}]})
+        forward = {"name": "Test console", "service": {"type": "serviceObject", "serviceId": app["id"]},
+                   "device": device["mac"], "enabled": True, "externalPort": 17450}
+        for changed, reason in (
+            ({"device": management["mac"], "confirmAdmin": True}, "management network"),
+            ({"device": "11:22:33:44:55:66"}, "explicitly confirm"),
+            ({"device": "cc:00:00:00:00:01"}, "valid IPv4 reservation"),
+            ({"externalPort": 9090}, "reserved"),
+            ({"externalPort": True}, "whole number"),
+            ({"service": {"type": "custom", "entries": [{"proto": "udp", "ports": "8000-8010"}]}}, "individual ports"),
+            ({"service": {"type": "serviceObject", "serviceId": "jellyfin"}}, "single device port"),
+        ):
+            self.assertIn(reason, edit(forward={**forward, **changed}, ok=False)["error"])
+        revision = self.helios("port-forwards")["revision"]
+        saved, = edit(forward=forward)["forwards"]
+        self.assertEqual([(m["proto"], m["publicPort"], m["devicePort"]) for m in saved["mappings"]],
+                         [("tcp", 17450, 7451), ("udp", 17450, 7451)])
+        self.assertTrue(saved["pending"])
+        self.assertIn("Add port forward Test console", self.helios("pending")["changes"])
+        self.assertIn("reload", edit(forward=forward, revision=revision, ok=False)["error"])
+        self.assertIn("already used", edit(forward={**forward, "name": "Second"}, ok=False)["error"])
+        self.assertIn("Test console", self.helios("device-remove", device["mac"], ok=False)["error"])
+        self.assertIn("Test console", self.helios("device-set", json.dumps({**device, "vlan": "iot"}), ok=False)["error"])
+        self.assertIn("Test console", self.firewall_edit("delete-service", id=app["id"], ok=False)["error"])
+        disabled, = edit(forward={**forward, "id": saved["id"], "enabled": False})["forwards"]
+        self.assertFalse(disabled["enabled"])
+        self.assertEqual(edit(operation="delete", id=saved["id"])["forwards"], [])
+        self.assertNotIn("portForwards", load_json(os.path.join(self.cfg, "state.json")))
+
+    def test_port_forward_apply_preflight_blocks_upnp_and_live_listener(self):
+        device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
+        self.helios("device-set", json.dumps(device))
+        forward = {"name": "Test console", "device": device["mac"], "enabled": True, "externalPort": 17450,
+                   "service": {"type": "custom", "entries": [{"proto": "tcp", "ports": "7451"}]}}
+        self.helios("port-forward-set", json.dumps({"operation": "save", "forward": forward,
+                                                  "revision": self.helios("port-forwards")["revision"]}))
+        leases = os.path.join(self.fake, "run", "miniupnpd.leases")
+        write_file(leases, "UDP:17450:10.30.0.101:7453:0:Conflict fixture\n")
+        conflict = self.helios("apply-start", ok=False)
+        self.assertIn("UPnP lease UDP 17450", conflict["error"])
+        self.assertEqual(conflict["lease"]["ip"], "10.30.0.101")
+        self.assertEqual(self.helios("apply-status")["apply"], {})
+        self.assertEqual(self.helios("upnp-close", "UDP", "17450")["removed"], 1)
+        write_file(leases, "UDP:17450:10.30.0.101:7453:1:Expired fixture\n")
+        self.env["STUB_LISTEN_PORT"] = "17450"
+        self.assertIn("already listening", self.helios("apply-start", ok=False)["error"])
+        self.assertNotIn("nixos-rebuild", self.stub_log())
+        del self.env["STUB_LISTEN_PORT"]
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        self.helios("confirm")
+        self.assertFalse(self.helios("pending")["dirty"])
+
     def test_ordered_firewall_policy_is_staged_and_validates_references(self):
         first = self.helios("firewall-policy")
         self.assertIn("jellyfin", [s["id"] for s in first["services"]])

@@ -467,6 +467,57 @@ def dns(res):
         stop_traffic()
 
 
+def manual_forwards(res):
+    wan = "192.0.2.254"
+    for proto in ("tcp", "udp"):
+        load("manual-forward")
+        srv = Peer("F", "listen", proto, "10.30.0.100", 17451)
+        cli = Peer("isp", "connect", proto, wan, 17450)
+        cli.say("client-before")
+        srv.say("server-before")
+        res[f"manual forward works with UPnP off ({proto})"] = srv.got("client-before") and cli.got("server-before")
+        load("manual-forward-disabled")
+        srv.say("server-after")
+        cli.say("client-after")
+        res[f"disabling manual forward revokes both directions with UPnP on ({proto})"] = (
+            not cli.got("server-after") and not srv.got("client-after"))
+        stop_traffic()
+
+    load("manual-forward")
+    srv = Peer("F", "listen", "udp", "10.30.0.100", 17452)
+    target = Peer("F", "listen", "udp", "10.30.0.100", 17451)
+    Peer("isp", "connect", "udp", wan, 17452).say("other-port")
+    Peer("T", "connect", "udp", wan, 17450).say("hairpin")
+    res["adjacent public port stays closed"] = not srv.got("other-port")
+    res["manual forwards are WAN-only"] = not target.got("hairpin")
+    stop_traffic()
+
+    # Emulate a UPnP DNAT installed while Apply is still building. The
+    # generated daemon configuration separately denies new mappings.
+    def dynamic_mapping():
+        sh("nft add table ip test_upnp")
+        sh("nft 'add chain ip test_upnp prerouting { type nat hook prerouting priority dstnat; }'")
+        sh("""nft 'add rule ip test_upnp prerouting iifname "wan" udp dport 17450 dnat to 10.20.0.100:17452'""")
+
+    load("base")
+    dynamic_mapping()
+    upnp = Peer("T", "listen", "udp", "10.20.0.100", 17452)
+    old = Peer("isp", "connect", "udp", wan, 17450, 21000, "192.0.2.1")
+    old.say("dynamic-before")
+    upnp.say("dynamic-reply")
+    res["a dynamic mapping can use the port before it is reserved"] = upnp.got("dynamic-before") and old.got("dynamic-reply")
+    load("manual-forward-with-upnp")
+    dynamic_mapping()
+    upnp.say("dynamic-after")
+    old.say("dynamic-original-after")
+    res["a stale dynamic mapping loses its reply path after reservation"] = not old.got("dynamic-after")
+    res["a stale dynamic mapping loses its inbound path after reservation"] = not upnp.got("dynamic-original-after")
+    manual = Peer("F", "listen", "udp", "10.30.0.100", 17451)
+    Peer("isp", "connect", "udp", wan, 17450, 21001, "192.0.2.1").say("manual-wins")
+    res["manual DNAT wins over a competing UPnP rule"] = manual.got("manual-wins") and not upnp.got("manual-wins")
+    stop_traffic()
+
+
 def main():
     for name, text in (("peer.py", PEER), ("send_icmp.py", SEND_ICMP), ("sniff.py", SNIFF), ("tier.py", TIER)):
         write_file(os.path.join(TMP, name), text)
@@ -496,6 +547,7 @@ def main():
         pause(res, v6=True)
         related(res)
         dns(res)
+        manual_forwards(res)
         for name, ok in res.items():
             print(f"  [{'ok' if ok else 'FAIL'}] {name}")
             failed |= not ok

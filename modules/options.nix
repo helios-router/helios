@@ -118,6 +118,14 @@ let
   hsPorts = lib.optional remote.wireguard.enabled remote.wireguard.port
     ++ lib.optional remote.openvpn.enabled remote.openvpn.port
     ++ lib.optionals remote.proxy.enabled [ remote.proxy.socksPort remote.proxy.httpPort ];
+  portForwardReservedPorts = lib.unique ([
+    22 23 53 67 68 80 123 443 546 547 631 853 1900 2222 2586 3493 5000 5351 5353 8080 8090 9089 9090 41641
+  ] ++ dnsPorts ++ lib.optional (on "notifications") cfg.solarWind.port
+    ++ config.services.openssh.ports ++ config.networking.firewall.allowedTCPPorts ++ config.networking.firewall.allowedUDPPorts);
+  portForwards = import ./port-forwards.nix {
+    inherit lib state byName;
+    reservedPorts = portForwardReservedPorts ++ hsPorts;
+  };
 in
 {
   imports = [
@@ -339,6 +347,8 @@ in
       upsDevices = builtins.filter (h: h.kind == "ups") hardware;
       # Interface name for a router port: switch-chip ports keep theirs, NICs get p<mac>
       inherit dnsNetworkTiers deviceDnsTiers dnsNetworkPorts dnsTiers adguardTiers dnsResolvers activeProviders dnsUnits;
+      manualMappings = lib.concatMap (f: lib.optionals f.enabled f.mappings) portForwards;
+      manualPublicPorts = lib.unique (map (m: m.publicPort) manualMappings);
       portIface = p: if p.mode == "wan" then "wan"
         else if p.match ? name then p.match.name else "p" + lib.replaceStrings [ ":" ] [ "" ] (macOf p);
       vlanOf = name: byName.${name}.vlan;
@@ -373,6 +383,8 @@ in
       firewallCatalog = lib.importJSON ../pkgs/firewall-catalog.json;
       firewallPolicy = true;
       firewallApplied = state.firewall or { };
+      inherit portForwardReservedPorts;
+      portForwardsApplied = portForwards;
       dns = { networkTiers = dnsNetworkTiers; networkPorts = dnsNetworkPorts; siteNetworkTiers = cfg.dns.networkTiers; tiers = dnsTiers;
         deviceOverrides = true; deviceTiers = lib.listToAttrs (map (d: lib.nameValuePair d.mac d.tier) deviceDnsTiers);
         presets = dnsPresets; resolvers = dnsResolvers; slots = customDnsSlots; reservedPorts = dnsPorts; };

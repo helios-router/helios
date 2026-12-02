@@ -38,6 +38,15 @@ let
       services = [ { id = "test-range"; name = "Test ports"; entries = [ { proto = "both"; ports = "7300-7340"; } ]; } ];
     };
   };
+  forward = {
+    id = "forward-test";
+    name = "Forward test";
+    enabled = true;
+    device = "02:00:00:00:00:30";
+    externalPort = 17450;
+    service = { type = "custom"; entries = [ { proto = "both"; ports = "17451"; } ]; };
+  };
+  forwardSite = f: upnp: (site template.networks devices) // { portForwards = [ f ]; inherit upnp; };
   variants = {
     base = site template.networks devices;
     # family may open connections to iot (iot may not open them to family)
@@ -59,9 +68,21 @@ let
     # family uses Strict; the tablet inherits it, or explicitly picks Default
     dns-network = site familyTier devices;
     dns-network-default = site familyTier (dnsTier { f-tablet = "default"; });
+    manual-forward = forwardSite forward { enabled = false; };
+    manual-forward-with-upnp = forwardSite forward { enabled = true; };
+    manual-forward-disabled = forwardSite (forward // { enabled = false; }) { enabled = true; };
   };
-  ruleset = state: (example.extendModules { modules = [ { helios.state = lib.mkForce state; } ]; }).config.networking.nftables.ruleset;
+  configuration = state: (example.extendModules { modules = [ { helios.state = lib.mkForce state; } ]; }).config;
+  ruleset = state: (configuration state).networking.nftables.ruleset;
+  targetMgmt = (forwardSite forward { enabled = false; }) // { devices = devices ++ [
+    { mac = "02:00:00:00:00:99"; name = "mgmt-switch"; vlan = "mgmt"; ip = "10.99.0.100"; }
+  ]; portForwards = [ (forward // { device = "02:00:00:00:00:99"; confirmAdmin = true; }) ]; };
+  mgmtRejected = !(builtins.tryEval (builtins.stringLength (ruleset targetMgmt))).success;
+  upnpConfig = (configuration variants.manual-forward-with-upnp).services.miniupnpd.appendConfig;
+  reserveBeforeAllow = builtins.match ".*deny 17450 0.0.0.0/0 0-65535.*allow 1024-65535.*" upnpConfig != null;
 in
+assert lib.assertMsg mgmtRejected "manual forwards must reject management targets";
+assert lib.assertMsg reserveBeforeAllow "manual forward ports must be denied before any UPnP allows";
 pkgs.runCommand "heliopause-rulesets" { } (''
   mkdir $out
 '' + lib.concatStrings (lib.mapAttrsToList (name: state: ''

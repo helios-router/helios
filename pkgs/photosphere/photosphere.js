@@ -168,7 +168,7 @@ function apiInput(input, ...args) {
     .then(out => {
       $("#access").hidden = true;
       const data = JSON.parse(out);
-      if (!data.ok) throw new Error(data.error || "helios-ctl failed");
+      if (!data.ok) throw Object.assign(new Error(data.error || "helios-ctl failed"), { lease: data.lease });
       return data;
     }, ex => {
       if (ex && (ex.problem === "access-denied" || ex.problem === "not-authorized")) $("#access").hidden = false;
@@ -377,7 +377,10 @@ $("#pending-discard").addEventListener("click", () => {
     "Discard", true).then(ok => ok && api("discard").then(() => { toast("Pending changes discarded"); refreshPending(); rerender(); }));
 });
 $("#pending-apply").addEventListener("click", () => {
-  api("apply-start").then(() => openApplyModal()).catch(e => toast(e.message, true));
+  api("apply-start").then(() => openApplyModal()).catch(e => {
+    if (e.lease) portForwardConflictDialog(e.message, e.lease);
+    else toast(e.message, true);
+  });
 });
 
 /* ---------------------------------------------------------------- modals */
@@ -750,6 +753,8 @@ function editDevice(d, all, reload, groups, dns) {
       h("button", { class: "btn btn-primary", onclick: () => api("device-set", JSON.stringify(model)).then(r => {
         close(); toast(`${r.device.name} saved as ${r.device.ip} — apply to activate`); reload(); refreshPending();
       }).catch(e => { err.hidden = false; err.textContent = e.message; }) }, d.known ? "Save" : "Save device"),
+      firewallPolicy && d.known && d.ip && netInfo(d.vlan).role !== "mgmt" ?
+        h("a", { class: "btn btn-link", href: portForwardDeviceLink(d.mac), onclick: close }, "Port forwards") : null,
       h("button", { class: "btn btn-link", onclick: close }, "Cancel"),
       h("span", { class: "spacer" }),
       d.known ? h("button", { class: "btn btn-link", style: "color:var(--bad)", onclick: () => api("device-remove", d.mac).then(() => {
@@ -911,11 +916,13 @@ function viewQos(root) {
 }
 
 /* --------------------------------------------------------------- UPnP */
-function viewUpnp(root, advanced) {
+function viewUpnp(root, advanced, onLeaseChange) {
   const host = h("div", { class: "grid" });
   root.append(host);
   let devices = [];
-  const act = (p, okMsg) => p.then(r => { toast(okMsg(r)); refreshPending(); load(); }).catch(e => toast(e.message, true));
+  const act = (p, okMsg) => p.then(r => {
+    toast(okMsg(r)); refreshPending(); load(); onLeaseChange?.();
+  }).catch(e => toast(e.message, true));
   const block = what => confirmDialog(what.device ? `Block ${what.device}?` : `Block port ${what.port}?`,
     what.device ? `${what.device} can't open ports with UPnP or NAT-PMP any more. Ports it has open now close right away; the block itself takes effect when you apply.`
       : `No device can open public port ${what.port} with UPnP or NAT-PMP. If it's open now it closes right away; the block itself takes effect when you apply.`, "Block", true)

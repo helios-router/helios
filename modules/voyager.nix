@@ -46,9 +46,10 @@ let
   # denied before anything is allowed (Photosphere → UPnP)
   upnp = { enabled = true; blockedDevices = [ ]; blockedPorts = [ ]; } // (cfg.state.upnp or { });
   blockedIps = cfg.internal.ipsWhere (d: lib.elem d.name upnp.blockedDevices);
+  manualPorts = cfg.internal.manualPublicPorts;
   denyLines = map (ip: "deny 0-65535 ${ip}/32 0-65535") blockedIps
-    ++ map (p: "deny ${toString p} 0.0.0.0/0 0-65535") upnp.blockedPorts;
-  upnpNets = cfg.internal.where (a: a.upnp);
+    ++ map (p: "deny ${toString p} 0.0.0.0/0 0-65535") (manualPorts ++ upnp.blockedPorts);
+  upnpNets = builtins.filter (n: cfg.internal.byName.${n}.role != "mgmt") (cfg.internal.where (a: a.upnp));
 in
 {
   # ---------------------------------------------------------------- QoS (SQM)
@@ -107,6 +108,21 @@ in
     # otherwise its first start fails on every boot and raises a false alert.
     systemd.services.miniupnpd = lib.mkIf config.services.miniupnpd.enable {
       after = [ "systemd-networkd.service" ];
+      # A client can obtain a lease after Apply's preflight, while Nix builds.
+      # Keep those leases out of the new daemon's restored mappings too.
+      preStart = lib.optionalString (manualPorts != [ ]) ''
+        leases=/run/miniupnpd.leases
+        if [ -f "$leases" ]; then
+          tmp=$(${pkgs.coreutils}/bin/mktemp "$leases.XXXXXX")
+          trap '${pkgs.coreutils}/bin/rm -f "$tmp"' EXIT
+          ${pkgs.gawk}/bin/awk -F: -v ports='${lib.concatMapStringsSep "," toString manualPorts}' '
+            BEGIN { split(ports, ids, ","); for (i in ids) reserved[ids[i]] = 1 }
+            !($2 in reserved)
+          ' "$leases" > "$tmp"
+          ${pkgs.coreutils}/bin/chmod --reference="$leases" "$tmp"
+          ${pkgs.coreutils}/bin/mv -f "$tmp" "$leases"
+        fi
+      '';
       serviceConfig.ExecStartPre = [
         ("${config.systemd.package}/lib/systemd/systemd-networkd-wait-online --timeout=30 "
           + lib.concatMapStringsSep " " (n: "-i ${n}:routable") upnpNets)
