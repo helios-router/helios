@@ -34,7 +34,7 @@ if [ "$bind" = 0.0.0.0 ]; then
   done
   echo "  (if it doesn't load, allow TCP $port in this computer's firewall)"
 fi
-echo "Tabs: #overview #devices #networks #firewall #printing #hardware #remote #traffic #qos #notifications #history #advanced"
+echo "Tabs: #overview #devices #networks #firewall #remote #traffic (Insights) #notifications (System); also #hardware #filtering #qos #history #printing #advanced #more"
 echo "Advanced tabs show after the gear button at the top right.  Ctrl-C to stop."
 cd "$web"
 # Like `python3 -m http.server`, but never cached, so the browser always shows the current files
