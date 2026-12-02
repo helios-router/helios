@@ -199,7 +199,8 @@ in
           # On → off: Caddy stops, Cockpit's socket takes :9090 back
           router.succeed(f"{base}/specialisation/gate-off/bin/switch-to-configuration test")
           router.wait_until_succeeds(code + "https://127.0.0.1:9090/ | grep -qx 200", timeout=60)
-          router.succeed("ss -Hltnp 'sport = :9090' | grep -q 'pid=1,'")
+          # Cockpit's (systemd's socket, or cockpit-tls once a connection came in), not Caddy's
+          router.succeed("ss -Hltnp 'sport = :9090' | grep -v '\"caddy\"' | grep -q .")
           router.fail("systemctl is-active --quiet caddy.service")
           # Off → on: the socket moves to 127.0.0.1:9089 before Caddy binds :9090
           router.succeed(f"{base}/bin/switch-to-configuration test")

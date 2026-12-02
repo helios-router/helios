@@ -116,13 +116,15 @@ let
   # so the old socket would keep :9090 (Caddy: "address already in use", or nothing
   # on :9090 after turning the gate off). This runs on every switch of the gate,
   # before Caddy starts (and after Caddy was stopped when turning it off), and
-  # restarts the socket only if pid 1 holds :9090 when it shouldn't, or the reverse.
+  # restarts the socket only if Cockpit holds :9090 when it shouldn't, or the
+  # reverse. "Cockpit" is any listener but Caddy: after a connection, cockpit-tls
+  # holds the port, not systemd (pid 1).
   listenMode = if I.on "gate" then "gate" else "direct";
   socketHandover = pkgs.writeShellScript "helios-cockpit-listen" ''
     set -eu
     ${config.systemd.package}/bin/systemctl cat cockpit.socket >/dev/null 2>&1 || exit 0
     held=0
-    if ${pkgs.iproute2}/bin/ss -Hltnp 'sport = :${toString port}' | ${pkgs.gnugrep}/bin/grep -q 'pid=1,'; then held=1; fi
+    if ${pkgs.iproute2}/bin/ss -Hltnp 'sport = :${toString port}' | ${pkgs.gnugrep}/bin/grep -v '"caddy"' | ${pkgs.gnugrep}/bin/grep -q .; then held=1; fi
     want=${if listenMode == "direct" then "1" else "0"}
     if [ "$held" != "$want" ]; then
       echo "Cockpit's socket is stale (holds :${toString port}: $held, should: $want): restarting it"
