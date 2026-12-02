@@ -73,6 +73,14 @@ let common = import ./common.nix; in
         wan_ip = lease(router, "wan", "192.0.2")
         print(f"router WAN lease: {wan_ip}")
 
+    with subtest("the router resolves through its own AdGuard, with public fallbacks, and has git"):
+        router.wait_until_succeeds("grep -q '^nameserver 127.0.0.1' /etc/resolv.conf", timeout=30)
+        print(router.succeed("cat /etc/resolv.conf"))
+        servers = router.succeed("grep '^nameserver' /etc/resolv.conf").split()[1::2]
+        assert servers == ["127.0.0.1", "9.9.9.9", "1.1.1.1"], servers
+        router.succeed("grep -q '^options.*timeout:2' /etc/resolv.conf")
+        router.succeed("command -v git")
+
     with subtest("watchdog: systemd uses the available hardware watchdog"):
         router.fail("systemctl is-failed --quiet systemd-modules-load.service")
         router.wait_until_succeeds("test -e /dev/watchdog0", timeout=60)
@@ -117,6 +125,8 @@ let common = import ./common.nix; in
         for tier in ("family", "kids", "strict", "public"):
             router.fail(f"podman container exists helios-adguardhome-{tier}")
         router.wait_for_unit("helios-dns-quad9.service")
+        # No @server: dig takes resolv.conf's first nameserver, the router's own AdGuard
+        router.wait_until_succeeds("dig +time=2 +tries=1 router.home.arpa | grep -q 'SERVER: 127.0.0.1#53'", timeout=30)
         query = "dig +time=2 +tries=1 +short router.home.arpa"
         trusted.wait_until_succeeds(f"{query} @10.20.0.1 | grep -qx 10.20.0.1", timeout=30)
         iot.wait_until_succeeds(f"{query} @192.0.2.1 | grep -qx 10.20.0.1", timeout=30)

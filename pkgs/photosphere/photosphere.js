@@ -476,13 +476,30 @@ const card = (title, right, ...body) => h("section", { class: "card" },
   h("div", { class: "card-body" }, body));
 
 /* ----------------------------------------------------------- Overview */
+// Shown only when AdGuard reports a failing upstream; an empty box otherwise
+function dnsHealthBanner(r) {
+  if (!r || !r.checked || !r.failing) return "";
+  const all = r.failing >= r.total;
+  return h("div", { class: `alert ${all ? "alert-bad" : "alert-warn"}`, role: "status", id: "dns-health", style: "margin-bottom:16px" },
+    h("strong", {}, all ? "DNS upstreams are failing. " : `${r.failing} of ${r.total} DNS upstreams failing. `),
+    all ? "AdGuard can't reach any of its upstream resolvers, so lookups fail on every network that uses it. "
+      : r.mode === "parallel" ? "AdGuard still answers from the others. " : "Lookups that go to it fail or wait. ",
+    "Change them in the AdGuard dashboard (Settings → DNS settings).",
+    h("ul", { class: "small" }, ...r.upstreams.filter(u => !u.ok).map(u =>
+      h("li", {}, h("span", { class: "mono" }, u.upstream), ": ", u.error || "no answer"))));
+}
+
 function viewOverview(root) {
   const tiles = h("div", { class: "tiles" });
   const left = h("div", { class: "grid" }), right = h("div", { class: "grid" });
-  const rebootBox = h("div");
-  root.append(rebootBox, tiles, h("div", { class: "grid g-2" }, left, right));
+  const rebootBox = h("div"), dnsBox = h("div");
+  root.append(rebootBox, dnsBox, tiles, h("div", { class: "grid g-2" }, left, right));
   const drawReboot = () => api("reboot-status").then(r => rebootBox.replaceChildren(rebootBanner(r))).catch(() => {});
   drawReboot();
+  // AdGuard tests its own upstreams (real DNS queries), so check on load and every five minutes
+  const drawDns = () => api("dns-health").then(r => dnsBox.replaceChildren(dnsHealthBanner(r))).catch(() => {});
+  drawDns();
+  every(300000, drawDns);
   const liveDown = h("span"), liveUp = h("span");
   let lastSt = null, upsInfo = null;      // upsInfo: {device, info} once `hardware` reports a UPS
   let load = () => Promise.resolve();
