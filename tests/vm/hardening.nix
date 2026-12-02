@@ -148,8 +148,9 @@ in
         router.wait_until_succeeds("test \"$(systemctl show -P ConditionResult llama-cpp-image)\" = yes", timeout=60)
         # Verified once: later runs don't download (or hash) it again
         router.succeed("systemctl start helios-ai-model.service")
-        log = router.succeed("journalctl -u helios-ai-model -o cat")
-        assert log.count("Downloading ") == 1, log
+        # (not `log`: that's the test driver's logger)
+        journal = router.succeed("journalctl -u helios-ai-model -o cat")
+        assert journal.count("Downloading ") == 1, journal
         # A file that doesn't match the pinned sha256 is replaced
         router.succeed(f"echo corrupt > {model} && systemctl start helios-ai-model.service")
         router.succeed(f"grep -q 'not a real model' {model}")
