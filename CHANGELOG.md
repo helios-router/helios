@@ -83,6 +83,8 @@ track `main` through the flake, and the commit hash is the version.
   `solarWind.exposure = "proxy"` only the alert is sent
   (`helios.gate.codeNotification`). Routers set up before get the topic's access
   rules added at the next apply; subscribe to it on your own phone.
+- Overview warns when AdGuard's upstream resolvers fail, with AdGuard's error for
+  each one (`helios-ctl dns-health`).
 - HeliOS updates get the same two-minute confirm-or-rollback window as Apply.
   `helios-ctl update` (and **Install update** in the new HeliOS updates card on
   Advanced) fetches the newest `helios` input, lists the CHANGELOG.md entries
@@ -145,6 +147,14 @@ track `main` through the flake, and the commit hash is the version.
   away. Caddy kept serving the router's own stored certificate for the name
   until it neared expiry. Photosphere waits for the new certificate, and the
   certificate step shows Caddy's latest certificate log lines (now at INFO).
+- The router can resolve names itself again: with networkd and resolved off,
+  `/etc/resolv.conf` had no nameserver, so `nix flake update` failed. It now
+  lists the router's AdGuard first, with 9.9.9.9 and 1.1.1.1 as fallbacks while
+  AdGuard is down, not set up, or its upstreams fail.
+- AdGuard's upstreams default to two providers (AdGuard DNS and Cloudflare,
+  unfiltered) with parallel requests. Instances still on a stock single upstream,
+  such as AdGuard's `dns10.quad9.net` that an ISP reset on every query, move over
+  when they start; lists set in the dashboard are kept.
 - The WAN MAC no longer changes when router ports switch the layout. `wan` took
   its parent's MAC, so moving it from the `lan0` bridge (a MAC networkd made up)
   to `trunk0` (the NIC's MAC) left cable modems bound to the old MAC and the house

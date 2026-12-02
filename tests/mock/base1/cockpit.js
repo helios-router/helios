@@ -377,6 +377,7 @@
   }
   // Remote access (docs/heliosphere.md). Secrets (client keys, egress files) never enter this state.
   let heliosphereOn = true;
+  let dnsUpstreamDown = false;   // browser test: __solMock.setDnsUpstreamDown(true)
   let remote = { ingress: { tailscale: { enabled: true, exitNode: true, hostname: "heliosphere", lan: [] },
       wireguard: { enabled: true, port: 51820, lan: [], tunnel: "full", keepalive: 25, mtu: null, peers: [{ name: "phone-1", publicKey: "mockPubKeyPhone1AAAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.2" }, { name: "laptop-1", publicKey: "mockPubKeyLaptop1AAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.3" }] },
       openvpn: { enabled: false, port: 1194, proto: "udp", clients: [], lan: [] },
@@ -474,7 +475,7 @@
       mgmt: [0.05e6, 0.08e6], tailscale0: [3e6, 6e6], "ve-heliosphere": [1.2e6, 18e6], trunk0: [650e6, 640e6] }[i];
     return [base[0] * w, base[1] * (0.7 + 0.3 * Math.cos(t / 5))];
   }
-  window.__solMock = { rates, setHeliosphere: on => { heliosphereOn = on; } };
+  window.__solMock = { rates, setHeliosphere: on => { heliosphereOn = on; }, setDnsUpstreamDown: on => { dnsUpstreamDown = on; } };
 
   function devicesOut() {
     const t = T();
@@ -883,6 +884,12 @@
         lwDl = { preset: rest[0], file: pr.file, bytes: pr.bytes, done: 0, state: "running" }; return { ok: true, started: rest[0] }; }
       case "logwatch-model-remove": delete lwFiles[rest[0]]; return { ok: true };
       case "logwatch-resume": lwPaused = null; return { ok: true };
+      case "dns-health": {
+        const rows = [["https://unfiltered.adguard-dns.com/dns-query", null], ["https://cloudflare-dns.com/dns-query", null]];
+        if (dnsUpstreamDown) rows[0][1] = "couldn't communicate with upstream: read tcp 10.0.0.2:48212->94.140.14.140:443: read: connection reset by peer";
+        const upstreams = rows.map(([upstream, error]) => ({ upstream, ok: !error, error }));
+        return { ok: true, checked: true, mode: "parallel", upstreams, failing: upstreams.filter(u => !u.ok).length, total: upstreams.length };
+      }
       case "reboot-status": {
         const w = maint.rebootWindow, next = (() => { if (!w.enabled) return null; const [hh, mm] = w.time.split(":").map(Number), d = new Date();
           for (let i = 0; i < 8; i++) { const x = new Date(d); x.setDate(d.getDate() + i); x.setHours(hh, mm, 0, 0); if (w.days.includes(["sun", "mon", "tue", "wed", "thu", "fri", "sat"][x.getDay()]) && x > d) return Math.floor(x / 1000); } return null; })();

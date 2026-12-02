@@ -94,6 +94,8 @@ class AG(BaseHTTPRequestHandler):
             self.wfile.write(body.encode())
             return
         ADGUARD["calls"].append(("GET", self.path, self.headers.get("Authorization")))
+        if self.path == "/control/dns_info":
+            return self._send(ADGUARD["dns_info"])
         self._send({"clients": ADGUARD["clients"]})
 
     def do_POST(self):
@@ -107,6 +109,8 @@ class AG(BaseHTTPRequestHandler):
             return
         body = json.loads(raw)
         ADGUARD["calls"].append(("POST", self.path, body))
+        if self.path == "/control/test_upstream_dns":
+            return self._send({u: ADGUARD["upstream_errors"].get(u, "OK") for u in body["upstream_dns"]})
         if self.path.endswith("/add"):
             ADGUARD["clients"].append(body)
         elif self.path.endswith("/update"):
@@ -188,6 +192,9 @@ class HeliosCtl(unittest.TestCase):
             json.dump({"url": f"http://127.0.0.1:{self.srv.server_port}", "user": "admin", "password": "pw"}, f)
         ADGUARD["clients"] = [{"name": "someone-manual", "ids": ["10.20.0.99"]}]
         ADGUARD["calls"] = []
+        ADGUARD["dns_info"] = {"upstream_dns": ["https://unfiltered.adguard-dns.com/dns-query", "https://cloudflare-dns.com/dns-query"],
+                               "bootstrap_dns": ["94.140.14.140"], "upstream_mode": "parallel"}
+        ADGUARD["upstream_errors"] = {}
         NTFY["posts"] = []
         self.env = dict(os.environ, HELIOS_CONFIG=self.conf_path, HELIOS_DATA_DIR=self.data, HELIOS_FAKE_ROOT=self.fake,
                         HELIOS_NO_SYSTEMD="1", HELIOS_REBUILD=os.path.join(STUBS, "nixos-rebuild"),
@@ -510,6 +517,51 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("still in use", self.helios("profile-remove", "office", ok=False)["error"])
         self.helios("profile-remove", "kid")                                 # unused default: removable
         self.assertNotIn("kid", [p["name"] for p in self.helios("profiles")["profiles"]])
+
+    def test_dns_health_reports_failing_upstreams(self):
+        r = self.helios("dns-health")
+        self.assertEqual((r["checked"], r["failing"], r["total"], r["mode"]), (True, 0, 2, "parallel"))
+        reset = "couldn't communicate with upstream: read: connection reset by peer"
+        ADGUARD["upstream_errors"] = {"https://unfiltered.adguard-dns.com/dns-query": reset}
+        ADGUARD["dns_info"]["upstream_dns"].append("# a comment")
+        r = self.helios("dns-health")
+        self.assertEqual((r["failing"], r["total"]), (1, 2))
+        bad = next(u for u in r["upstreams"] if not u["ok"])
+        self.assertEqual((bad["upstream"], bad["error"]), ("https://unfiltered.adguard-dns.com/dns-query", reset))
+        tested = next(c for c in ADGUARD["calls"] if c[1] == "/control/test_upstream_dns")[2]
+        self.assertNotIn("# a comment", tested["upstream_dns"])
+        self.assertEqual(tested["bootstrap_dns"], ["94.140.14.140"])
+        ADGUARD["dns_info"] = {"upstream_dns": []}
+        self.assertEqual(self.helios("dns-health")["reason"], "no-upstreams")
+        os.remove(os.path.join(self.data, "adguard.json"))
+        r = self.helios("dns-health")
+        self.assertEqual((r["checked"], r["reason"]), (False, "not-configured"))
+        self.assertTrue(r["ok"])
+
+    def test_adguard_init_moves_stock_upstreams_to_two_parallel_providers(self):
+        init = runpy.run_path(os.path.join(HERE, "../pkgs/adguard-init.py"))
+        seeded = init["seed"]("default", 29)["dns"]
+        self.assertEqual(seeded["upstream_mode"], "parallel")
+        self.assertEqual(len(seeded["upstream_dns"]), 2)
+        self.assertNotIn("https://dns10.quad9.net/dns-query", seeded["upstream_dns"])
+        # AdGuard's wizard default (reset by an ISP on a real install) is upgraded
+        wizard = {"dns": {"upstream_dns": ["https://dns10.quad9.net/dns-query"], "upstream_mode": "load_balance",
+                          "bootstrap_dns": ["9.9.9.10", "149.112.112.10", "2620:fe::10", "2620:fe::fe:10"]}}
+        self.assertTrue(init["upgrade_upstreams"](wizard))
+        self.assertEqual(wizard["dns"]["upstream_dns"], seeded["upstream_dns"])
+        self.assertEqual(wizard["dns"]["bootstrap_dns"], seeded["bootstrap_dns"])
+        self.assertEqual(wizard["dns"]["upstream_mode"], "parallel")
+        self.assertFalse(init["upgrade_upstreams"](wizard))                   # already done
+        # Someone's own choice stays: a different list, or the stock list with another mode
+        for mine in ({"upstream_dns": ["https://dns.example/dns-query"]},
+                     {"upstream_dns": ["https://dns10.quad9.net/dns-query"], "upstream_mode": "fastest_addr"}):
+            config = {"dns": dict(mine)}
+            self.assertFalse(init["upgrade_upstreams"](config))
+            self.assertEqual(config["dns"], mine)
+        # A custom bootstrap list survives the upstream upgrade
+        config = {"dns": {"upstream_dns": ["https://unfiltered.adguard-dns.com/dns-query"], "bootstrap_dns": ["192.0.2.53"]}}
+        init["upgrade_upstreams"](config)
+        self.assertEqual(config["dns"]["bootstrap_dns"], ["192.0.2.53"])
 
     def test_dns_profile_controls_adguard_instance_and_restores_dashboard_settings(self):
         adguard_init = runpy.run_path(os.path.join(HERE, "../pkgs/adguard-init.py"))

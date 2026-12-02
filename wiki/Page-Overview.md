@@ -71,6 +71,15 @@ Shown only when an update is installed but the router is still running the old k
 
 If a reboot window is set, the banner says when the router will reboot by itself.
 
+### DNS upstream warning
+
+Shown under the reboot banner when the Default AdGuard Home can't reach one or more of its upstream resolvers. Photosphere asks AdGuard to test its upstreams (`helios-ctl dns-health`, AdGuard's own **Test upstreams**) when the page opens and every 5 minutes, and lists each failing upstream with AdGuard's error, such as `connection reset by peer`.
+
+- Yellow: some upstreams fail. With parallel requests (the HeliOS default) AdGuard still answers from the others.
+- Red: every upstream fails, so lookups fail on each network that uses the Default profile.
+
+Change the upstreams in the AdGuard dashboard (Settings → DNS settings). Nothing shows while AdGuard itself is down; its service tile shows that.
+
 ### Tiles
 
 The row of tiles refreshes every 10 seconds (the live numbers update every 2 seconds).
@@ -99,7 +108,7 @@ The row of tiles refreshes every 10 seconds (the live numbers update every 2 sec
 
 ## Under the hood
 
-- Page: `viewOverview` in `pkgs/photosphere/photosphere.js:450`. Data comes from `helios-ctl status` (`pkgs/helios-ctl.py:1947`), `reboot-status` (`:1098`) and `hardware` (for the UPS tile).
+- Page: `viewOverview` in `pkgs/photosphere/photosphere.js:450`. Data comes from `helios-ctl status`, `reboot-status`, `dns-health` (the DNS upstream warning) and `hardware` (for the UPS tile).
 - Pending bar and Apply dialog: `photosphere.js:341` and `:387`. Backend: `cmd_pending`, `cmd_discard`, `cmd_apply_start`, `cmd_apply_run`, `cmd_confirm`, `cmd_rollback` at `helios-ctl.py:835-974`. The 120 s window is `CONFIRM_SECONDS` (`:65`).
 - Outage monitor: `cmd_uplink_check` (`helios-ctl.py:2599`), run by the `helios-uplink` timer in `modules/photosphere.nix`. State is in `/var/lib/helios/uplink.json` and `outages.jsonl`.
 - The list of watched services is built in `modules/options.nix` (the `services` list written to `/etc/helios/config.json`).

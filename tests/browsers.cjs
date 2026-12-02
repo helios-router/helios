@@ -453,6 +453,17 @@ async function run(engine, size) {
     await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
   } catch (error) { fail(`category navigation: ${error.message}`); }
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
+  try {
+    // Overview warns about failing AdGuard upstreams, and only then
+    const overview = async () => { await page.goto(url + "#devices"); await page.goto(url + "#overview"); await page.locator(".tiles .tile").first().waitFor(); };
+    await overview();
+    await page.waitForTimeout(300);
+    if (await page.locator("#dns-health").count()) fail("overview: DNS upstream warning with healthy upstreams");
+    await page.evaluate(() => window.__solMock.setDnsUpstreamDown(true));
+    await overview();
+    await page.locator("#dns-health").getByText(/connection reset by peer/).waitFor();
+    await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
+  } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   // Last: it leaves pending changes (the gate turned on), which hold back Install update
   await checkPasskeyName(page).catch(error => fail(`passkey sign-in name: ${error.message}`));
