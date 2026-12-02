@@ -1,0 +1,52 @@
+name: Restore custom Nix builds
+description: Restore the Cockpit and Caddy packages from GitHub Actions cache
+outputs:
+  key:
+    description: Cache key for these exact package outputs
+    value: ${{ steps.paths.outputs.key }}
+  store-paths:
+    description: Store paths to include when publishing the cache
+    value: ${{ steps.paths.outputs.store-paths }}
+  hit:
+    description: Whether GitHub found the cache for these outputs
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: paths
+      shell: bash
+      run: |
+        paths=$(
+          for package in \
+            checks.x86_64-linux.caddy-cloudflare \
+            checks.x86_64-linux.caddy-desec \
+            nixosConfigurations.example.config.services.cockpit.package
+          do
+            nix eval --raw ".#$package.outPath" || exit
+            printf '\n'
+          done
+        )
+        digest=$(printf '%s\n' "$paths" | sha256sum | cut -d ' ' -f 1)
+        {
+          printf 'key=helios-nix-builds-v1-%s\n' "$digest"
+          printf 'store-paths<<EOF\n%s\nEOF\n' "$paths"
+        } >> "$GITHUB_OUTPUT"
+
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        key: ${{ steps.paths.outputs.key }}
+        path: ${{ runner.temp }}/helios-nix-build-cache
+
+    - name: Enable the restored Nix cache
+      if: steps.restore.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        # Only main publishes to the shared cache. Trust this one local
+        # substituter for the job and keep signature checks for other caches.
+        {
+          printf 'NIX_CONFIG<<EOF\n%s\n' "${NIX_CONFIG:-}"
+          printf 'extra-substituters = file://%s/helios-nix-build-cache?trusted=true\n' "$RUNNER_TEMP"
+          printf 'fallback = true\nEOF\n'
+        } >> "$GITHUB_ENV"
