@@ -86,7 +86,7 @@ On a router: `sudo helios-ctl <command>`; every command prints one line of JSON 
 |---|---|
 | Overview | `status`, `counters`, `vnstat`, `history`, `backup`, `uplink-check` |
 | Devices and networks | `devices`, `device-set`, `device-remove`, `block`, `restrict-unnamed`, `networks`, `network-set`, `network-remove` |
-| Change flow | `pending`, `discard`, `restore`, `apply-start`, `apply-run`, `apply-status`, `apply-dismiss`, `confirm`, `rollback`, `settings-set` |
+| Change flow | `pending`, `discard`, `restore`, `apply-start`, `apply-run`, `apply-status`, `apply-dismiss`, `confirm`, `rollback`, `settings-set`, `update` (`--check`, `--rev`), `update-status` |
 | Filtering | `profiles`, `profile-set`, `profile-remove`, `adguard-sync` |
 | WAN | `qos`, `qos-set`, `qos-suggest`, `upnp`, `upnp-block`, `upnp-unblock`, `upnp-close`, `upnp-clear` |
 | Notifications | `notify-setup`, `notify-credentials`, `notify-info`, `notify-test`, `notify-recent` |

@@ -13,6 +13,11 @@ Environment overrides (used by the test suite):
   HELIOS_REBUILD     default "nixos-rebuild switch"
   HELIOS_FAKE_ROOT   prefix for /sys, /proc, /run and /var/lib reads
   HELIOS_NO_SYSTEMD  run apply in-process instead of via systemd-run
+  HELIOS_NIX         default "nix" (helios-ctl update)
+
+`helios-ctl update` moves the helios flake input through the same window: it
+activates the new HeliOS with `nixos-rebuild test` (not the boot default), and
+only a confirm makes it the boot default and commits flake.lock.
 """
 import argparse
 import base64
@@ -391,11 +396,12 @@ def describe_change(old, new):
     before, after = old.get("dnsTiers", {}), new.get("dnsTiers", {})
     for tier in sorted(set(before) | set(after)):
         if tier not in before:
-            msgs.append(f"Add DNS tier {tier}")
+            action = "Edit" if tier == "default" or tier in DNS_CONFIG.get("presets", {}) else "Add"
+            msgs.append(f"{action} DNS profile {tier}")
         elif tier not in after:
-            msgs.append(f"Remove DNS tier {tier}")
+            msgs.append(f"Remove DNS profile {tier}")
         elif before[tier] != after[tier]:
-            msgs.append(f"Edit DNS tier {tier}")
+            msgs.append(f"Edit DNS profile {tier}")
     msgs += describe_services(old, new)
     msgs += describe_gate_name(old, new)
     msgs += describe_firewall(old, new)
@@ -597,7 +603,7 @@ def cmd_device_set(a):
         dns_tier = d.get("dnsTier", (old or {}).get("dnsTier"))
         if dns_tier is not None:
             if not isinstance(dns_tier, str) or dns_tier not in configured_dns_tiers(s):
-                fail("unknown DNS tier")
+                fail("unknown DNS profile")
             try:
                 address = ipaddress.IPv4Address(ip)
                 subnet = ipaddress.IPv4Network(VLANS[vlan]["net"] + ".0/24")
@@ -684,12 +690,16 @@ def network_view(n, devices):
             "ipv6": n.get("ipv6"), "role": n.get("role"), "color": n.get("color") or role.get("color", "#888888"),
             "desc": role.get("desc", ""), "access": resolve_access(n), "overrides": sorted((n.get("access") or {}).keys()),
             "devices": sum(1 for d in devices if d.get("vlan") == n["name"]),
-            "defaultProfile": n.get("defaultProfile"), "dnsTier": n.get("dnsTier")}
+            "defaultProfile": network_filtering_profile(n), "dnsTier": n.get("dnsTier")}
+
+
+def network_filtering_profile(network):
+    return network.get("defaultProfile") if network.get("role") != "mgmt" else None
 
 
 def network_default_profile(s, name):
     n = next((x for x in (s.get("networks") or CATALOG.get("defaults", [])) if x["name"] == name), None)
-    return (n or {}).get("defaultProfile")
+    return network_filtering_profile(n or {})
 
 
 def cmd_networks(a):
@@ -786,7 +796,11 @@ def cmd_network_set(a):
             if access.get("reach") == ROLES[role]["access"].get("reach"):
                 access.pop("reach", None)
         new = {"name": name, "label": label, "vlan": vlan, "prefix": prefix, "ipv6": ipv6, "role": role}
-        dp = d.get("defaultProfile") if "defaultProfile" in d else (old or {}).get("defaultProfile")
+        dp = d.get("defaultProfile", network_filtering_profile(old or {}))
+        if role == "mgmt":
+            if d.get("defaultProfile") is not None:
+                fail("the management network does not support a default filtering profile")
+            dp = None
         if dp is not None:
             if dp not in profile_names(s):
                 fail(f"unknown profile {dp!r}")
@@ -798,7 +812,7 @@ def cmd_network_set(a):
             dns_tier = save_dns_tier(s, {**d["newDnsTier"], "create": True})
         if dns_tier is not None:
             if not isinstance(dns_tier, str) or ("dnsTier" in d and dns_tier not in configured_dns_tiers(s)):
-                fail("unknown DNS tier")
+                fail("unknown DNS profile")
             new["dnsTier"] = dns_tier
         if color:
             new["color"] = color
@@ -1530,21 +1544,27 @@ def cmd_apply_start(a):
         tiers = configured_dns_tiers(state)
         stale = sorted(d["name"] for d in state["devices"] if d.get("dnsTier") is not None and d["dnsTier"] not in tiers)
         if stale:
-            fail(f"pick a defined DNS tier for {', '.join(stale)}")
+            fail(f"pick a defined DNS profile for {', '.join(stale)}")
         changes = describe_change(head_state(), state)
         open(APPLY_LOG, "w").close()
-        set_apply(state="running", started=now(), finished=None, deadline=None, changes=changes,
+        set_apply(state="running", kind="apply", started=now(), finished=None, deadline=None, changes=changes,
                   stateHash=state_hash(), message="Starting…")
+    start_apply_run()
+    out({"ok": True, "state": "running", "changes": changes})
+
+
+def start_apply_run():
     self_cmd = self_exe() + ["apply-run"]
     if os.environ.get("HELIOS_NO_SYSTEMD"):
         subprocess.Popen(self_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         # Detached from the Cockpit session, so closing the browser can't kill a rebuild
         run(["systemd-run", "--unit=helios-apply", "--collect", "--quiet", "--property=Type=exec", *self_cmd], check=True)
-    out({"ok": True, "state": "running", "changes": changes})
 
 
 def cmd_apply_run(a):
+    if (read_json(APPLY_STATUS, {}) or {}).get("kind") == "update":
+        return update_run()
     try:
         st = read_json(APPLY_STATUS, {}) or {}
         if st.get("state") != "running" or st.get("stateHash") != state_hash():
@@ -1566,24 +1586,33 @@ def cmd_apply_run(a):
             git("reset", "-q", "--", STATE_NAME, check=False)
             set_apply(state="failed", finished=now(), message="Rebuild failed — see log")
             return
-        log("Syncing AdGuard client profiles …")
-        try:
-            log(adguard_sync())
-        except Exception as e:  # noqa: BLE001
-            log(f"AdGuard sync skipped: {e}")
-        try:
-            log(printers_cleanup())
-        except Exception as e:  # noqa: BLE001
-            log(f"Printer cleanup skipped: {e}")
-        deadline = now() + CONFIRM_SECONDS
-        if not os.environ.get("HELIOS_NO_SYSTEMD"):
-            run(["systemd-run", f"--on-active={CONFIRM_SECONDS}", "--unit=helios-autorollback", "--collect", "--quiet",
-                 *self_exe(), "rollback", "--auto"])
-        log(f"Applied. Waiting for confirmation (auto-rollback in {CONFIRM_SECONDS}s).")
-        set_apply(state="confirm", deadline=deadline, message="Applied — confirm to keep")
+        log("Checking for legacy AdGuard client profiles …")
+        after_activation()
+        wait_for_confirm()
     except Exception as e:  # noqa: BLE001
         log(f"Error: {e}")
         set_apply(state="failed", finished=now(), message=str(e))
+
+
+def after_activation():
+    """Bring what lives outside the Nix build in line with the configuration now active."""
+    try:
+        log(adguard_sync())
+    except Exception as e:  # noqa: BLE001
+        log(f"AdGuard sync skipped: {e}")
+    try:
+        log(printers_cleanup())
+    except Exception as e:  # noqa: BLE001
+        log(f"Printer cleanup skipped: {e}")
+
+
+def wait_for_confirm(**extra):
+    deadline = now() + CONFIRM_SECONDS
+    if not os.environ.get("HELIOS_NO_SYSTEMD"):
+        run(["systemd-run", f"--on-active={CONFIRM_SECONDS}", "--unit=helios-autorollback", "--collect", "--quiet",
+             *self_exe(), "rollback", "--auto"])
+    log(f"Applied. Waiting for confirmation (auto-rollback in {CONFIRM_SECONDS}s).")
+    set_apply(state="confirm", deadline=deadline, message="Applied — confirm to keep", **extra)
 
 
 def cmd_confirm(a):
@@ -1591,6 +1620,10 @@ def cmd_confirm(a):
         st = read_json(APPLY_STATUS, {}) or {}
         if st.get("state") != "confirm":
             fail("nothing waiting for confirmation")
+        if st.get("kind") == "update":
+            update_confirm(st)
+            out({"ok": True, "state": "done"})
+            return
         if st.get("stateHash") and st["stateHash"] != state_hash():
             fail("settings changed after the rebuild; roll back and apply again")
         changes = st.get("changes") or ["Update"]
@@ -1610,6 +1643,11 @@ def cmd_rollback(a):
             return
         if current == "running":
             fail("wait for the rebuild before rolling back")
+        st = read_json(APPLY_STATUS, {}) or {}
+        if current == "confirm" and st.get("kind") == "update":
+            update_rollback(a.auto)
+            out({"ok": True, "state": "rolledback"})
+            return
         log("Rolling back to the previous system generation …" + (" (not confirmed in time)" if a.auto else ""))
         rb = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch")) + ["--rollback"]
         with open(APPLY_LOG, "a") as f:
@@ -1617,14 +1655,7 @@ def cmd_rollback(a):
         if result.returncode:
             fail("rollback failed; see the apply log")
         git("checkout", "HEAD", "--", STATE_NAME)
-        try:
-            log(adguard_sync())
-        except Exception as e:  # noqa: BLE001
-            log(f"AdGuard sync skipped: {e}")
-        try:
-            log(printers_cleanup())
-        except Exception as e:  # noqa: BLE001
-            log(f"Printer cleanup skipped: {e}")
+        after_activation()
         set_apply(state="rolledback", finished=now(), deadline=None,
                   message="Rolled back automatically" if a.auto else "Rolled back")
         if not a.auto:
@@ -1651,21 +1682,253 @@ def cmd_apply_dismiss(a):
     out({"ok": True})
 
 
+# --------------------------------------------------------------- updates
+# `nix flake update helios` + `nixos-rebuild switch` makes a new HeliOS the boot
+# default before anyone has seen it work, with no way back but the boot menu.
+# `helios-ctl update` goes through the apply window instead: the new HeliOS is
+# activated with `nixos-rebuild test` (so a restart still boots the old one), and
+# only a confirm runs `nixos-rebuild boot` and commits flake.lock. No confirm
+# within CONFIRM_SECONDS: the old system is switched back in and flake.lock restored.
+UPDATE_CHECK = os.path.join(DATA_DIR, "update.json")
+LOCK_NAME = "flake.lock"
+UPDATE_INPUT = "helios"
+UPDATE_CHECK_FRESH = 3600   # a reviewed check older than this is fetched again
+CHANGELOG_MAX = 300
+
+
+def nix(*args, timeout=900):
+    return run([*shlex.split(os.environ.get("HELIOS_NIX", "nix")), *args], timeout=timeout, cwd=CONFIG_DIR)
+
+
+def rebuild_cmd(action):
+    """HELIOS_REBUILD with its action swapped for `action` (test, boot)."""
+    cmd = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch"))
+    return cmd[:-1] + [action] if cmd[-1] == "switch" else cmd + [action]
+
+
+def read_lock_text():
+    try:
+        with open(os.path.join(CONFIG_DIR, LOCK_NAME)) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def write_lock_text(text):
+    with open(os.path.join(CONFIG_DIR, LOCK_NAME), "w") as f:
+        f.write(text)
+
+
+def text_hash(text):
+    return hashlib.sha256((text or "").encode()).hexdigest()
+
+
+def lock_node(text):
+    """The helios input's `locked` attributes in a flake.lock, or None."""
+    try:
+        lock = json.loads(text or "")
+        nodes = lock["nodes"]
+        name = nodes[lock.get("root", "root")]["inputs"][UPDATE_INPUT]
+        locked = nodes[name]["locked"] if isinstance(name, str) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return locked if isinstance(locked, dict) else None
+
+
+def rev_info(locked):
+    return {"rev": locked.get("rev") or locked.get("narHash"), "date": locked.get("lastModified")}
+
+
+def short_rev(info):
+    return (info or {}).get("rev", "")[:7] or "unknown"
+
+
+def input_source():
+    """Store path of the helios input as flake.lock pins it now (fetched if needed)."""
+    r = nix("flake", "archive", "--json")
+    if r.returncode:
+        raise RuntimeError("couldn't fetch HeliOS: " + (r.stderr.strip().splitlines() or ["nix flake archive failed"])[-1])
+    path = ((json.loads(r.stdout).get("inputs") or {}).get(UPDATE_INPUT) or {}).get("path")
+    if not path:
+        raise RuntimeError(f"nix flake archive didn't list the {UPDATE_INPUT} input")
+    return path
+
+
+def changelog_entries(text):
+    """(release, section, entry) for each top-level bullet of a Keep a Changelog file."""
+    release = section = cur = None
+    entries = []
+    for line in (text or "").splitlines():
+        if line.startswith("## "):
+            release, section, cur = re.sub(r"\[([^\]]*)\]", r"\1", line[3:]).strip(), None, None
+        elif line.startswith("### "):
+            section, cur = line[4:].strip(), None
+        elif line.startswith("- ") and release:
+            cur = [line[2:].strip()]
+            entries.append((release, section, cur))
+        elif cur is not None and line.startswith("  ") and line.strip():
+            cur.append(line.strip())
+        else:
+            cur = None
+    return [(r, s, " ".join(c)) for r, s, c in entries]
+
+
+def changelog_since(old, new):
+    """Entries in the new CHANGELOG.md that the old one doesn't have. Matched by text,
+    so entries that only moved from Unreleased to a release aren't listed again."""
+    seen = {e for _, _, e in changelog_entries(old)}
+    return [{"release": r, "section": s, "text": e} for r, s, e in changelog_entries(new) if e not in seen]
+
+
+def read_changelog(src):
+    try:
+        with open(os.path.join(src, "CHANGELOG.md")) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def update_public(chk):
+    return {k: v for k, v in chk.items() if k not in ("lock", "fromLockHash")}
+
+
+def update_check():
+    """Fetch the newest helios input and list what changed. flake.lock is left as it
+    was; the new one is kept in UPDATE_CHECK for `update`. Call with Lock held."""
+    git_ready()
+    old = read_lock_text()
+    if lock_node(old) is None:
+        fail(f"{CONFIG_DIR} has no flake.lock with a {UPDATE_INPUT!r} input: update this setup by hand (see the wiki)")
+    if git("status", "--porcelain", "--", LOCK_NAME, check=False).stdout.strip():
+        fail("flake.lock has changes that aren't committed: commit or revert them first")
+    try:
+        old_src = input_source()
+        r = nix("flake", "update", UPDATE_INPUT)
+        if r.returncode:
+            raise RuntimeError("nix flake update failed: " + (r.stderr.strip().splitlines() or ["no output"])[-1])
+        new = read_lock_text()
+        new_src = input_source() if new != old else old_src
+    except (RuntimeError, ValueError) as e:
+        fail(str(e))
+    finally:
+        if read_lock_text() != old:
+            write_lock_text(old)
+    current, available = rev_info(lock_node(old)), rev_info(lock_node(new) or {})
+    entries = changelog_since(read_changelog(old_src), read_changelog(new_src)) if new != old else []
+    chk = {"checked": now(), "current": current, "available": available if new != old else None,
+           "entries": entries[:CHANGELOG_MAX], "truncated": len(entries) > CHANGELOG_MAX,
+           "fromLockHash": text_hash(old), "lock": new if new != old else None}
+    write_json(UPDATE_CHECK, chk)
+    return chk
+
+
+def cmd_update_status(a):
+    chk = read_json(UPDATE_CHECK, {}) or {}
+    locked = lock_node(read_lock_text())
+    if chk.get("fromLockHash") != text_hash(read_lock_text()):
+        chk = {}   # checked against a flake.lock that has moved on since
+    out({"ok": True, "supported": locked is not None, "current": rev_info(locked) if locked else None,
+         **{k: v for k, v in update_public(chk).items() if k != "current"}})
+
+
+def cmd_update(a):
+    with Lock():
+        require_idle_apply()
+        if a.check:
+            out({"ok": True, **update_public(update_check())})
+            return
+        git_ready()
+        if state_dirty():
+            fail("apply or discard the pending settings changes first")
+        chk = read_json(UPDATE_CHECK, {}) or {}
+        if chk.get("fromLockHash") != text_hash(read_lock_text()) or now() - chk.get("checked", 0) > UPDATE_CHECK_FRESH:
+            chk = update_check()
+        available = chk.get("available")
+        if not available or not chk.get("lock"):
+            out({"ok": True, "state": "current", **update_public(chk)})
+            return
+        if a.rev and (len(a.rev) < 7 or not available["rev"].startswith(a.rev)):
+            fail(f"the update available now is {short_rev(available)}, not the one you reviewed: check again")
+        write_lock_text(chk["lock"])
+        changes = [f"Update HeliOS {short_rev(chk['current'])} → {short_rev(available)}"]
+        open(APPLY_LOG, "w").close()
+        set_apply(state="running", kind="update", started=now(), finished=None, deadline=None, changes=changes,
+                  stateHash=state_hash(), lockHash=text_hash(chk["lock"]), system=None, message="Starting…")
+    start_apply_run()
+    out({"ok": True, "state": "running", "changes": changes, **update_public(chk)})
+
+
+def update_run():
+    activated = False
+    try:
+        st = read_json(APPLY_STATUS, {}) or {}
+        if st.get("state") != "running" or st.get("lockHash") != text_hash(read_lock_text()) \
+                or st.get("stateHash") != state_hash():
+            raise RuntimeError("flake.lock or the settings changed before the update started")
+        log("nixos-rebuild test … (the router runs the update but still boots the old HeliOS until you confirm)")
+        before = os.path.realpath(CURRENT)
+        with open(APPLY_LOG, "a") as f:
+            r = subprocess.run(rebuild_cmd("test"), stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+        after = os.path.realpath(CURRENT)
+        activated = r.returncode == 0 or after != before
+        if not activated:
+            log(f"Update failed (exit {r.returncode}). Nothing was changed: the router keeps the HeliOS it had.")
+            git("checkout", "HEAD", "--", LOCK_NAME, check=False)
+            set_apply(state="failed", finished=now(), message="Update failed — see log")
+            return
+        if r.returncode:
+            log(f"Update finished with errors (exit {r.returncode}), but the new configuration is active.")
+        after_activation()
+        wait_for_confirm(system=after)
+    except Exception as e:  # noqa: BLE001
+        log(f"Error: {e}")
+        if not activated:
+            git("checkout", "HEAD", "--", LOCK_NAME, check=False)
+        set_apply(state="failed", finished=now(), message=str(e))
+
+
+def update_confirm(st):
+    if st.get("lockHash") != text_hash(read_lock_text()):
+        fail("flake.lock changed after the update was activated; roll back and update again")
+    if st.get("stateHash") and st["stateHash"] != state_hash():
+        fail("settings changed after the update was activated; roll back and update again")
+    if st.get("system") and os.path.realpath(CURRENT) != st["system"]:
+        fail("the router no longer runs the update (did it restart?); roll back and update again")
+    log("Making the update the boot default (nixos-rebuild boot) …")
+    with open(APPLY_LOG, "a") as f:
+        r = subprocess.run(rebuild_cmd("boot"), stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+    if r.returncode:
+        log(f"nixos-rebuild boot failed (exit {r.returncode}): the update runs, but a restart would boot the old HeliOS.")
+        fail("couldn't make the update the boot default (see the log): confirm again, or roll back")
+    git("commit", "-q", "-m", (st.get("changes") or ["Update HeliOS"])[0], "--", LOCK_NAME)
+    log("Confirmed: the update is the boot default and flake.lock is committed.")
+    set_apply(state="done", finished=now(), deadline=None, message="Updated")
+    run(["systemctl", "stop", "helios-autorollback.timer"])
+    write_json(UPDATE_CHECK, {})
+
+
+def update_rollback(auto):
+    """Switch back to the boot default (the HeliOS from before the update) and restore flake.lock."""
+    log("Going back to the previous HeliOS …" + (" (not confirmed in time)" if auto else ""))
+    profile = os.environ.get("HELIOS_SYSTEM_PROFILE", "/nix/var/nix/profiles/system")
+    with open(APPLY_LOG, "a") as f:
+        try:
+            r = subprocess.run([os.path.join(profile, "bin", "switch-to-configuration"), "test"],
+                               stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+        except OSError as e:
+            f.write(f"{e}\n")
+            r = None
+    if r is None or r.returncode:
+        fail("rollback failed; see the apply log")
+    git("checkout", "HEAD", "--", LOCK_NAME)
+    after_activation()
+    set_apply(state="rolledback", finished=now(), deadline=None,
+              message="Update rolled back automatically" if auto else "Update rolled back")
+    if not auto:
+        run(["systemctl", "stop", "helios-autorollback.timer"])
+
+
 # --------------------------------------------------------------- AdGuard
-def profile_settings(p):
-    """AdGuard per-client settings for a profile object (pkgs/profiles.json format)."""
-    if p.get("global"):
-        return {"use_global_settings": True, "use_global_blocked_services": True}
-    services = list(p.get("blockedServices") or [])
-    ss, yt = bool(p.get("safeSearch")), bool(p.get("youtubeRestricted"))
-    return {"use_global_settings": False,
-            "use_global_blocked_services": not services, "blocked_services": services,
-            "filtering_enabled": bool(p.get("filtering")), "parental_enabled": bool(p.get("parental")),
-            "safebrowsing_enabled": bool(p.get("safeBrowsing")),
-            "safe_search": {"enabled": ss or yt, "bing": ss, "duckduckgo": ss, "google": ss,
-                            "pixabay": ss, "yandex": ss, "youtube": yt}}
-
-
 ADGUARD_YAML = "/var/lib/AdGuardHome/AdGuardHome.yaml"
 ADGUARD_TIER_ROOT = "/var/lib/helios-adguard"
 DNS_CONFIG = CFG.get("dns") or {}
@@ -1715,40 +1978,18 @@ def adguard_api(conf, path, body=None):
 
 
 def adguard_sync():
+    managed = set(read_json(ADGUARD_MANAGED, []) or [])
+    if not managed:
+        return "No legacy AdGuard client profiles to remove"
     conf = adguard_config()
     if not conf:
         return "AdGuard credentials are unavailable — skipping"
-    s = read_json(STATE, {}) or {}
-    managed = set(read_json(ADGUARD_MANAGED, []) or [])
-    existing = {c["name"]: c for c in (adguard_api(conf, "/control/clients").get("clients") or [])}
-    profs = {x["name"]: x for x in state_profiles(s)}
-    fallback = profs.get("default") or {"global": True}
-    wanted = {}
-    for d in s.get("devices", []):
-        ids = [x for x in (d.get("ip"), d.get("mac")) if x]
-        wanted[d["name"]] = {"name": d["name"], "ids": ids, "tags": [], "blocked_services": [], "upstreams": [],
-                             **profile_settings(profs.get(d.get("profile", "default"), fallback))}
-    # A network's default profile: one client for its whole subnet. AdGuard prefers
-    # an exact IP/MAC client, so named devices keep their own profile.
-    for n in (s.get("networks") or CATALOG.get("defaults", [])):
-        if n.get("defaultProfile") in profs:
-            wanted[NET_CLIENT_PREFIX + n["name"]] = {"name": NET_CLIENT_PREFIX + n["name"], "ids": [f"{n['prefix']}.0/24"], "tags": [],
-                                                     "blocked_services": [], "upstreams": [],
-                                                     **profile_settings(profs[n["defaultProfile"]])}
-    added = updated = removed = 0
-    for name, body in wanted.items():
-        if name in existing:
-            adguard_api(conf, "/control/clients/update", {"name": name, "data": body})
-            updated += 1
-        else:
-            adguard_api(conf, "/control/clients/add", body)
-            added += 1
-    for name in managed - set(wanted):
-        if name in existing:
-            adguard_api(conf, "/control/clients/delete", {"name": name})
-            removed += 1
-    write_json(ADGUARD_MANAGED, sorted(wanted))
-    return f"Magnetosphere (AdGuard): {added} added, {updated} updated, {removed} removed"
+    existing = {c["name"] for c in (adguard_api(conf, "/control/clients").get("clients") or [])}
+    removed = managed & existing
+    for name in sorted(removed):
+        adguard_api(conf, "/control/clients/delete", {"name": name})
+    write_json(ADGUARD_MANAGED, [])
+    return f"Removed {len(removed)} legacy AdGuard client profiles"
 
 
 # ---------------------------------------------------------- reboots
@@ -2335,23 +2576,30 @@ def device_dns_settings(state):
 def save_dns_tier(state, data):
     tier, resolver = data.get("id"), data.get("resolver")
     label = data.get("label")
-    if not isinstance(tier, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", tier) or tier in ("default", "site"):
-        fail("DNS tier ID must be 1–24 lowercase letters, digits or hyphens, starting with a letter")
+    if not isinstance(tier, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", tier) or tier == "site":
+        fail("DNS profile ID must be 1–24 lowercase letters, digits or hyphens, starting with a letter")
     if not isinstance(label, str) or not label.strip() or len(label.strip().encode()) > 96:
-        fail("enter a DNS tier label up to 96 bytes")
+        fail("enter a DNS profile label up to 96 bytes")
     if not isinstance(resolver, str) or resolver not in DNS_CONFIG.get("resolvers", {}):
         fail("unknown DNS resolver")
     tiers = state.setdefault("dnsTiers", {})
-    if data.get("create") is True and tier in tiers:
-        fail("a DNS tier with this ID already exists")
+    presets = DNS_CONFIG.get("presets", {})
+    if data.get("create") is True and (tier == "default" or tier in tiers or tier in presets):
+        fail("a DNS profile with this ID already exists")
+    if tier == "default" and resolver != "adguard":
+        fail("the Default DNS profile uses shared AdGuard")
     slot = (tiers.get(tier) or {}).get("slot")
     entry = {"label": label.strip(), "resolver": resolver}
-    if tier not in DNS_CONFIG.get("presets", {}):
+    if (filtering := data.get("filtering")) is not None:
+        if resolver != "adguard" or not isinstance(filtering, dict):
+            fail("filtering settings require an AdGuard DNS profile")
+        entry["filtering"] = normalize_filtering(filtering)
+    if tier != "default" and tier not in presets:
         occupied = {item.get("slot") for item in tiers.values()}
         if slot is None:
             slot = next((n for n in DNS_CONFIG.get("slots", []) if n not in occupied), None)
         if slot is None:
-            fail("all custom DNS tier slots are in use")
+            fail("all custom DNS profile slots are in use")
         entry["slot"] = slot
     tiers[tier] = entry
     return tier
@@ -2371,15 +2619,17 @@ def cmd_podman_tier_remove(a):
     with Lock():
         state = load_state()
         tiers = state.get("dnsTiers", {})
+        if a.id == "default":
+            fail("the Default DNS profile cannot be removed")
         if a.id not in tiers:
-            fail("unknown saved DNS tier")
+            fail("unknown saved DNS profile")
         site = DNS_CONFIG.get("siteNetworkTiers", {})
         networks = state.get("networks") or CATALOG.get("defaults", [])
         used = [n["name"] for n in networks if n.get("dnsTier") == a.id]
         used += [name for name, tier in site.items() if tier == a.id]
         used += [f"device {d['name']}" for d in state["devices"] if d.get("dnsTier") == a.id]
         if used:
-            fail(f"reassign this DNS tier first ({', '.join(sorted(set(used)))})")
+            fail(f"reassign this DNS profile first ({', '.join(sorted(set(used)))})")
         del tiers[a.id]
         if not tiers:
             state.pop("dnsTiers", None)
@@ -2464,7 +2714,7 @@ def cmd_podman_dns_set(a):
     with Lock():
         s = load_state()
         if not DNS_CONFIG or (a.tier != "site" and a.tier not in configured_dns_tiers(s)):
-            fail("unknown DNS tier")
+            fail("unknown DNS profile")
         selected = next((n for n in (s.get("networks") or CATALOG.get("defaults", []))
                          if n["name"] == a.network), None)
         if selected is None:
@@ -2744,11 +2994,27 @@ def cmd_profiles(a):
         use.setdefault(d.get("profile", "default"), []).append(d["name"])
     nets = {}
     for n in (s.get("networks") or CATALOG.get("defaults", [])):
-        if n.get("defaultProfile"):
-            nets.setdefault(n["defaultProfile"], []).append(n["name"])
+        profile = network_filtering_profile(n)
+        if profile:
+            nets.setdefault(profile, []).append(n["name"])
     out({"ok": True, "profiles": [{**p, "devices": use.get(p["name"], []), "networks": nets.get(p["name"], [])} for p in state_profiles(s)],
          "settings": PROFILE_CATALOG.get("settings", {}), "adguard": adguard_status(), "dns": DNS_CONFIG,
          "dirty": state_dirty()})
+
+
+def normalize_filtering(data):
+    result = {}
+    for key in PROFILE_KEYS:
+        if key == "global":
+            continue
+        value = data.get(key, False)
+        if not isinstance(value, bool):
+            fail(f"{key} must be true or false")
+        result[key] = value
+    services = data.get("blockedServices", [])
+    if not isinstance(services, list) or len(services) > 100 or not all(isinstance(x, str) and SERVICE_RE.match(x) for x in services):
+        fail("blockedServices: a list of AdGuard service ids (up to 100)")
+    return {**result, "blockedServices": sorted(set(services))}
 
 
 def cmd_profile_set(a):
@@ -2763,15 +3029,11 @@ def cmd_profile_set(a):
     if not isinstance(desc, str) or len(desc) > 160:
         fail("description: up to 160 characters")
     new = {"name": name, "label": label.strip(), "desc": desc.strip()}
-    for k in PROFILE_KEYS:
-        v = d.get(k, False)
-        if not isinstance(v, bool):
-            fail(f"{k} must be true or false")
-        new[k] = v
-    svc = d.get("blockedServices") or []
-    if not isinstance(svc, list) or len(svc) > 100 or not all(isinstance(x, str) and SERVICE_RE.match(x) for x in svc):
-        fail("blockedServices: a list of AdGuard service ids (up to 100)")
-    new["blockedServices"] = sorted(set(svc))
+    global_settings = d.get("global", False)
+    if not isinstance(global_settings, bool):
+        fail("global must be true or false")
+    new["global"] = global_settings
+    new.update(normalize_filtering({**d, "blockedServices": d.get("blockedServices") or []}))
     frm = d.get("from")
     with Lock():
         s = load_state()
@@ -2793,7 +3055,7 @@ def cmd_profile_set(a):
                     if dev.get("profile") == old["name"]:
                         dev["profile"] = name
                 for n in state_networks(s):
-                    if n.get("defaultProfile") == old["name"]:
+                    if network_filtering_profile(n) == old["name"]:
                         n["defaultProfile"] = name
         s["profiles"] = profs
         save_state(s)
@@ -2807,7 +3069,7 @@ def cmd_profile_remove(a):
         if not any(x["name"] == a.name for x in profs):
             fail(f"no profile {a.name!r}")
         devs = [d["name"] for d in s["devices"] if d.get("profile", "default") == a.name]
-        nets = [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", [])) if n.get("defaultProfile") == a.name]
+        nets = [n["name"] for n in (s.get("networks") or CATALOG.get("defaults", [])) if network_filtering_profile(n) == a.name]
         if devs or nets:
             who = ", ".join(devs[:5] + [f"network {x}" for x in nets]) + ("…" if len(devs) > 5 else "")
             fail(f"still in use by {who}: pick another profile for them first")
@@ -3025,10 +3287,16 @@ def cmd_qos_set(a):
     out({"ok": True, "settings": q, "dirty": True})
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def probe_cable_modem():
-    """Cable (DOCSIS) modems answer on 192.168.100.1 from the customer side."""
+    """Cable (DOCSIS) modems answer on 192.168.100.1 from the customer side. Many
+    redirect to HTTPS with a self-signed certificate: the redirect is the answer."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(MODEM_URL, method="GET"), timeout=2) as r:
+        with urllib.request.build_opener(_NoRedirect).open(urllib.request.Request(MODEM_URL, method="GET"), timeout=3) as r:
             return r.status < 500
     except urllib.error.HTTPError as e:
         return e.code < 500
@@ -3037,28 +3305,32 @@ def probe_cable_modem():
 
 
 def _transfer(url, seconds, upload=False, streams=4):
-    """Bytes moved in parallel streams within `seconds` (download, or POST uploads)."""
+    """Bytes moved in parallel streams within `seconds` (download, or POST uploads),
+    and the last error if a stream gave up."""
     import threading
-    total, stop, lock = [0], time.time() + seconds, threading.Lock()
+    total, stop, lock, err = [0], time.time() + seconds, threading.Lock(), [None]
     chunk = os.urandom(1 << 20)
+    # Cloudflare answers 403 to urllib's default User-Agent
+    headers = {"User-Agent": "HeliOS-qos/1"}
 
     def worker():
         while time.time() < stop:
             try:
                 if upload:
                     body = chunk * 8
-                    urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST"), timeout=seconds + 5).read()
+                    urllib.request.urlopen(urllib.request.Request(url, data=body, method="POST", headers=headers), timeout=seconds + 5).read()
                     with lock:
                         total[0] += len(body)
                 else:
-                    with urllib.request.urlopen(url, timeout=seconds + 5) as r:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=seconds + 5) as r:
                         while time.time() < stop:
                             b = r.read(1 << 16)
                             if not b:
                                 break
                             with lock:
                                 total[0] += len(b)
-            except Exception:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001
+                err[0] = e
                 return
     start = time.time()
     ts = [threading.Thread(target=worker, daemon=True) for _ in range(streams)]
@@ -3066,7 +3338,7 @@ def _transfer(url, seconds, upload=False, streams=4):
         t.start()
     for t in ts:
         t.join(seconds + 6)
-    return total[0], max(time.time() - start, 0.1)
+    return total[0], max(time.time() - start, 0.1), err[0]
 
 
 def _ping_ms(count=5):
@@ -3087,12 +3359,15 @@ def qos_measure(seconds=8):
         loaded = []
         pinger = threading.Thread(target=lambda: loaded.append(_ping_ms(8)), daemon=True)
         pinger.start()
-        down, dt = _transfer("https://speed.cloudflare.com/__down?bytes=250000000", seconds)
+        # Cloudflare refuses single downloads somewhere over 50 MB; streams reopen when one ends
+        down, dt, derr = _transfer("https://speed.cloudflare.com/__down?bytes=25000000", seconds)
         pinger.join(15)
-        up, ut = _transfer("https://speed.cloudflare.com/__up", seconds, upload=True)
+        up, ut, uerr = _transfer("https://speed.cloudflare.com/__up", seconds, upload=True)
     finally:
         if was:
             run(["systemctl", "start", "helios-sqm.service"], timeout=30)
+    if not down or not up:
+        fail(f"the speed test couldn't reach Cloudflare ({derr if not down else uerr or 'no data'})")
     return {"down": round(down * 8 / dt / 1e6, 1), "up": round(up * 8 / ut / 1e6, 1),
             "idleMs": idle, "loadedMs": loaded[0] if loaded else None}
 
@@ -6370,6 +6645,11 @@ def main():
     sub.add_parser("apply-status").set_defaults(fn=cmd_apply_status)
     sub.add_parser("apply-dismiss").set_defaults(fn=cmd_apply_dismiss)
     sub.add_parser("confirm").set_defaults(fn=cmd_confirm)
+    x = sub.add_parser("update", help="update the helios flake input with confirm-or-rollback")
+    x.add_argument("--check", action="store_true", help="fetch and list what changed, install nothing")
+    x.add_argument("--rev", help="install only if the update found is this revision (what you reviewed)")
+    x.set_defaults(fn=cmd_update)
+    sub.add_parser("update-status").set_defaults(fn=cmd_update_status)
     x = sub.add_parser("rollback")
     x.add_argument("--auto", action="store_true")
     x.set_defaults(fn=cmd_rollback)

@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
@@ -345,6 +346,29 @@ class HeliosCtl(unittest.TestCase):
         self.helios("discard")
         self.assertEqual(self.helios("firewall-policy")["rules"], [])
 
+    def test_firewall_group_editor_preserves_references_and_protects_builtins(self):
+        builtin = next(g for g in self.helios("firewall-policy")["groups"] if g["id"] == "kids")
+        self.assertTrue(builtin["builtin"])
+        self.assertFalse(self.firewall_edit("delete-group", id="kids", ok=False)["ok"])
+        self.assertFalse(self.firewall_edit("save-group", group={"name": "KIDS"}, ok=False)["ok"])
+        group_id = self.firewall_edit("save-group", group={"name": "Game consoles"})["id"]
+        device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family", "groups": [group_id]}
+        self.helios("device-set", json.dumps(device))
+        rule = self.firewall_edit("save-rule", rule={
+            "name": "Game WAN", "enabled": True, "action": "allow",
+            "source": {"type": "group", "ids": [group_id]}, "destination": {"type": "wan", "ids": []},
+            "service": {"type": "any"},
+        })
+        renamed = self.firewall_edit("save-group", group={"id": group_id, "name": "Consoles upstairs"})
+        self.assertIn({"id": group_id, "name": "Consoles upstairs"}, renamed["policy"]["groups"])
+        self.assertEqual(renamed["policy"]["rules"][0]["source"]["ids"], [group_id])
+        self.assertIn("Game WAN", self.firewall_edit("delete-group", id=group_id, ok=False)["error"])
+        self.firewall_edit("delete-rule", id=rule["id"])
+        self.assertIn("ceres", self.firewall_edit("delete-group", id=group_id, ok=False)["error"])
+        self.helios("device-set", json.dumps({**device, "groups": []}))
+        removed = self.firewall_edit("delete-group", id=group_id)
+        self.assertNotIn(group_id, [g["id"] for g in removed["policy"]["groups"]])
+
     def test_firewall_media_migration_preserves_scopes_and_casting(self):
         path = os.path.join(self.cfg, "state.json")
         state = load_json(path)
@@ -486,15 +510,45 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("still in use", self.helios("profile-remove", "office", ok=False)["error"])
         self.helios("profile-remove", "kid")                                 # unused default: removable
         self.assertNotIn("kid", [p["name"] for p in self.helios("profiles")["profiles"]])
-        # AdGuard mapping of the profile switches
-        sys.path.insert(0, os.path.dirname(CTL))
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("helios_ctl_mod", CTL)
-        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-        ag = mod.profile_settings({"filtering": True, "youtubeRestricted": True, "blockedServices": ["tiktok"]})
-        self.assertEqual((ag["use_global_settings"], ag["use_global_blocked_services"], ag["blocked_services"]), (False, False, ["tiktok"]))
-        self.assertEqual((ag["safe_search"]["enabled"], ag["safe_search"]["google"], ag["safe_search"]["youtube"]), (True, False, True))
-        self.assertEqual(mod.profile_settings({"global": True}), {"use_global_settings": True, "use_global_blocked_services": True})
+
+    def test_dns_profile_controls_adguard_instance_and_restores_dashboard_settings(self):
+        adguard_init = runpy.run_path(os.path.join(HERE, "../pkgs/adguard-init.py"))
+        configure = adguard_init["configure_filtering"]
+        baseline = Path(self.tmp) / "filtering-baseline.json"
+        config = {"filtering": {"parental_enabled": False, "filtering_enabled": False, "custom_rule": "keep"}}
+        policy = {"filtering": True, "parental": True, "youtubeRestricted": True, "blockedServices": ["tiktok"]}
+        self.assertTrue(configure(config, policy, baseline))
+        settings = config["filtering"]
+        self.assertTrue(settings["protection_enabled"])
+        self.assertTrue(settings["parental_enabled"])
+        self.assertFalse(settings["safe_search"]["google"])
+        self.assertTrue(settings["safe_search"]["youtube"])
+        self.assertEqual(settings["blocked_services"]["ids"], ["tiktok"])
+        configure(config, {"safeBrowsing": True}, baseline)
+        self.assertTrue(settings["safebrowsing_enabled"])
+        configure(config, None, baseline)
+        self.assertEqual(settings, {"parental_enabled": False, "filtering_enabled": False, "custom_rule": "keep"})
+
+    def test_management_network_default_filtering_is_unsupported(self):
+        path = os.path.join(self.cfg, "state.json")
+        state = load_json(path)
+        state["networks"] = load_json(os.path.join(HERE, "..", "pkgs", "networks.json"))["defaults"]
+        mgmt = next(n for n in state["networks"] if n["role"] == "mgmt")
+        mgmt["defaultProfile"] = "kid"
+        write_json(path, state)
+        write_json(os.path.join(self.data, "adguard-managed.json"), ["net-mgmt"])
+        ADGUARD["clients"].append({"name": "net-mgmt", "ids": ["10.99.0.0/24"]})
+
+        updated = next(n for n in self.helios("networks")["networks"] if n["role"] == "mgmt")
+        self.assertIsNone(updated["defaultProfile"])
+        result = self.helios("network-set", json.dumps({**mgmt, "from": mgmt["name"], "defaultProfile": "adult"}), ok=False)
+        self.assertIn("management network", result["error"])
+        kid = next(p for p in self.helios("profiles")["profiles"] if p["name"] == "kid")
+        self.assertNotIn(mgmt["name"], kid["networks"])
+        self.helios("adguard-sync")
+        self.assertNotIn("net-mgmt", [c["name"] for c in ADGUARD["clients"]])
+        self.helios("network-set", json.dumps({**mgmt, "from": mgmt["name"], "defaultProfile": None}))
+        self.assertNotIn("defaultProfile", next(n for n in load_json(path)["networks"] if n["role"] == "mgmt"))
 
     def test_qos_settings_and_recommendations(self):
         q = self.helios("qos")["settings"]
@@ -812,16 +866,17 @@ class HeliosCtl(unittest.TestCase):
         self.assertFalse(t["device"]["media"])
         self.assertEqual(r["device"]["ip"], "10.30.0.20")
 
-    def test_apply_confirm_commits_and_syncs_adguard(self):
+    def test_apply_confirm_commits_and_cleans_legacy_adguard_profiles(self):
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family", "profile": "kid"}))
+        write_json(os.path.join(self.data, "adguard-managed.json"), ["titan"])
+        ADGUARD["clients"].append({"name": "titan", "ids": ["10.20.0.10"], "filtering_enabled": False})
         self.helios("apply-start")
         st = self.wait_apply("confirm")
         self.assertGreater(st["deadline"], time.time())
         self.assertIn("nixos-rebuild switch", self.stub_log())
         names = {c["name"]: c for c in ADGUARD["clients"]}
-        self.assertTrue(names["ceres"]["parental_enabled"])
-        self.assertTrue(names["ceres"]["safe_search"]["youtube"])
-        self.assertTrue(names["titan"]["use_global_settings"] is False and names["titan"]["filtering_enabled"] is False)
+        self.assertNotIn("ceres", names)
+        self.assertNotIn("titan", names)
         self.assertIn("someone-manual", names)                       # never touch clients we don't manage
         self.assertTrue(any(c[2] == "Basic YWRtaW46cHc=" for c in ADGUARD["calls"] if c[0] == "GET"))
         self.helios("confirm")
@@ -851,6 +906,126 @@ class HeliosCtl(unittest.TestCase):
         self.assertFalse(self.helios("pending")["dirty"])
         self.assertNotIn("ceres", {d["name"] for d in load_json(os.path.join(self.cfg, "state.json"))["devices"]})
         self.assertEqual(self.helios("apply-status")["apply"]["state"], "rolledback")
+
+    # ---------------------------------------------------------- helios-ctl update
+    OLD_REV, NEW_REV = "a" * 40, "b" * 40
+
+    def setup_update(self, new=True):
+        def lock(rev):
+            return {"version": 7, "root": "root", "nodes": {
+                "root": {"inputs": {"helios": "helios", "nixpkgs": "nixpkgs"}},
+                "nixpkgs": {"locked": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "rev": "c" * 40}},
+                "helios": {"locked": {"type": "github", "owner": "helios-router", "repo": "helios", "rev": rev,
+                                      "lastModified": 1764633600}, "inputs": {"nixpkgs": ["nixpkgs"]}}}}
+        self.lock_path = os.path.join(self.cfg, "flake.lock")
+        write_json(self.lock_path, lock(self.OLD_REV))
+        self.old_lock = read_file(self.lock_path)
+        new_lock = os.path.join(self.tmp, "new-flake.lock")
+        write_json(new_lock, lock(self.NEW_REV))
+        self.new_lock = read_file(new_lock)
+        src = os.path.join(self.tmp, "src")
+        moved = "- Remote access is IPv4-only inside the container too.\n  Before, clients' IPv6 could pass.\n"
+        for rev, text in ((self.OLD_REV, "# Changelog\n\n## [Unreleased]\n\n### Fixed\n" + moved),
+                          (self.NEW_REV, "# Changelog\n\n## [Unreleased]\n\n### Added\n- `helios-ctl update` keeps the\n"
+                           "  confirm window.\n\n## [0.1.0] - 2026-12-01\n\n### Fixed\n" + moved)):
+            os.makedirs(os.path.join(src, rev))
+            write_file(os.path.join(src, rev, "CHANGELOG.md"), text)
+        profile = os.path.join(self.tmp, "profile")
+        os.makedirs(os.path.join(profile, "bin"))
+        stc = os.path.join(profile, "bin", "switch-to-configuration")
+        write_file(stc, '#!/bin/sh\necho "switch-to-configuration $*" >> "$STUB_LOG"\n')
+        os.chmod(stc, 0o700)
+        self.env.update(STUB_NIX_SRC=src, HELIOS_SYSTEM_PROFILE=profile)
+        if new:
+            self.env["STUB_NIX_NEW_LOCK"] = new_lock
+
+    def committed_lock(self):
+        return subprocess.run(["git", "-C", self.cfg, "show", "HEAD:flake.lock"], capture_output=True, text=True).stdout
+
+    def test_update_check_lists_new_changelog_entries_and_keeps_the_lock(self):
+        self.setup_update()
+        r = self.helios("update", "--check")
+        self.assertEqual(r["current"]["rev"], self.OLD_REV)
+        self.assertEqual(r["available"]["rev"], self.NEW_REV)
+        # only the new entry: the one that moved from Unreleased to 0.1.0 isn't news
+        self.assertEqual(r["entries"], [{"release": "Unreleased", "section": "Added",
+                                         "text": "`helios-ctl update` keeps the confirm window."}])
+        self.assertNotIn("lock", r)
+        self.assertEqual(read_file(self.lock_path), self.old_lock)   # nothing installed by a check
+        self.assertIn("nix flake update helios", self.stub_log())
+        status = self.helios("update-status")
+        self.assertTrue(status["supported"])
+        self.assertEqual(status["available"]["rev"], self.NEW_REV)
+        self.assertEqual(len(status["entries"]), 1)
+
+    def test_update_is_tested_then_made_the_boot_default_on_confirm(self):
+        self.setup_update()
+        self.helios("update", "--check")
+        r = self.helios("update", "--rev", self.NEW_REV[:7])
+        self.assertEqual(r["changes"], ["Update HeliOS aaaaaaa → bbbbbbb"])
+        self.wait_apply("confirm")
+        self.assertEqual(read_file(self.lock_path), self.new_lock)
+        self.assertEqual(self.committed_lock(), self.old_lock)
+        log = self.stub_log()
+        self.assertIn("nixos-rebuild test", log)
+        self.assertNotIn("nixos-rebuild boot", log)                 # still boots the old HeliOS
+        self.assertNotIn("nixos-rebuild switch", log)
+        self.assertIn("already confirm", self.helios("apply-start", ok=False)["error"])
+        self.helios("confirm")
+        self.assertIn("nixos-rebuild boot", self.stub_log())
+        self.assertEqual(self.committed_lock(), self.new_lock)
+        self.assertEqual(self.helios("history")["commits"][0]["subject"], "Update HeliOS aaaaaaa → bbbbbbb")
+        self.assertEqual(self.helios("apply-status")["apply"]["state"], "done")
+        self.assertIsNone(self.helios("update-status").get("available"))
+        # a later settings apply is an ordinary switch again
+        self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        self.helios("confirm")
+        self.assertIn("nixos-rebuild switch", self.stub_log())
+
+    def test_unconfirmed_update_switches_back_and_restores_the_lock(self):
+        self.setup_update()
+        self.helios("update")                      # checks by itself when nothing was reviewed
+        self.wait_apply("confirm")
+        self.helios("rollback", "--auto")
+        log = self.stub_log()
+        self.assertIn("switch-to-configuration test", log)
+        self.assertNotIn("--rollback", log)        # the boot default is still the old HeliOS
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        self.assertEqual(self.committed_lock(), self.old_lock)
+        st = self.helios("apply-status")["apply"]
+        self.assertEqual((st["state"], st["message"]), ("rolledback", "Update rolled back automatically"))
+        self.assertIn("nothing waiting", self.helios("confirm", ok=False)["error"])
+
+    def test_update_refusals_and_failures_leave_the_router_as_it_was(self):
+        self.setup_update(new=False)
+        r = self.helios("update")
+        self.assertEqual(r["state"], "current")
+        self.assertIsNone(r["available"])
+        self.env["STUB_NIX_FAIL"] = "1"
+        self.assertIn("Could not resolve host", self.helios("update", "--check", ok=False)["error"])
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        del self.env["STUB_NIX_FAIL"]
+        self.env["STUB_NIX_NEW_LOCK"] = os.path.join(self.tmp, "new-flake.lock")
+        self.helios("update", "--check")
+        self.assertIn("not the one you reviewed", self.helios("update", "--rev", "1234567", ok=False)["error"])
+        self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
+        self.assertIn("pending settings", self.helios("update", ok=False)["error"])
+        self.helios("discard")
+        write_file(self.lock_path, self.old_lock + " ")
+        self.assertIn("aren't committed", self.helios("update", "--check", ok=False)["error"])
+        write_file(self.lock_path, self.old_lock)
+        self.env["STUB_FAIL"] = "1"
+        self.helios("update")
+        st = self.wait_apply("failed")
+        self.assertEqual(st["message"], "Update failed — see log")
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        self.assertNotIn("switch-to-configuration", self.stub_log())
+
+    def test_update_without_a_helios_flake_input_is_refused(self):
+        self.assertFalse(self.helios("update-status")["supported"])
+        self.assertIn("no flake.lock", self.helios("update", "--check", ok=False)["error"])
 
     def test_block_is_instant_and_committed(self):
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
@@ -1011,7 +1186,7 @@ class HeliosCtl(unittest.TestCase):
         device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
         self.assertNotIn("dnsTier", self.helios("device-set", json.dumps(device))["device"])
         self.assertEqual(self.helios("devices")["dns"]["networkTiers"]["family"], "family")
-        self.assertIn("unknown DNS tier", self.helios("device-set", json.dumps({**device, "dnsTier": "site"}), ok=False)["error"])
+        self.assertIn("unknown DNS profile", self.helios("device-set", json.dumps({**device, "dnsTier": "site"}), ok=False)["error"])
         self.assertIn("valid IPv4 reservation", self.helios(
             "device-set", json.dumps({**device, "dnsTier": "default", "ip": "10.30.0.1"}), ok=False)["error"])
         saved = self.helios("device-set", json.dumps({**device, "dnsTier": "default"}))
@@ -1020,7 +1195,7 @@ class HeliosCtl(unittest.TestCase):
         state = load_json(os.path.join(self.cfg, "state.json"))
         next(d for d in state["devices"] if d["mac"] == device["mac"])["dnsTier"] = "gone"
         write_json(os.path.join(self.cfg, "state.json"), state)
-        self.assertIn("pick a defined DNS tier for ceres", self.helios("apply-start", ok=False)["error"])
+        self.assertIn("pick a defined DNS profile for ceres", self.helios("apply-start", ok=False)["error"])
         self.helios("device-set", json.dumps({**device, "dnsTier": "default"}))
         self.assertNotIn("dnsTier", self.helios("device-set", json.dumps({**device, "dnsTier": None}))["device"])
 
@@ -1047,12 +1222,30 @@ class HeliosCtl(unittest.TestCase):
 
         save("work", "quad9")
         save("lab", "adguard")
-        self.assertEqual(set(self.helios("pending")["changes"]), {"Add DNS tier work", "Add DNS tier lab"})
+        self.assertEqual(set(self.helios("pending")["changes"]), {"Add DNS profile work", "Add DNS profile lab"})
         command("cmd_podman_dns_set", network="family", tier="work")
         save("work", "cloudflare")
         state = load_json(os.path.join(self.cfg, "state.json"))
         self.assertEqual(state["dnsTiers"]["work"], {"label": "Work", "resolver": "cloudflare", "slot": 1})
         self.assertEqual(state["dnsTiers"]["lab"]["slot"], 2)
+        command("cmd_podman_tier_set", json=json.dumps({
+            "id": "default", "label": "Default", "resolver": "adguard",
+            "filtering": {"parental": True, "blockedServices": ["roblox", "tiktok", "roblox"]},
+        }))
+        filtering = self.helios("networks")["dns"]["tiers"]["default"]["filtering"]
+        self.assertTrue(filtering["parental"])
+        self.assertEqual(filtering["blockedServices"], ["roblox", "tiktok"])
+        self.assertIn("Edit DNS profile default", self.helios("pending")["changes"])
+        rejected = io.StringIO()
+        with contextlib.redirect_stdout(rejected), self.assertRaises(SystemExit):
+            ctl["cmd_podman_tier_remove"](SimpleNamespace(id="default"))
+        self.assertIn("cannot be removed", json.loads(rejected.getvalue())["error"])
+        rejected = io.StringIO()
+        with contextlib.redirect_stdout(rejected), self.assertRaises(SystemExit):
+            ctl["cmd_podman_tier_set"](SimpleNamespace(json=json.dumps({
+                "id": "work", "label": "Work", "resolver": "quad9", "filtering": {"parental": True},
+            })))
+        self.assertIn("require an AdGuard", json.loads(rejected.getvalue())["error"])
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             command("cmd_podman_tier_remove", id="work")
         command("cmd_podman_dns_set", network="family", tier="site")
@@ -1157,9 +1350,11 @@ class HeliosCtl(unittest.TestCase):
         with open(os.path.join(self.data, "adguard.json"), "w") as f:
             json.dump({"url": "http://127.0.0.1:3000", "user": "admin", "password": "pw"}, f)
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "kids-pc", "vlan": "family", "profile": "kid"}))
+        write_json(os.path.join(self.data, "adguard-managed.json"), ["kids-pc"])
+        ADGUARD["clients"].append({"name": "kids-pc", "ids": ["10.30.0.101"]})
         self.helios("apply-start")
         self.wait_apply("confirm")
-        self.assertIn("kids-pc", {c["name"] for c in ADGUARD["clients"]})
+        self.assertNotIn("kids-pc", {c["name"] for c in ADGUARD["clients"]})
 
     def test_tailscale_login(self):
         key = os.path.join(self.fake, "var/lib/tailscale/authkey")

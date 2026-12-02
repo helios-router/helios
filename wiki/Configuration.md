@@ -71,7 +71,7 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 
 | Option | Default | Meaning |
 |---|---|---|
-| `helios.dns.networkTiers` | `{ }` | Map network names to a saved DNS tier ID or the Family, Kids, or Strict preset. The assigned instance applies its DNS policy to the entire VLAN. Choose a DNS tier in the Networks editor to override the site default. |
+| `helios.dns.networkTiers` | `{ }` | Map network names to a saved DNS Profile ID or the Family, Kids, or Strict preset. The assigned instance applies its DNS policy to the entire VLAN. Choose a DNS Profile in the Networks editor to override the site default. |
 | `helios.printing.enable` | `false` | Default for the Print server service (CUPS, shared to networks with `printing`). |
 | `helios.printing.drivers` | `[ ]` | CUPS driver packages from nixpkgs; empty for driverless printers. |
 | `helios.printing.unfreeDrivers` | `[ ]` | Package names of proprietary drivers to allow, for example `[ "canon-cups-ufr2" ]`. |
@@ -135,7 +135,7 @@ Top-level keys. All are optional except where noted; missing keys take the defau
 | `devices` | Named devices. |
 | `qos` | Smart queue settings. |
 | `upnp` | UPnP / NAT-PMP settings. |
-| `profiles` | Filtering profiles. Absent: the defaults in `pkgs/profiles.json`. |
+| `dnsTiers` | DNS Profile definitions. Each has a resolver and can include filtering settings for AdGuard. |
 | `maintenance` | Reboot window. |
 | `logwatch` | AI log triage settings. |
 | `drivers` | Built-in driver switches and settings. |
@@ -156,7 +156,7 @@ Top-level keys. All are optional except where noted; missing keys take the defau
 | `role` | `trusted`, `family`, `iot`, `guest`, `strict` or `mgmt`. |
 | `color` | Optional `#rrggbb`. |
 | `access` | Optional overrides of the role's flags (`admin`, `internet`, `reach`, `filtered`, `mdns`, `printing`, `upnp`, `cast`, `forceNtp`, `tailnet`, `quarantine`). |
-| `defaultProfile` | Optional filtering profile for unnamed devices on this network. |
+| `dnsTier` | Optional DNS Profile assignment for this network. |
 
 At most 32 networks. `reach` is `"all"` or a list of network names.
 
@@ -168,7 +168,7 @@ At most 32 networks. `reach` is `"all"` or a list of network names.
 | `name` | Lowercase letters, digits and dashes, up to 32. Becomes `<name>.<domain>`. Not starting with `net-`. |
 | `vlan` | Network name. |
 | `ip` | Fixed address in that network (`.20` to `.99`, chosen automatically). |
-| `profile` | Filtering profile name. |
+| `dnsTier` | Optional DNS Profile override for this device. |
 | `blocked` | `true` while paused. |
 | `media` | A TV or similar that may reach media servers and be cast to. Ignored on admin networks. |
 | `mediaServers` | Names of the servers a media device may use; absent means all. |

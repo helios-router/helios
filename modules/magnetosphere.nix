@@ -81,13 +81,14 @@ in
       }) tiers;
 
     systemd.services = lib.mapAttrs' (tier: ports:
-      lib.nameValuePair (unit tier) {
+      let filtering = pkgs.writeText "helios-dns-${tier}-filtering.json" (builtins.toJSON (ports.filtering or null));
+      in lib.nameValuePair (unit tier) {
         after = [ "nftables.service" "systemd-tmpfiles-setup.service" ];
         requires = [ "nftables.service" ];
         partOf = [ "nftables.service" ];
         serviceConfig = {
           ExecStartPre = lib.mkBefore [
-            "${python}/bin/python3 ${../pkgs/adguard-init.py} ${tier} ${toString ports.dns} ${toString ports.web} ${toString package.schema_version}"
+            "${python}/bin/python3 ${../pkgs/adguard-init.py} ${tier} ${toString ports.dns} ${toString ports.web} ${toString package.schema_version} ${filtering}"
           ];
           Restart = lib.mkForce "on-failure";
         };
@@ -97,7 +98,6 @@ in
           wantedBy = [ "multi-user.target" ];
           after = [ "adguardhome.service" ];
           wants = [ "adguardhome.service" ];
-          restartIfChanged = false;
           serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
           script = ''
             for _ in $(seq 20); do

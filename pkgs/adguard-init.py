@@ -8,7 +8,6 @@ import sys
 import tempfile
 
 import bcrypt
-import yaml
 
 
 def write_private(path, text):
@@ -53,16 +52,49 @@ def seed(tier, schema):
     }
 
 
-def main(tier, dns_port, web_port, schema):
+def configure_filtering(config, policy, baseline):
+    keys = ("protection_enabled", "filtering_enabled", "safebrowsing_enabled",
+            "parental_enabled", "safe_search", "blocked_services")
+    if policy is None and not baseline.is_file():
+        return False
+    target = config.setdefault("filtering", {})
+    if policy is None:
+        original = json.loads(baseline.read_text())
+        for key in keys:
+            target.pop(key, None)
+        target.update(original)
+        return True
+    if not baseline.is_file():
+        write_private(baseline, json.dumps({key: target[key] for key in keys if key in target}))
+    safe = policy.get("safeSearch", False)
+    youtube = policy.get("youtubeRestricted", False)
+    target.update({
+        "protection_enabled": True,
+        "filtering_enabled": policy.get("filtering", False),
+        "safebrowsing_enabled": policy.get("safeBrowsing", False),
+        "parental_enabled": policy.get("parental", False),
+        "safe_search": {"enabled": safe or youtube, "youtube": youtube, **dict.fromkeys(
+            ("bing", "duckduckgo", "ecosia", "google", "pixabay", "yandex"), safe
+        )},
+        "blocked_services": {"schedule": {"time_zone": "UTC"}, "ids": policy.get("blockedServices", [])},
+    })
+    return True
+
+
+def main(tier, dns_port, web_port, schema, policy=None):
+    import yaml
+
     os.umask(0o077)
     directory = Path("/var/lib/helios-adguard") / tier
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / "AdGuardHome.yaml"
+    baseline = directory / "filtering-baseline.json"
     credentials_dir = Path("/var/lib/helios")
     credentials_path = credentials_dir / f"adguard-{tier}.json"
     if target.exists():
         # An archived tier may be re-created with a new listener slot.
         config = yaml.safe_load(target.read_text())
+        changed = configure_filtering(config, policy, baseline)
         if config["dns"]["port"] != dns_port or config["http"]["address"].rsplit(":", 1)[-1] != str(web_port):
             config["dns"]["port"] = dns_port
             config["http"]["address"] = f"0.0.0.0:{web_port}"
@@ -73,7 +105,11 @@ def main(tier, dns_port, web_port, schema):
             if isinstance(login, dict):
                 login["url"] = f"http://127.0.0.1:{web_port}"
                 write_private(credentials_path, json.dumps(login) + "\n")
+            changed = True
+        if changed:
             write_private(target, yaml.safe_dump(config, sort_keys=False))
+            if policy is None:
+                baseline.unlink(missing_ok=True)
         return
     credentials_dir.mkdir(exist_ok=True)
     old = Path("/var/lib/AdGuardHome")
@@ -117,13 +153,17 @@ def main(tier, dns_port, web_port, schema):
         "serve_plain_dns": True, "hostsfile_enabled": True,
     })
     config.setdefault("dhcp", {})["enabled"] = False
+    configure_filtering(config, policy, baseline)
     write_private(credentials_path, json.dumps({
         "url": f"http://127.0.0.1:{web_port}", "user": name, "password": password,
     }) + "\n")
     # Write this last, so an interrupted provisioning never starts an open wizard.
     write_private(target, yaml.safe_dump(config, sort_keys=False))
+    if policy is None:
+        baseline.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
-    tier, dns, web, version = sys.argv[1:]
-    main(tier, int(dns), int(web), int(version))
+    tier, dns, web, version, *filtering = sys.argv[1:]
+    policy = json.loads(Path(filtering[0]).read_text()) if filtering else None
+    main(tier, int(dns), int(web), int(version), policy)

@@ -7,11 +7,11 @@
     { "id": "ipp", "builtin": true, "name": "IPP Printing", "entries": [{ "proto": "tcp", "ports": "631" }] }
   ],
   "groups": [
-    { "id": "phone", "name": "Phone" },
-    { "id": "kids", "name": "Kids" },
-    { "id": "iot", "name": "IoT devices" },
-    { "id": "tv", "name": "TV" },
-    { "id": "desktop", "name": "Desktop" },
-    { "id": "console", "name": "Console" }
+    { "id": "phone", "name": "Phone", "builtin": true },
+    { "id": "kids", "name": "Kids", "builtin": true },
+    { "id": "iot", "name": "IoT devices", "builtin": true },
+    { "id": "tv", "name": "TV", "builtin": true },
+    { "id": "desktop", "name": "Desktop", "builtin": true },
+    { "id": "console", "name": "Console", "builtin": true }
   ]
 }

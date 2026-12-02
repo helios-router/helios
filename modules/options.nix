@@ -44,11 +44,18 @@ let
   networks = map resolve (state.networks or catalog.defaults);
   names = map (n: n.name) networks;
   configuredDnsTiers = state.dnsTiers or { };
-  validTier = id: tier: id != "default" && id != "site"
+  validDnsFiltering = filtering: builtins.isAttrs filtering
+    && builtins.all (key: builtins.isBool (filtering.${key} or false))
+      [ "filtering" "safeBrowsing" "parental" "safeSearch" "youtubeRestricted" ]
+    && builtins.isList (filtering.blockedServices or [ ]) && lib.length (filtering.blockedServices or [ ]) <= 100
+    && builtins.all (id: builtins.isString id && builtins.match "[a-z0-9_]{1,64}" id != null) (filtering.blockedServices or [ ]);
+  validTier = id: tier: id != "site"
     && builtins.match "[a-z][a-z0-9-]{0,23}" id != null
     && builtins.isAttrs tier && builtins.isString (tier.label or null) && tier.label != ""
     && builtins.stringLength tier.label <= 96
     && builtins.isString (tier.resolver or null) && builtins.hasAttr tier.resolver dnsResolvers
+    && (id != "default" || tier.resolver == "adguard")
+    && (!(tier ? filtering) || (tier.resolver == "adguard" && validDnsFiltering tier.filtering))
     && (builtins.hasAttr id dnsPresets || (builtins.isInt (tier.slot or null) && lib.elem tier.slot customDnsSlots));
   validDnsTiers = lib.filterAttrs validTier configuredDnsTiers;
   dnsAssignments = cfg.dns.networkTiers // builtins.listToAttrs (map
@@ -66,7 +73,8 @@ let
     // lib.mapAttrs (id: tier:
       let ports = dnsPresets.${id} or { dns = 15300 + tier.slot; web = 15400 + tier.slot; };
       in { inherit (tier) label resolver; } // (if tier.resolver == "adguard" then
-        { inherit (ports) dns web; } else { inherit (dnsResolvers.${tier.resolver}) dns; })
+        { inherit (ports) dns web; } // lib.optionalAttrs (tier ? filtering) { inherit (tier) filtering; }
+        else { inherit (dnsResolvers.${tier.resolver}) dns; })
     ) validDnsTiers;
   # Keep service listeners and published VLAN ports separate. Multiple VLANs
   # can use the same tier, with its original settings and client addresses.

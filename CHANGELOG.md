@@ -83,6 +83,14 @@ track `main` through the flake, and the commit hash is the version.
   `solarWind.exposure = "proxy"` only the alert is sent
   (`helios.gate.codeNotification`). Routers set up before get the topic's access
   rules added at the next apply; subscribe to it on your own phone.
+- HeliOS updates get the same two-minute confirm-or-rollback window as Apply.
+  `helios-ctl update` (and **Install update** in the new HeliOS updates card on
+  Advanced) fetches the newest `helios` input, lists the CHANGELOG.md entries
+  since the version you run, and starts it with `nixos-rebuild test`. Only
+  **Keep update** makes it the boot default (`nixos-rebuild boot`) and commits
+  `flake.lock`. Without a confirm, or after a restart, the router goes back to
+  the HeliOS it had. Before, `nix flake update helios` + `nixos-rebuild switch`
+  had no way back but the boot menu, and a broken update took a house offline.
 - Hardware → Found on your network also finds switches and access points that
   don't speak LLDP: by hostname (RT-AX88U, Deco, UAP, TL-SG108E…) or a
   network-only MAC maker (nmap's prefix table), from DHCP leases and neighbours.

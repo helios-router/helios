@@ -6,6 +6,8 @@ Related pages: [Devices](Page-Devices), [Hardware](Page-Hardware) (which switch 
 
 The Networks tab has three sections: Networks (this page), DNS & filtering (Advanced) and Internet & QoS.
 
+Switch to **Advanced** to see management networks in the Networks and Devices lists.
+
 ## Default networks
 
 A fresh install has five networks:
@@ -60,8 +62,7 @@ Saving runs `helios-ctl network-set` and is a pending change until you apply. Er
 | VLAN id | 2 to 4094. Must not be the WAN VLAN (10 unless your site changed it) and must be unique. A new network suggests 70, then 80, 90 and so on, whichever is free. |
 | Subnet | The first three octets of a private `/24`, for example `10.70.0`. Must be unique, and must not overlap `10.60.0`, `10.61.0` or `10.62.0`, which the remote access container uses. A new network suggests `10.<vlan>.0`. Changing it moves the fixed IPs of devices on this network, keeping the last number. |
 | IPv6 | Off by default. When on, you choose a subnet id from `0x0` to `0xff`. The router takes that `/64` from the `/56` your ISP delegates, advertises it and acts as the IPv6 DNS server. Must be unique. |
-| DNS tier | Follow site.nix, choose an existing tier, or create one in the same form. Dedicated AdGuard starts on Apply. Quad9 and Cloudflare use a shared DNS forwarder. |
-| Filtering for unnamed devices | Only shown when profiles exist. Picks the profile that devices you have not named get, or "AdGuard's global settings". See [Filtering](Page-Filtering). Named devices always use their own profile. |
+| DNS Profile | Follow site.nix or select a profile for this network. Create and edit profiles in [DNS & filtering](Page-Filtering). |
 | Role | Radio cards: Trusted, Family, IoT, Guest, Strict, Mgmt. Picking a role resets the access switches below to that role's defaults. |
 | Access switches | See below. A "changed" badge marks any switch that differs from the role. Only the differences are saved, so later improvements to a role's defaults still reach your network. |
 | Can open connections to | "Every network", or a list of the other networks. |
@@ -76,13 +77,13 @@ Rules enforced when saving:
 
 **Remove network** is disabled while the network has named devices ("Move or forget its devices first"). You cannot remove the last admin network or the last network. Removing a network also turns port modes that used it to "unused" and drops SSIDs and other references to it. The confirmation says VLAN and subnet go away when you apply.
 
-## DNS tiers
+## DNS Profiles
 
-The **DNS tiers** card manages resolvers shared across networks. Use **Open AdGuard** in the network list or tier card to configure an active instance. The **Default** row links to the shared AdGuard dashboard. Saving a network with a new tier stages both changes together. Apply activates them.
+The **DNS Profiles** card in **DNS & filtering** manages resolvers and filtering. Assign a profile in the Networks editor. The **Open AdGuard** link opens the active instance for that network.
 
-Each network has a DNS port based on its VLAN ID. For example, VLAN 20 uses DNS port 5320, and its AdGuard admin URL uses port 3020. VLAN 40 uses 5340 and 3040. VLAN clients can query their own port over TCP or UDP. DHCP and IPv6 router advertisements continue to use standard DNS port 53. The AdGuard URL is restricted to router admins. Public-provider tiers have a DNS port.
+Each network has a DNS port based on its VLAN ID. For example, VLAN 20 uses DNS port 5320, and its AdGuard admin URL uses port 3020. VLAN 40 uses 5340 and 3040. VLAN clients can query their own port over TCP or UDP. DHCP and IPv6 router advertisements continue to use standard DNS port 53. The AdGuard URL is restricted to router admins. Public-provider profiles have a DNS port.
 
-For VLAN IDs of 1000 and above, or when a preferred port is reserved by another router service, the affected port uses its fallback range. Add the VLAN ID to 16000 for DNS or 21000 for AdGuard. The Networks table shows the active ports. Several VLANs assigned to the same tier share its resolver and AdGuard configuration.
+For VLAN IDs of 1000 and above, or when a preferred port is reserved by another router service, the affected port uses its fallback range. Add the VLAN ID to 16000 for DNS or 21000 for AdGuard. The Networks table shows the active ports. Several VLANs assigned to the same profile share its resolver and AdGuard configuration.
 
 ## The roles
 
@@ -128,6 +129,6 @@ Anti-spoofing: on non-admin networks, packets whose source address is outside th
 
 - Page: `viewNetworks` (`pkgs/photosphere/photosphere.js:1112`), editor `editNetwork` (`:1147`), switch labels `ACCESS_UI` (`:1105`).
 - Backend: `cmd_networks` (`pkgs/helios-ctl.py:617`), `cmd_network_set` (`:652`), `cmd_network_remove` (`:746`), `clean_access` (`:635`), rename and drop helpers `hardware_rename_network` (`:2666`) and `hardware_drop_network` (`:2684`).
-- State key: `networks[]` in `state.json` (`name`, `label`, `vlan`, `prefix`, `ipv6`, `role`, `color`, `access` (overrides only), `defaultProfile`).
+- State key: `networks[]` in `state.json` (`name`, `label`, `vlan`, `prefix`, `ipv6`, `role`, `color`, `access` (overrides only), `dnsTier`).
 - Catalog: `pkgs/networks.json` (roles, switch descriptions, default networks).
 - Router side: VLAN interfaces, addresses and IPv6 in `modules/lagrange.nix`, DHCP pools in `modules/galileo.nix`; every firewall rule in `modules/heliopause.nix`; Tailscale routes in `modules/tailscale.nix`.
