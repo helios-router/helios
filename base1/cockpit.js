@@ -36,6 +36,7 @@
   let maint = { rebootWindow: { enabled: false, days: ["sun"], time: "04:00" } }, maint0 = JSON.parse(JSON.stringify(maint));
   let account = { totp: false, pending: null };
   let gate = { synced: false, enforced: false, passkeys: [], totp: false };
+  let gateName = { applied: { domain: null, dnsProvider: null, acmeEmail: null }, saved: { domain: null, dnsProvider: null, acmeEmail: null } };
   let lwState = {}, lwState0 = {}, lwFiles = { "model.gguf": 1107409472 }, lwDl = null,
     lwPaused = { since: T0 - 3600, until: T0 + 5 * 3600, reason: "CPU pressure 52%" };
   const svcOn = (id, over = svcOver) => (over[id] ?? SVC_DEFAULTS[id]);
@@ -1078,14 +1079,37 @@
         return { ok: true, enabled, url: "https://helios.home.arpa:9090", fqdn: "helios.home.arpa", rescue: true, legacyTotp: account.totp,
           enforced: enabled && gate.enforced, synced: enabled && gate.synced, passkeys: enabled ? gate.passkeys : [], totp: enabled && gate.totp,
           error: null, autheliaVersion: "4.39.28", ca: true,
-          certificate: { domain: null, provider: null, tokenSet: false, issuer: "router", expires: null } };
+          certificate: gateName.applied.domain
+            ? { domain: gateName.applied.domain, provider: gateName.applied.dnsProvider, tokenSet: gate.tokenSet, issuer: "router", expires: null,
+                tokenExpires: gate.tokenExpires, log: gate.tokenSet ? ["info: obtaining certificate", "info: waiting on internal rate limiter"] : undefined }
+            : { domain: null, provider: null, tokenSet: false, issuer: "router", expires: null },
+          name: { applied: gateName.applied, saved: gateName.saved, site: { domain: null, dnsProvider: null, acmeEmail: null }, readOnly: [] },
+          codeNotification: "code" };
+      }
+      case "gate-domain": {
+        const opt = k => { const a = args.find(x => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : null; };
+        const current = gateName.applied.domain || gateName.saved.domain;
+        const next = args.includes("--clear") ? null : (opt("domain") || "").trim().toLowerCase();
+        if (next !== null && !/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$/.test(next))
+          return { ok: false, error: "That isn't a name the router can use: lowercase letters, digits and - in parts separated by dots, like helios.example.com" };
+        if (current && next !== current && !args.includes("--confirm-rename"))
+          return { ok: false, confirm: "rename", from: current, to: next, error: `Passkeys are tied to ${current}. After this change they stop working at the sign-in page and need registering again for ${next || "the router’s own name"} (the code fallback still works). Confirm the rename to go ahead.` };
+        gateName.saved = next === null ? { domain: null, dnsProvider: null, acmeEmail: null } : { domain: next, dnsProvider: opt("provider") || "cloudflare", acmeEmail: opt("email") };
+        gateName.applied = { ...gateName.saved };   // the demo applies at once
+        return { ok: true, changed: true, dirty: true };
       }
       case "gate-sync": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
         gate.synced = true;
         // the demo has no browser key ceremony: pretend one was registered later
         setTimeout(() => { if (!gate.passkeys.length) gate.passkeys = [{ kid: "demo1", description: "pico-fido", created: new Date().toISOString(), lastUsed: null, discoverable: true, verified: true }]; }, 4000);
         return { ok: true, user: "admin" }; }
-      case "gate-dns-token": return { ok: false, error: "No own domain set: helios.gate.domain in site.nix" };
+      case "gate-dns-token": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
+        if (!gateName.applied.domain) return { ok: false, error: "No own name for the sign-in page yet: choose “Your own name” above, save and apply first" };
+        gate.tokenSet = !!d.token;
+        // A demo token containing "short" acts like an 8-day Cloudflare token
+        gate.tokenExpires = /short/.test(d.token || "") ? Math.floor(Date.now() / 1000) + 8 * 86400 : null;
+        return { ok: true, tokenSet: gate.tokenSet, issuer: "router", tokenExpires: gate.tokenExpires,
+          warning: gate.tokenExpires ? "This token expires in 8 days, before the certificate's first renewals. Make a new one with no expiry (Cloudflare: TTL left empty) and set it here." : undefined }; }
       case "gate-code": return { ok: true, code: "7XKQ2M9P", sent: new Date().toISOString().slice(0, 19).replace("T", " "), text: null };
       case "gate-ca": return { ok: true, pem: "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n", filename: "helios-demo-ca.crt" };
       case "gate-totp-begin": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };

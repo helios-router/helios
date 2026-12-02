@@ -528,3 +528,10 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
   .rules-table tr.rules-fallback { display: block; }
   .rules-table tr.rules-fallback td { grid-column: auto; }
 }
+
+/* Passkey sign-in → certificate step: your own name or the router's own */
+.gate-name-fields input, .gate-name-fields select { width: 100%; max-width: 26rem; }
+.gate-help { margin: 6px 0 10px; padding-left: 1.3em; }
+.gate-log { white-space: pre-wrap; word-break: break-word; max-height: 8em; overflow: auto; margin: 4px 0 10px; }
+.gate-change { margin-top: 10px; }
+.gate-change > summary { cursor: pointer; }
