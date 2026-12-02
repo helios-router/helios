@@ -119,7 +119,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     } };
   }
   const serviceLabel = service => {
-    if (service.type === "any") return "Any service";
+    if (service.type === "any") return "Any port";
     if (service.type === "custom") return firewallEntries(service.entries);
     return data.services.find(s => s.id === service.serviceId)?.name || "Unavailable service";
   };
@@ -185,17 +185,17 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     const name = h("input", { type: "text", value: service?.name || "", required: true, maxlength: 100 });
     const entries = entryList(service?.entries);
     const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
-    modal({ title: service ? "Edit service" : "New custom service",
-      body: h("div", { class: "grid" }, error, firewallField("Service name", name), entries.fields),
+    modal({ title: service ? "Edit app or port" : "New app or port",
+      body: h("div", { class: "grid" }, error, firewallField("Name", name), entries.fields),
       foot: close => [
-        firewallButton("Save service", async event => {
+        firewallButton("Save app or port", async event => {
           const button = event.currentTarget;
           button.disabled = true;
           try {
             if (!name.value.trim()) throw new Error("Enter a service name.");
             const fields = { name: name.value.trim(), entries: entries.value() };
             if (service) fields.id = service.id;
-            const id = await change("save-service", { service: fields }, "Service staged");
+            const id = await change("save-service", { service: fields }, "App or port staged");
             close();
             saved(id);
           } catch (e) {
@@ -224,7 +224,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       } }, text)));
     const inline = quick ? firewallEntry() : entryList(rule?.service?.entries);
     const inlineFields = quick ? h("div", { class: "firewall-entry" }, inline.fields) : inline.fields;
-    const serviceOptions = () => [["", "Pick a service…"], ["any", "Any service"], ["custom", "Custom port or range"],
+    const serviceOptions = () => [["", "Pick an app or port…"], ["any", "Any port"], ["custom", "One-off port or range"],
       ...data.services.map(s => [s.id, `${s.name} (${firewallEntries(s.entries)})`])];
     const service = firewallSelect(serviceOptions(), rule?.service?.serviceId || rule?.service?.type || "");
     const enabled = h("input", { type: "checkbox", checked: rule?.enabled ?? true });
@@ -259,7 +259,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     };
     [source.field, destination.field, decision, service].forEach(input => input.addEventListener("change", update));
     update();
-    const newService = firewallButton("+ New custom service", () => editService(null, id => {
+    const newService = firewallButton("+ Add an app or port", () => editService(null, id => {
       service.replaceChildren(...serviceOptions().map(([key, label]) => h("option", { value: key }, label)));
       service.value = id;
       update();
@@ -269,7 +269,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       quick ? null : firewallField("Rule name", name),
       h("div", { class: "firewall-rule-fields" }, source.field,
         quick ? h("div", { class: "firewall-field" }, h("span", { class: "firewall-field-label" }, "Action"), decisionButtons) : firewallField("Action", decision),
-        destination.field, firewallField("Service", service)),
+        destination.field, firewallField("App or port", service)),
       inlineFields,
       quick ? null : h("div", { class: "firewall-checks" }, h("label", {}, enabled, " Enabled"), h("label", {}, log, " Log matches")),
       quick ? h("div", { class: "firewall-form-foot" }, newService) : h("div", { class: "firewall-form-foot" }, preview, newService),
@@ -451,7 +451,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
           pending ? h("div", { class: "small muted" }, "Pending apply") : null),
         h("td", { "data-label": "From" }, endpointLabel(rule.source)),
         h("td", { "data-label": "To" }, endpointLabel(rule.destination)),
-        h("td", { "data-label": "Service" }, serviceLabel(rule.service)),
+        h("td", { "data-label": "App or port" }, serviceLabel(rule.service)),
         h("td", { "data-label": "Action" }, statusEl(rule.action === "allow" ? "ok" : "bad", firewallAction(rule.action))),
         h("td", { class: "muted", "data-label": "Log" }, rule.log ? "On" : "Off"),
         h("td", { class: "rule-actions" }, h("div", { class: "firewall-row-actions" },
@@ -467,7 +467,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       data.legacyMedia && !data.mediaMigrated ? h("div", { class: "card-actions" },
         firewallButton("Preview media migration", previewMigration)) : null,
       rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "rules-table" },
-        h("thead", {}, h("tr", {}, ["#", "On", "Name", "From", "To", "Service", "Action", "Log", "Actions"].map(label => h("th", { scope: "col" }, label)))),
+        h("thead", {}, h("tr", {}, ["#", "On", "Name", "From", "To", "App or port", "Action", "Log", "Actions"].map(label => h("th", { scope: "col" }, label)))),
         h("tbody", {}, rows, h("tr", { class: "rules-fallback" }, h("td", { colspan: 9, class: "muted small" },
           "No rule matched: each network's access settings apply (Networks → Who can reach whom).")))))
         : h("div", { class: "empty" }, "No firewall rules."));
@@ -481,10 +481,10 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
         !service.builtin ? h("div", { class: "firewall-row-actions" },
           firewallButton("Edit", () => editService(service, draw), { "aria-label": `Edit ${service.name}` }),
           firewallButton("Delete", async () => {
-            if (await confirmDialog(`Delete ${service.name}?`, "This removes the service when pending changes are applied.", "Delete service", true))
-              action("delete-service", { id: service.id }, "Service removal staged");
+            if (await confirmDialog(`Delete ${service.name}?`, "This removes it when pending changes are applied.", "Delete app or port", true))
+              action("delete-service", { id: service.id }, "Removal staged");
           }, { "aria-label": `Delete ${service.name}` })) : null)));
-    return card("Service Objects", firewallButton("+ New", () => editService(null, draw), { "aria-label": "+ New custom service" }), list);
+    return card("Apps & ports", firewallButton("+ Add", () => editService(null, draw), { "aria-label": "+ Add an app or port" }), list);
   }
 
   function draw() {

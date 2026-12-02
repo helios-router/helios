@@ -1102,7 +1102,7 @@ def firewall_validate(state):
             rule[side] = firewall_endpoint(raw.get(side), side, action, networks, devices, definitions["groups"])
         service = raw.get("service")
         if not isinstance(service, dict):
-            fail("choose a firewall service")
+            fail("choose an app or port")
         kind = service.get("type")
         if kind == "any":
             rule["service"] = {"type": kind}
@@ -1146,7 +1146,7 @@ def firewall_view(state):
 
 def describe_firewall(old, new):
     before, after = firewall_data(old), firewall_data(new)
-    for key, label in (("services", "firewall service"), ("groups", "firewall group"), ("rules", "firewall rule")):
+    for key, label in (("services", "app or port"), ("groups", "firewall group"), ("rules", "firewall rule")):
         previous = {item["id"]: item for item in before[key]}
         for item in after[key]:
             earlier = previous.pop(item["id"], None)

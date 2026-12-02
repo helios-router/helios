@@ -125,7 +125,7 @@
   }
   function firewallChanges() {
     const changes = [];
-    for (const [collection, label] of [["services", "firewall service"], ["rules", "firewall rule"]]) {
+    for (const [collection, label] of [["services", "app or port"], ["rules", "firewall rule"]]) {
       const before = new Map(firewallApplied[collection].map(item => [item.id, item]));
       for (const item of firewallDraft[collection]) {
         const old = before.get(item.id);
