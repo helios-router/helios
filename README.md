@@ -45,7 +45,7 @@ version or reproduce. HeliOS takes the NixOS approach:
 | **Magnetosphere** | DNS filtering with AdGuard Home on every network: forced DNS, DoT/DoH/WARP bypass blocking, per-device filter profiles |
 | **Heliosphere** | optional remote access in an isolated container: a second, DNS-filtered Tailscale exit node, WireGuard and OpenVPN, each limited to the networks you choose |
 | **Solar Wind** | self-hosted push notifications (ntfy), shown as *Notifications* in the UI: urgent alerts (flare) and informational ones (aurora) |
-| **Photosphere** | the web UI, a Cockpit plugin: devices, networks, traffic, filtering, remote access, QoS, UPnP, printing, history and more |
+| **Photosphere** | the router web UI in the HeliOS-themed Cockpit shell, with pages for devices, networks, traffic, filtering, remote access, QoS, UPnP, printing and history |
 | **Galileo** | addresses and names: DHCP on every network, fixed addresses and `<name>.home.arpa` names for the devices you name |
 | **Voyager** | the WAN edge: CAKE or fq_codel QoS, and UPnP / NAT-PMP only where a network allows it |
 | **Hubble** | monitoring: hardware watchdog and traffic statistics (an internet-outage monitor runs alongside Photosphere) |

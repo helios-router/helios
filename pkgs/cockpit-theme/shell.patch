@@ -1,0 +1,127 @@
+--- a/pkg/shell/shell.tsx
++++ b/pkg/shell/shell.tsx
+@@ -124,4 +124,11 @@
+
+             <div id="nav-system" className="area-ct-subnav nav-system-menu sidebar interact">
++                <div className="helios-shell-brand">
++                    <img src={new URL("helios-icon.png", document.baseURI).href} alt="" />
++                    <div>
++                        <strong>HeliOS</strong>
++                        <span>{current_machine.label} · {current_machine.user || current_user}</span>
++                    </div>
++                </div>
+                 <nav id="host-apps" className="host-apps">
+                     <PageNav state={state} />
+--- a/pkg/shell/nav.tsx
++++ b/pkg/shell/nav.tsx
+@@ -12,5 +12,5 @@
+ import { SearchInput } from "@patternfly/react-core/dist/esm/components/SearchInput/index.js";
+ import { Tooltip, TooltipPosition } from "@patternfly/react-core/dist/esm/components/Tooltip/index.js";
+-import { ContainerNodeIcon, ExclamationCircleIcon, ExclamationTriangleIcon, InfoCircleIcon } from '@patternfly/react-icons';
++import { BarsIcon, ExclamationCircleIcon, ExclamationTriangleIcon, InfoCircleIcon } from '@patternfly/react-icons';
+ import { Icon } from "@patternfly/react-core/dist/esm/components/Icon/index.js";
+
+@@ -32,5 +32,9 @@
+          */
+         const handleClickOutside = (ev: Event) => {
+-            if ((ev.target as Element).id == "nav-system-item")
++            const target = ev.target;
++            if (target instanceof Element && (
++                target.closest("#nav-system-item") ||
++                (target.closest("#nav-system") && !target.closest("#host-apps a[href]"))
++            ))
+                 return;
+
+@@ -52,9 +56,10 @@
+         <Button icon={
+             <Icon size="xl">
+-                <ContainerNodeIcon />
++                <BarsIcon />
+             </Icon>}
+             className={"pf-v6-c-select__toggle ct-nav-toggle " + (active ? "active" : "")}
+-                id="nav-system-item" variant="plain"
+-                onClick={() => setActive(!active)}>{_("System")}</Button>
++                id="nav-system-item" variant="plain" aria-label={_("Menu")}
++                aria-controls="nav-system" aria-expanded={active}
++                onClick={() => setActive(!active)} />
+     );
+ };
+@@ -179,7 +184,7 @@
+                 <Nav>
+                     { groups.map(g =>
+-                        <section className="pf-v6-c-nav__section" aria-labelledby={"section-title-" + g.name} key={g.name}>
++                        <section className="pf-v6-c-nav__section" aria-labelledby={g.name ? "section-title-" + g.name : undefined} key={g.name}>
+                             <div className="nav-group-heading">
+-                                <h2 className="pf-v6-c-nav__section-title" id={"section-title-" + g.name}>{g.name}</h2>
++                                {g.name && <h2 className="pf-v6-c-nav__section-title" id={"section-title-" + g.name}>{g.name}</h2>}
+                                 { g.action &&
+                                     <a className="pf-v6-c-nav__section-title nav-item"
+@@ -390,11 +395,15 @@
+     }
+
++    const system = current_machine_manifest_items.ordered("menu");
+     const groups: ItemGroup<ManifestItem>[] = [
+         {
++            name: "",
++            items: system.filter(item => item.path === "photosphere"),
++        }, {
+             name: _("Apps"),
+             items: current_machine_manifest_items.ordered("dashboard"),
+         }, {
+             name: _("System"),
+-            items: current_machine_manifest_items.ordered("menu"),
++            items: system.filter(item => item.path !== "photosphere"),
+         }, {
+             name: _("Tools"),
+@@ -403,6 +412,7 @@
+     ].filter(i => i.items.length > 0);
+
+-    if (current_machine_manifest_items.items.apps && groups.length === 3)
+-        groups[0].action = {
++    const apps = groups.find(group => group.name === _("Apps"));
++    if (current_machine_manifest_items.items.apps && apps)
++        apps.action = {
+             label: _("Edit"),
+             target: {
+--- a/pkg/lib/superuser-dialogs.tsx
++++ b/pkg/lib/superuser-dialogs.tsx
+@@ -18,5 +18,5 @@
+ import { Stack, StackItem } from "@patternfly/react-core/dist/esm/layouts/Stack/index.js";
+ import { ModalError } from 'cockpit-components-inline-notification.jsx';
+-import { LockIcon } from '@patternfly/react-icons';
++import { LockIcon, LockOpenIcon } from '@patternfly/react-icons';
+
+ const _ = cockpit.gettext;
+@@ -381,8 +381,9 @@
+     function create_trigger(unlocked: boolean, onclick: () => void) {
+         return (
+-            <Button variant="link" onClick={onclick} className={unlocked ? "ct-unlocked" : "ct-locked"}>
++            <Button variant="link" onClick={onclick} className={unlocked ? "ct-unlocked" : "ct-locked"}
++                    aria-label={unlocked ? _("Administrative access") : _("Limited access")}>
+                 <span className="ct-lock-wrapper">
+-                    {!unlocked && <LockIcon />}
+-                    {unlocked ? _("Administrative access") : _("Limited access")}
++                    {unlocked ? <LockOpenIcon /> : <LockIcon />}
++                    <span className="ct-lock-label">{unlocked ? _("Administrative access") : _("Limited access")}</span>
+                 </span>
+             </Button>
+--- a/pkg/shell/topnav.tsx
++++ b/pkg/shell/topnav.tsx
+@@ -67,5 +67,11 @@
+     }
+
++    handleThemeStorage = (event: StorageEvent) => {
++        if (event.key === "shell:style")
++            this.setState({ theme: event.newValue || "auto" });
++    };
++
+     componentDidMount() {
++        window.addEventListener("storage", this.handleThemeStorage);
+         read_os_release().then(os => this.setState({ osRelease: os || {} }));
+         /* This is a HACK for catching lost clicks on the pages which live in iframes so as to close dropdown menus on the shell.
+@@ -77,4 +83,5 @@
+
+     componentWillUnmount() {
++        window.removeEventListener("storage", this.handleThemeStorage);
+         window.removeEventListener("blur", this.handleClickOutside);
+     }

@@ -109,6 +109,10 @@ track `main` through the flake, and the commit hash is the version.
 - Hubble: a hardware-agnostic watchdog with a softdog fallback.
 
 ### Changed
+
+- The signed-in Cockpit shell opens on HeliOS and uses a branded sidebar and
+  top bar. On phones, the sidebar opens from the top bar. Photosphere and
+  Cockpit share the browser's light or dark preference.
 - One installer image: the netinstall image is gone. The offline image installs with
   no network as before and, when it finds internet, offers to download updates
   (newest HeliOS and NixOS) during the install.

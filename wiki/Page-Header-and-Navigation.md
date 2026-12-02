@@ -33,18 +33,11 @@ On a narrow screen the tabs move to a bar at the bottom: Overview, Devices, Netw
 
 ### Cockpit's own menu
 
-HeliOS trims Cockpit's left menu. Its Overview, Accounts and Kernel dump entries are hidden (they still open if you type the address). Logs and Services stay under System, and Terminal stays under Tools. Cockpit's frame and sign-in page use HeliOS colours and icon.
+The signed-in shell uses a dark HeliOS sidebar with the router name and signed-in user. HeliOS opens by default. Logs and Services are under System, and Terminal is under Tools. Other built-in pages that are available on the router still open by URL. On phones, the menu button in the top bar opens the sidebar.
 
 ## Theme button
 
-The sun/moon button switches between light and dark.
-
-| Situation | Result |
-|---|---|
-| You never pressed it | Photosphere follows Cockpit's own style setting; if that is "auto", it follows the operating system's dark/light preference, and changes live when that changes. |
-| You pressed it | Your choice is stored in the browser and wins from then on. The icon shows the theme you would switch to. |
-
-The choice is stored per browser (not on the router). If the browser blocks storage, the button still works but is forgotten on reload. Charts redraw when the theme changes.
+The sun/moon button switches the shell and Photosphere between light and dark. Choose Default in Cockpit's Session menu to follow your operating system. The browser remembers your choice, and charts redraw when the theme changes.
 
 ## Basic and Advanced
 
@@ -60,7 +53,7 @@ A two-button switch (Basic, Advanced) sits at the right of the section bar. It i
 
 While you are signed in to Cockpit, Photosphere runs its commands as root through a small service (`helios-admin`). The service only answers the admin account, and only from inside a live Cockpit sign-in. Cockpit's "Administrative access" switch is therefore not needed for HeliOS pages. Over SSH the service refuses to run.
 
-If the service is unavailable, Photosphere falls back to Cockpit's own administrative access. If that is off too, a yellow notice appears under the header. It disappears after the next command that works. Cockpit's own pages still need the switch.
+If the service is unavailable, Photosphere falls back to Cockpit's own administrative access. If that is off too, a yellow notice appears under the header. It disappears after the next command that works. Use the lock control in the top bar to switch between Limited access and Administrative access for actions in Cockpit that require elevated privileges.
 
 ### Session limits
 
@@ -122,7 +115,8 @@ Short messages appear at the bottom: green for success (about 3.5 seconds), red 
 ## Under the hood
 
 - `pkgs/photosphere/index.html`: header, tabs, section bar, Basic/Advanced switch, bottom tab bar, `#access` alert, `#pending` list.
-- `pkgs/photosphere/photosphere.js`: theme (`photosphere-theme` in localStorage, falls back to Cockpit's `shell:style`).
+- `pkgs/cockpit-theme/` contains the signed-in shell patch and stylesheet. `modules/photosphere.nix` installs the Cockpit package and sidebar menu overrides.
+- `pkgs/photosphere/photosphere.js` uses Cockpit's `shell:style` browser preference and migrates the former `photosphere-theme` setting on first load.
 - `pkgs/photosphere/photosphere.js`: `api()` runs `helios-ctl` with Cockpit's superuser channel and shows the access notice.
 - `pkgs/photosphere/photosphere.js`: `refreshPending()`, discard and apply buttons (5 s poll).
 - `pkgs/photosphere/photosphere.js`: `openApplyModal()`, 1 s poll of `apply-status`.

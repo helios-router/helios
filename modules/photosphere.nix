@@ -40,6 +40,9 @@ in
   # Cockpit: https://<trusted gateway>:9090 — reachable from admin networks and Tailscale only
   services.cockpit = {
     enable = true;
+    package = lib.mkDefault (pkgs.callPackage ../pkgs/cockpit-theme/package.nix {
+      heliosIcon = ../pkgs/photosphere/helios-icon.png;
+    });
     port = 9090;
     openFirewall = false;
     allowed-origins = [
@@ -49,30 +52,40 @@ in
     ];
   };
 
-  # Cockpit's own menu, trimmed to what HeliOS doesn't cover (Logs, Services, Terminal).
-  # Hidden pages still open by URL. Keys come from each package's manifest.json.
-  # Cockpit's bridge reads overrides from $XDG_CONFIG_DIRS/cockpit, and NixOS
-  # sessions set that to /etc/xdg:... (not /etc), so they go under /etc/xdg.
-  environment.etc."xdg/cockpit/systemd.override.json".text = builtins.toJSON { menu.index = null; };   # Overview
-  environment.etc."xdg/cockpit/users.override.json".text = builtins.toJSON { menu.index = null; };     # Accounts
-  environment.etc."xdg/cockpit/kdump.override.json".text = builtins.toJSON { tools.index = null; };    # Kernel dump
-  # HeliOS colours and name in Cockpit's shell and sign-in page (served without
-  # sign-in, so nothing private goes here)
-  environment.etc."cockpit/branding/apple-touch-icon.png".source = ../pkgs/photosphere/helios-icon.png;
-  environment.etc."cockpit/branding/branding.css".text = ''
-    :root {
-      --ct-color-host-accent: #0066cc;
-      --pf-t--global--color--brand--default: #0066cc;
-      --pf-t--global--color--brand--hover: #004080;
-    }
-    .pf-v6-theme-dark {
-      --ct-color-host-accent: #73bcf7;
-      --pf-t--global--color--brand--default: #73bcf7;
-      --pf-t--global--color--brand--hover: #a6d6fb;
-    }
-    #brand::before { content: "HeliOS"; }
-    #badge { background-image: url("apple-touch-icon.png"); background-size: contain; background-repeat: no-repeat; width: 72px; height: 72px; }
-  '';
+  # The bridge reads menu overrides from XDG_CONFIG_DIRS (/etc/xdg on NixOS).
+  # Keep Logs, Services and Terminal in the built-in menu and leave direct URLs available.
+  environment.etc = lib.mapAttrs' (name: override:
+    lib.nameValuePair "xdg/cockpit/${name}.override.json" { text = builtins.toJSON override; }
+  ) {
+    systemd.menu.index = null;
+    users.menu.index = null;
+    networkmanager.menu.index = null;
+    storaged.menu.index = null;
+    kdump.tools.index = null;
+    packagekit.tools.index = null;
+    apps.tools.index = null;
+    selinux.tools.index = null;
+    sosreport.tools.index = null;
+  } // {
+    # Public assets for the pre-authentication sign-in page.
+    "cockpit/branding/apple-touch-icon.png".source = ../pkgs/photosphere/helios-icon.png;
+    "cockpit/branding/branding.css".text = ''
+      .login-pf {
+        --pf-t--global--color--brand--default: #0066cc;
+        --pf-t--global--color--brand--hover: #004080;
+      }
+      .pf-v6-theme-dark .login-pf {
+        --pf-t--global--color--brand--default: #73bcf7;
+        --pf-t--global--color--brand--hover: #a6d6fb;
+      }
+      .login-pf #brand::before { content: "HeliOS"; }
+      .login-pf #badge {
+        background: url("apple-touch-icon.png") center / contain no-repeat;
+        inline-size: 72px;
+        block-size: 72px;
+      }
+    '';
+  };
 
   # Outage monitor: two missed checks in a row = outage; logged for History and
   # announced on Solar Wind (aurora) once the internet is back.

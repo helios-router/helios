@@ -5,7 +5,7 @@
 | Path | Contents |
 |---|---|
 | `modules/` | NixOS modules; `default.nix` imports them, `options.nix` declares `helios.*`. |
-| `pkgs/` | `helios-ctl.py` (the backend), `photosphere/` (the Cockpit plugin: `index.html`, `photosphere.js`, `photosphere.css`, `manifest.json`), `logwatch.sh`, and the catalogs `*.json`. |
+| `pkgs/` | `helios-ctl.py` (the backend), `photosphere/` (the Cockpit plugin), `cockpit-theme/` (the signed-in Cockpit shell), `logwatch.sh`, and the catalogs `*.json`. |
 | `templates/` | `site.nix`, `state.json`, `flake.nix`, `configuration.nix`, tailnet policy, Caddyfile. |
 | `installer/` | `iso.nix` (the installer ISO: boot menu with Install HeliOS and Recovery shell, `helios-mount`), `tool.nix` (`helios-install` and its pinned `flake.lock`), `offline.nix` (what the image carries to install with no network) and `helios-install.sh`. |
 | `tests/` | `test_helios_ctl.py`, `fixtures/`, `stubs/` (fake system tools), `mock/base1/cockpit.js` (fake Cockpit), `demo.sh`, `build-pages.sh`, `browsers.cjs`, `shoot.js`. |
@@ -77,6 +77,12 @@ CI installs Playwright 1.65.1 into a temporary directory with `npm install --no-
 `tests/build-pages.sh <out-dir>` builds the same demo as static files (real copies, not symlinks), adds a banner saying it is sample data, a landing page that redirects to the demo, and `.nojekyll`. The `gh-pages` branch holds exactly this output, and GitHub Pages serves it. `.github/workflows/pages.yml` rebuilds and publishes it on every merge to main.
 
 To build it by hand into a folder: `tests/build-pages.sh /tmp/pages`. Do not edit `gh-pages` by hand: the workflow overwrites it.
+
+## Cockpit shell
+
+The router builds the shell through `pkgs/cockpit-theme/package.nix`. The source patch adds the HeliOS brand and adjusts the native sidebar and session controls. The package installs `helios-shell.css` beside the signed-in shell's `index.html`. In `modules/photosphere.nix`, the menu overrides go under `/etc/xdg/cockpit/` and the sign-in branding goes under `/etc/cockpit/branding/`.
+
+After updating Cockpit, build the themed package with `nix build .#nixosConfigurations.example.config.services.cockpit.package`. Check the signed-in shell at desktop and phone widths, including search, navigation and theme switching. The demo's `tests/mock/shell.html` is a visual reference with sample router data.
 
 ## Calling helios-ctl by hand
 

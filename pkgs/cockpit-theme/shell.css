@@ -1,0 +1,319 @@
+/* Cockpit 360 shell, based on the Photosphere demo. */
+#shell-page {
+  --helios-nav: #14202c;
+  --helios-nav-line: #2c3e50;
+  --helios-nav-text: #d6e2ee;
+  --helios-nav-muted: #9fb3c8;
+  --helios-accent: #0066cc;
+  --helios-active-text: #fff;
+  --helios-page: #f0f0f0;
+  --helios-header-height: 48px;
+  --helios-accent-width: 3px;
+}
+
+#shell-page.pf-v6-theme-dark {
+  --helios-nav: #0f151b;
+  --helios-nav-line: #25313d;
+  --helios-accent: #73bcf7;
+  --helios-active-text: #0b1a26;
+  --helios-page: #1b1d21;
+}
+
+#main.page {
+  --ct-color-host-accent: var(--helios-accent);
+  --helios-header-content: calc(var(--helios-header-height) - var(--helios-accent-width));
+  grid-template-rows: var(--helios-header-height) minmax(0, 1fr);
+  background: linear-gradient(to bottom,
+      var(--helios-nav) 0 var(--helios-header-content),
+      var(--ct-color-host-accent) var(--helios-header-content) var(--helios-header-height),
+      var(--helios-page) var(--helios-header-height));
+}
+
+#hosts-sel {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+#hosts-sel .ct-switcher-localonly {
+  display: block !important;
+  color: #fff;
+  padding: 0 16px;
+  line-height: var(--helios-header-content);
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#hosts-sel .ct-switcher-localonly .hostname {
+  display: inline;
+  font-weight: inherit;
+}
+
+#topnav {
+  z-index: 3;
+  align-self: start;
+}
+
+#topnav .pf-v6-c-masthead {
+  --pf-v6-c-masthead--inset: 0;
+  --pf-v6-c-masthead--PaddingBlock: 0;
+  --pf-v6-c-masthead--PaddingInline: 8px;
+  min-block-size: var(--helios-header-content);
+}
+
+#topnav .ct-topnav-content {
+  min-block-size: var(--helios-header-content);
+  align-items: center;
+  --pf-v6-c-toolbar__content-section--ColumnGap: 4px;
+}
+
+#topnav .ct-nav-toggle,
+#topnav .super-user-indicator > button,
+#sidebar-toggle > button {
+  color: var(--helios-nav-text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  min-block-size: 32px;
+  padding: 4px 8px;
+}
+
+#topnav .ct-nav-toggle .pf-v6-c-icon__content,
+#sidebar-toggle .pf-v6-c-icon__content {
+  color: var(--helios-nav-text);
+}
+
+#topnav .ct-nav-toggle:hover,
+#topnav .super-user-indicator > button:hover,
+#sidebar-toggle > button:hover {
+  border-color: var(--helios-nav-muted);
+}
+
+#topnav .super-user-indicator > .ct-locked,
+#topnav .ct-locked .ct-lock-wrapper > svg {
+  color: #f0ab00;
+}
+
+#topnav .ct-lock-wrapper {
+  background: transparent;
+  padding: 0;
+}
+
+#topnav .super-user-indicator .ct-lock-wrapper > svg {
+  display: inline-block;
+  margin-inline-end: 6px;
+}
+
+#nav-system {
+  background: var(--helios-nav);
+  color: var(--helios-nav-text);
+  padding: 14px 0 0;
+  min-block-size: 0;
+}
+
+.helios-shell-brand {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 0 18px 14px;
+}
+
+.helios-shell-brand > img {
+  inline-size: 36px;
+  block-size: 36px;
+  flex: none;
+}
+
+.helios-shell-brand > div {
+  min-inline-size: 0;
+}
+
+.helios-shell-brand strong,
+.helios-shell-brand span {
+  display: block;
+}
+
+.helios-shell-brand strong {
+  color: #fff;
+  font-size: 16px;
+}
+
+.helios-shell-brand span {
+  color: var(--helios-nav-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#host-apps {
+  display: block;
+  position: static;
+  max-block-size: none;
+}
+
+#host-apps .search {
+  --pf-v6-c-text-input-group--BorderColor: var(--helios-nav-line);
+  --pf-v6-c-text-input-group--m-hover--BorderColor: var(--helios-nav-muted);
+  --pf-v6-c-text-input-group__icon--Color: var(--helios-nav-muted);
+  --pf-v6-c-text-input-group__text-input--PaddingBlockStart: 4px;
+  --pf-v6-c-text-input-group__text-input--PaddingBlockEnd: 4px;
+  --pf-v6-c-text-input-group--BackgroundColor: rgb(255 255 255 / 6%);
+  inline-size: auto;
+  margin: 0 14px 12px;
+  border-radius: 6px;
+  min-block-size: 32px;
+  color: var(--helios-nav-muted);
+}
+
+#host-apps .search input,
+#host-apps .search button {
+  color: #fff;
+}
+
+#host-apps .search input::placeholder {
+  color: var(--helios-nav-muted);
+}
+
+#host-apps .non-menu-item button {
+  color: #73bcf7;
+}
+
+#host-apps .pf-v6-c-nav {
+  row-gap: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+}
+
+#host-apps .pf-v6-c-nav__section {
+  margin: 0;
+  row-gap: 0;
+}
+
+#host-apps .nav-group-heading:empty {
+  display: none;
+}
+
+#host-apps .pf-v6-c-nav__section-title {
+  color: var(--helios-nav-muted);
+  padding: 14px 18px 6px;
+  font-size: 11px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+#host-apps .pf-v6-c-nav__list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+#host-apps .pf-v6-c-nav__link {
+  padding: 9px 18px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--helios-nav-text);
+  font-size: 14px;
+}
+
+#host-apps .pf-v6-c-nav__link:hover {
+  background: rgb(255 255 255 / 6%);
+}
+
+#host-apps .pf-v6-c-nav__link[aria-current="page"] {
+  background: var(--helios-accent);
+  color: var(--helios-active-text);
+  font-weight: 600;
+}
+
+#host-apps .pf-v6-c-nav__link::after {
+  border: 0;
+}
+
+#host-apps .pf-v6-c-nav__link:focus-visible {
+  outline: 2px solid var(--helios-nav-muted);
+  outline-offset: -2px;
+}
+
+#main.page .area-ct-content {
+  min-inline-size: 0;
+  min-block-size: 0;
+  border-radius: 0;
+}
+
+@media (min-width: 768px) {
+  #main.page {
+    grid-template-columns: 232px minmax(0, 1fr) auto;
+  }
+}
+
+@media (max-width: 767px) {
+  #main.page {
+    position: relative;
+    grid-template-areas: "sidebar switcher header" "main main main";
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  #main.page > :is(.header, .navbar, .sidebar-toggle) {
+    background: none;
+    border: 0;
+  }
+
+  #sidebar-toggle {
+    align-items: center;
+    padding-inline-start: 8px;
+  }
+
+  #hosts-sel {
+    grid-area: switcher;
+  }
+
+  #hosts-sel .ct-switcher-localonly {
+    padding-inline: 4px;
+  }
+
+  #nav-system {
+    position: absolute;
+    grid-area: auto;
+    inset-block: var(--helios-header-height) 0;
+    inset-inline: 0 auto;
+    align-self: stretch;
+    inline-size: min(260px, 85vw);
+    max-block-size: none;
+    border-radius: 0;
+    animation: none;
+    clip-path: inset(0 -100vmax);
+    box-shadow: 0 0 0 100vmax rgb(0 0 0 / 40%);
+  }
+
+  #nav-system.interact {
+    display: flex;
+  }
+
+  #topnav .super-user-indicator {
+    display: block !important;
+  }
+
+  #topnav button.ct-nav-toggle {
+    display: flex !important;
+    inline-size: auto;
+  }
+
+  #topnav :is(.pf-v6-c-menu-toggle__text, .ct-lock-label) {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #topnav .super-user-indicator .ct-lock-wrapper > svg {
+    margin: 0;
+  }
+
+  .nav-hosts-menu {
+    inset-block: var(--helios-header-height) auto;
+  }
+}
