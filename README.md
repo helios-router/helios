@@ -117,7 +117,8 @@ through each step.
 
 ## Updates
 
-Routers update with `nix flake update helios` followed by `nixos-rebuild switch`. Here, a weekly workflow
+Routers update with `helios-ctl update` (or Install update in Photosphere), which keeps the new HeliOS only
+if you confirm within two minutes. Here, a weekly workflow
 opens a pull request that moves nixpkgs forward; CI (`nix flake check`, the backend
 tests and the web UI in Firefox, WebKit and Chromium) must pass before it is merged.
 Every pull request also runs supply-chain checks (hidden Unicode, pipe-to-shell,
