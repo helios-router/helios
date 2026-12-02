@@ -16,11 +16,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: ./.github/actions/nix-build-cache
+        id: build-cache
       - run: nix flake check --print-build-logs
+      - name: Export custom Nix builds
+        id: export-cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.build-cache.outputs.hit != 'true'
+        continue-on-error: true
+        env:
+          STORE_PATHS: ${{ steps.build-cache.outputs.store-paths }}
+        run: |
+          mapfile -t paths <<< "$STORE_PATHS"
+          nix copy --to "file://$RUNNER_TEMP/helios-nix-build-cache?compression=zstd" "${paths[@]}"
+      - name: Save custom Nix builds
+        if: steps.export-cache.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          key: ${{ steps.build-cache.outputs.key }}
+          path: ${{ runner.temp }}/helios-nix-build-cache
 
   vm:
-    name: VM tests (router, offline install)
+    name: VM tests (${{ matrix.suite }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [router and sign-in, offline install]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -32,8 +54,11 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           extra_nix_config: "system-features = nixos-test benchmark big-parallel kvm"
+      - uses: ./.github/actions/nix-build-cache
       - run: nix build .#vmTests.router .#vmTests.hardening .#vmTests.passkey .#vmTests.admin-session --print-build-logs --no-link
+        if: matrix.suite == 'router and sign-in'
       - name: Offline install (helios-install in a VM with no network)
+        if: matrix.suite == 'offline install'
         run: nix build --impure .#vmTests.offline-install --print-build-logs --no-link
 
   firewall:
@@ -64,6 +89,7 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           extra_nix_config: "system-features = nixos-test benchmark big-parallel kvm"
+      - uses: ./.github/actions/nix-build-cache
       - run: nix build .#vmTests.killswitch --print-build-logs --no-link
 
   tests:
@@ -113,6 +139,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: ./.github/actions/nix-build-cache
       - run: nix build --impure .#installer-iso --print-build-logs --out-link offline
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: helios-installer-iso, path: offline/iso/*.iso, retention-days: 14 }

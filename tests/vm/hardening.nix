@@ -391,7 +391,7 @@ in
         # helios-ctl is on everyone's PATH and has no caller check of its own: what
         # stops a non-admin is that it only gets root through sudo (wheel only)
         # and everything it changes is root's. Run the privileged commands anyway.
-        watched = ("/etc/shadow /var/lib/heliosphere/wireguard/private /var/lib/heliosphere/wireguard/public "
+        watched = ("/etc/shadow /etc/nixos/state.json /var/lib/heliosphere/wireguard/private /var/lib/heliosphere/wireguard/public "
                    "/var/lib/helios-gate/enforced /var/lib/authelia-helios/users.yml")
         def snapshot():
             # (some of these don't exist on this router: their "missing" is part of the snapshot)
@@ -403,6 +403,7 @@ in
             ("gate-off", ""),
             ("gate-enforce", '{"current": "x", "on": false}'),
             ("gate-dns-token", '{"current": "x", "token": "abc"}'),
+            ("gate-domain --domain=evil.example.com --provider=cloudflare --confirm-rename", ""),
             ("account-password", '{"current": "x", "new": "a-new-password-123"}'),
             ("account-2fa-disable", '{"code": "123456"}'),
             ("remote-wg-rotate", ""),

@@ -46,6 +46,14 @@ API = """async ([method, path, body]) => {
   return { status: r.status, json, text: json ? null : text.slice(0, 400) };
 }"""
 
+# Cockpit's own login page signs in like this: the admin password as
+# "Authorization: Basic" (it must reach Cockpit, never the gate's decision)
+COCKPIT_LOGIN = """async ([user, pw]) => {
+  const r = await fetch("/cockpit/login", { credentials: "same-origin", headers: { Authorization: "Basic " + btoa(user + ":" + pw) } });
+  const text = await r.text();
+  return { status: r.status, url: r.url, redirected: r.redirected, wwwAuthenticate: r.headers.get("www-authenticate"), text: text.slice(0, 300) };
+}"""
+
 REGISTER = """async (pk) => {
   const cred = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(pk) });
   return cred.toJSON();
@@ -70,7 +78,8 @@ ASSERT = """async ([pk, uv, allow]) => {
 
 def main():
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        # QUIC on, as in a normal Chrome: the gate must not advertise HTTP/3 (UDP 9090 is closed)
+        browser = p.chromium.launch(args=["--enable-quic"])
         context = browser.new_context()
         page = context.new_page()
 
@@ -80,6 +89,24 @@ def main():
         def level():
             r = api("GET", "/auth/api/state")
             return (r.get("json") or {}).get("data", {}).get("authentication_level"), r
+
+        def cockpit_login():
+            return page.evaluate(COCKPIT_LOGIN, ["admin", PASSWORD])
+
+        def full_load(path):
+            # Every request a page makes, with QUIC allowed: the sign-in pages load
+            # their scripts lazily, which failed over HTTP/3 (blank pages)
+            failed = []
+            def on_failed(r):
+                failed.append(f"{r.url} {r.failure}")
+            page.on("requestfailed", on_failed)
+            resp = page.goto(BASE + path, wait_until="networkidle")
+            page.wait_for_timeout(1000)
+            page.remove_listener("requestfailed", on_failed)
+            text = page.inner_text("body").strip()
+            return {"url": page.url, "status": resp.status if resp else None, "failed": failed,
+                    "altSvc": resp.headers.get("alt-svc") if resp else None, "protocol": page.evaluate(
+                        "performance.getEntriesByType('navigation')[0]?.nextHopProtocol || null"), "text": text[:200]}
 
         def visit(path):
             # Where the browser ends up, and whether that's Cockpit's login page
@@ -127,15 +154,26 @@ def main():
         creds = cdp.send("WebAuthn.getCredentials", {"authenticatorId": auth_id})["credentials"]
         done("registered", {"elevate": elev2, "options": opts if not pk else "ok", "register": reg,
                             "onAuthenticator": len(creds), "resident": [c.get("isResidentCredential") for c in creds]})
+        # Signed in at the gate: its pages (and the settings page that lazily loads its
+        # scripts) load in full, over HTTP/1.1 or 2 with QUIC enabled
+        done("quic", {"auth": full_load("/auth/"), "settings": full_load("/auth/settings/two-factor-authentication")})
 
         # 2. The gate is required now: a fresh browser session must not reach Cockpit
         wait_for("go-enforced")
         context.clear_cookies()
-        done("no-session", visit("/"))
+        page.goto(BASE + "/auth/")
+        res = visit("/")
+        # Cockpit's login request without a gate session: not a password prompt from
+        # the browser (401 + WWW-Authenticate: Basic), only the way to the sign-in page
+        res["cockpitLogin"] = cockpit_login()
+        done("no-session", res)
 
         # 3. Passkey alone (it verified the user): two-factor, and Cockpit
         res = passkey_signin()
         res["after"] = visit("/")
+        # Then Cockpit's own password login, through the gate (it sends Authorization: Basic)
+        res["cockpitLogin"] = cockpit_login()
+        res["afterLogin"] = visit("/")
         done("passkey", res)
 
         # 4. Without user verification. As Authelia asks (UV required), Chromium itself
