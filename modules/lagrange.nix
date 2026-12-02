@@ -197,7 +197,7 @@ in
 
   # git: /etc/nixos is a git flake (nix needs git to read it, also for manual updates)
   environment.systemPackages = with pkgs; [ tcpdump nftables ethtool dnsutils wakeonlan git ];
-  # The update instructions use `nix flake update helios`
+  # helios-ctl update runs `nix flake update helios`
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
   # NTP for the LAN
