@@ -94,7 +94,7 @@ See the status, image, CPU and memory of the HeliOS-managed Podman containers, i
 
 **Restart** requests an immediate systemd restart for CUPS or an AdGuard instance. Restarting an AdGuard instance briefly interrupts DNS for networks using it.
 
-Under **Optional containers**, choose On, Off, or Follow site.nix for CUPS and log-watcher. Use the [Networks tab](Page-Networks) to create DNS tiers, assign them to VLANs, and open the active AdGuard instances.
+Under **Optional containers**, choose On, Off, or Follow site.nix for CUPS and log-watcher. Use [DNS & filtering](Page-Filtering) to create DNS Profiles and open active AdGuard instances. Assign profiles to VLANs in [Networks](Page-Networks).
 
 ## Maintenance card
 

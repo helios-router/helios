@@ -33,6 +33,14 @@ The table has these columns: #, On, Name, From, To, App or port, Action and Log.
 
 **Apps & ports** is the list of reusable port definitions that rules point to. Built-in entries cannot be edited. Add your own with **+ Add**. Each entry shows how many rules use it, and deleting one takes effect when you apply.
 
+## Firewall groups
+
+In **Firewall → Rules → Advanced**, use the **Firewall groups** card to add, rename, or delete custom groups. The card lists how many devices and rules use each group. Built-in groups are available to every site. Before deleting a custom group, remove it from any devices and rules that use it.
+
+Assign groups in the device editor, then select a group in a rule's **From** or **To** field to match all its members. A device can belong to several groups. Group membership by itself leaves traffic policy unchanged until a rule uses the group.
+
+For example, add two tablets to **Kids** and create one rule allowing **Kids** to reach your media server on **Jellyfin / Emby**. After you apply, that rule covers both tablets and any other device you later add to **Kids**.
+
 ## UPnP & Port Forwarding
 
 This section has separate cards for saved manual forwards and automatic UPnP leases. Basic shows a compact list. Advanced adds a forward table, lease details, and device and port blocking. From a reserved device's editor, choose **Port forwards** to filter the manual list to that device. [UPnP & Port Forwarding](Page-UPnP)
