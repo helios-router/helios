@@ -6151,7 +6151,8 @@ def cmd_gate(a):
     user = admin_user()
     base = {"ok": True, "enabled": bool(GATE.get("enabled")), "url": GATE.get("url"), "fqdn": GATE.get("fqdn"),
             "rescue": bool(GATE.get("rescue")), "legacyTotp": os.path.exists(totp_file(user)),
-            "certificate": gate_certificate(), "name": gate_name_settings(load_state()),
+            # No state.json (a fresh router, the VM tests) is no reason to fail the gate's status
+            "certificate": gate_certificate(), "name": gate_name_settings(read_json(STATE, {}) or {}),
             "codeNotification": GATE.get("codeNotification") or "off"}
     if not GATE.get("enabled"):
         out({**base, "enforced": False, "synced": False, "passkeys": [], "totp": False})

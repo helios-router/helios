@@ -2535,6 +2535,12 @@ class HeliosCtl(unittest.TestCase):
         self.assertFalse(self.helios("gate-domain", "--clear", "--domain", "x.example.com", ok=False)["ok"])
         self.assertEqual(read_file(os.path.join(self.cfg, "state.json")), before)   # nothing invalid got written
 
+    def test_gate_status_without_state_file(self):
+        os.remove(os.path.join(self.cfg, "state.json"))
+        r = self.gate_state()
+        self.assertIsNone(r["name"]["saved"]["domain"])
+        self.assertEqual(r["name"]["readOnly"], [])
+
     def test_gate_domain_rename_needs_confirmation(self):
         self.helios("gate-domain", "--domain", "gate.example.com", "--provider", "desec")
         # Provider and e-mail aren't a rename

@@ -90,7 +90,7 @@
           }) extra ]; }).config;
           fromState = gateCfg { };
           fromSite = gateCfg { helios.gate.domain = "site.example.com"; };
-          json = c: (builtins.fromJSON c.environment.etc."helios/config.json".text).gate;
+          json = c: (builtins.fromJSON (builtins.unsafeDiscardStringContext c.environment.etc."helios/config.json".text)).gate;
           a = json fromState;
           b = json fromSite;
           caddy = fromState.services.caddy;
