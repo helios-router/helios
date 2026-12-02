@@ -26,6 +26,12 @@ A device uses its selected profile, then its network's profile, then Default. Th
 
 Local HeliOS hostnames resolve through all profiles. Heliopause redirects plain DNS for explicit device overrides and assigned network profiles. Default still follows the network's DNS enforcement settings. See [Networks](Page-Networks) and [Devices](Page-Devices).
 
+## Upstream resolvers
+
+A new Default AdGuard (and every AdGuard profile instance) forwards to two unfiltered DNS-over-HTTPS providers, AdGuard DNS and Cloudflare, with **Parallel requests** on, so one provider failing doesn't break lookups. An instance still on a stock list nobody chose (AdGuard's setup default `dns10.quad9.net`, or the older HeliOS default of AdGuard DNS alone) moves to this pair when its service starts. A list you changed in the AdGuard dashboard stays as it is. The Overview tab warns when an upstream fails.
+
+The router's own lookups (updates, NTP, `nix flake update`) go to its AdGuard first. If AdGuard refuses or can't answer, they fall back to 9.9.9.9 and 1.1.1.1, so the router can still update itself while AdGuard is down or its upstreams fail.
+
 ## Under the hood
 
 - Settings live in `state.json` under `dnsTiers`. Network and device assignments use `dnsTier`. The site option stays `helios.dns.networkTiers`.
