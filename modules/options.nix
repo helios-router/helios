@@ -226,6 +226,18 @@ in
       rescueMac = mkOption { type = types.nullOr types.str; default = null; description = "MAC of a spare NIC used as an out-of-band rescue port (static IP, password SSH). null = none."; };
       rescueAddress = mkOption { type = types.str; default = "192.168.255.1"; description = "Rescue port address (/24). Plug a laptop in with .2."; };
       wanVlan = mkOption { type = types.ints.between 2 4094; default = 10; description = "VLAN the modem is on at the switch."; };
+      wanMac = mkOption {
+        type = types.nullOr (types.strMatching "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}");
+        default = null;
+        description = ''
+          MAC the router shows the modem on wan. null = the trunk NIC's MAC (trunkMac)
+          when the modem is on the WAN VLAN, or the WAN port's own MAC when a router
+          port is mapped as WAN. It stays the same when router ports change the
+          layout. Many cable modems serve only the first MAC they see until they are
+          power-cycled, so pin this to the MAC the modem already knows (`ip link show
+          wan`) to change hardware or layout without a power-cycle.
+        '';
+      };
     };
 
     tailscale = {

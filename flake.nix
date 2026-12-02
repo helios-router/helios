@@ -110,6 +110,39 @@
         in nixpkgs.legacyPackages.${system}.runCommand "gate-config-check" { } (
           if failed == [ ] then "touch $out" else throw "gate-config: ${lib.concatStringsSep ", " failed}");
         installer = installer-check.config.system.build.toplevel;
+        # The modem sees one WAN MAC whatever the router ports make the layout:
+        # moving wan from lan0 (a bridge with its own MAC) to trunk0 once left a
+        # cable modem bound to the old MAC and the house without IPv4
+        wan-mac = let
+          ext = ms: (example.extendModules { modules = ms; }).config;
+          withPorts = ports: extra: ext [ extra { helios.state = lib.mkForce (example.config.helios.state
+            // { hardware = [ { id = "router"; kind = "router"; inherit ports; } ]; }); } ];
+          net = c: c.systemd.network;
+          wan = c: { netdev = (net c).netdevs."20-wan".netdevConfig.MACAddress or null;
+                     network = (net c).networks."40-wan".linkConfig.MACAddress or null; };
+          trunk = "02:00:00:00:00:01";
+          pin = "02:00:00:00:00:aa";
+          plain = example.config;
+          bridged = withPorts [ { match.name = "lan1"; mode = "access"; network = "trusted"; } ] { };
+          pinned = ext [ { helios.interfaces.wanMac = lib.mkForce "02:00:00:00:00:AA"; } ];
+          wanPort = withPorts [ { match.name = "wan1"; mode = "wan"; } ] { };
+          wanPortPinned = withPorts [ { match.name = "wan1"; mode = "wan"; } ]
+            { helios.interfaces.wanMac = lib.mkForce pin; };
+          checks = [
+            [ "plain layout: wan has the trunk NIC's MAC" (wan plain == { netdev = trunk; network = trunk; }) ]
+            [ "bridged layout: wan keeps the trunk NIC's MAC" (wan bridged == { netdev = trunk; network = trunk; }) ]
+            [ "bridged layout: lan0 has the trunk NIC's MAC"
+              ((net bridged).netdevs."15-lan0".netdevConfig.MACAddress == trunk
+                && (net bridged).networks."31-lan0".linkConfig.MACAddress == trunk) ]
+            [ "wanMac pins wan's MAC" (wan pinned == { netdev = pin; network = pin; }) ]
+            [ "a WAN port keeps its own MAC by default"
+              (!((net wanPort).links."11-port-wan".linkConfig ? MACAddress) && wan wanPort == { netdev = null; network = null; }) ]
+            [ "wanMac pins a WAN port's MAC"
+              ((net wanPortPinned).links."11-port-wan".linkConfig.MACAddress == pin && (wan wanPortPinned).network == pin) ]
+          ];
+          failed = map builtins.head (builtins.filter (c: !(builtins.elemAt c 1)) checks);
+        in if failed == [ ] then nixpkgs.legacyPackages.${system}.runCommand "wan-mac" { } "touch $out"
+           else throw "wan-mac: ${lib.concatStringsSep "; " failed}";
         # Caddy with each DNS plugin the gate's own-domain certificate can use
         caddy-cloudflare = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "cloudflare"; };
         caddy-desec = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "desec"; };
