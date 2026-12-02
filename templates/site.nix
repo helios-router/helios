@@ -64,7 +64,13 @@
     };
 
     logwatch = {
-      enable = false;                 # needs a GGUF model at /var/lib/llm/model.gguf
+      enable = false;
+      # Turning it on downloads the model by itself (helios-ai-model.service): the
+      # Photosphere preset, by default Qwen3-1.7B-Q8_0, ~1.8 GB from Hugging Face, into
+      # /var/lib/llm, checked against a pinned sha256. Keep ~2.5 GB free in /var.
+      # Progress: journalctl -fu helios-ai-model
+      # fetch.url = "https://mirror.example.com/models/Qwen3-1.7B-Q8_0.gguf";  # a mirror
+      # fetch.enable = false;         # copy the model into /var/lib/llm yourself
       backend = "vulkan";             # vulkan | cpu | cuda (NVIDIA) | rocm (AMD) | remote
       remoteUrl = null;               # llama.cpp server when backend = "remote"
     };

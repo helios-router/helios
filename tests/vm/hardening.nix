@@ -23,6 +23,7 @@
 let
   common = import ./common.nix;
   proxyPassword = "correct-horse-battery-staple";   # test value only
+  fakeModel = "GGUF: not a real model, only for the download test\n";
 in
 {
   name = "helios-hardening";
@@ -40,6 +41,18 @@ in
       # A local account outside wheel, to show helios-ctl does nothing privileged for it
       users.users.guest = { isNormalUser = true; };
       helios.logwatch.enable = lib.mkOverride 40 true;
+      # No internet here: helios-ai-model downloads a stand-in for the default preset
+      # (same file name) from a local server, checked against its own sha256
+      helios.logwatch.fetch = {
+        url = "http://127.0.0.1:8099/Qwen3-1.7B-Q8_0.gguf";
+        sha256 = builtins.hashString "sha256" fakeModel;
+      };
+      # The test starts the download itself, at a known point
+      systemd.timers.helios-ai-model.wantedBy = lib.mkForce [ ];
+      systemd.services.fake-model-server = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 -m http.server 8099 --bind 127.0.0.1 --directory ${pkgs.writeTextDir "Qwen3-1.7B-Q8_0.gguf" fakeModel}";
+      };
       helios.heliosphere.enable = lib.mkOverride 40 true;
       helios.gate.enable = lib.mkOverride 40 true;   # the optional passkey / two-factor gate
       helios.gate.domain = "helios.example.test";     # own-domain certificate (no internet here: the fallback)
@@ -107,9 +120,41 @@ in
         # A model folder someone loosened is put back to owner-only
         router.succeed("mkdir -p /var/lib/llm && chmod 755 /var/lib/llm && touch /var/lib/llm/m.gguf && chmod 644 /var/lib/llm/m.gguf")
         router.succeed("systemd-tmpfiles --create --prefix=/var/lib/llm")
-        # Folder root:llm 0750, models llm's 0400, a root-owned copy included
+        # Folder root:llm 0750, models root:llm 0640 (llama-cpp reads them, can't change them)
         assert router.succeed("stat -c '%a %U %G' /var/lib/llm").strip() == "750 root llm"
-        assert owner_mode("/var/lib/llm/m.gguf") == "400 llm", owner_mode("/var/lib/llm/m.gguf")
+        assert router.succeed("stat -c '%a %U %G' /var/lib/llm/m.gguf").strip() == "640 root llm"
+        router.succeed("rm /var/lib/llm/m.gguf")
+
+    with subtest("Log AI: the model downloads by itself, verified, then llama.cpp is set up"):
+        model = "/var/lib/llm/Qwen3-1.7B-Q8_0.gguf"
+        # Timer-driven, not part of boot (the test starts it itself, below)
+        # (this test turns the timer off to pick the moment itself)
+        router.succeed("systemctl cat helios-ai-model.timer | grep -q OnBootSec")
+        assert "multi-user" not in router.succeed("systemctl show -P WantedBy helios-ai-model.service")
+        router.succeed("systemctl stop logwatch.timer")
+        # No model yet: logwatch is skipped by an ExecCondition (which still counts as a
+        # run, so its timer keeps going), not by a Condition (which would leave it stuck)
+        router.fail(f"test -e {model}")
+        router.succeed("systemctl start logwatch.service")
+        assert router.succeed("systemctl show -P InactiveExitTimestampMonotonic logwatch").strip() != "0"
+        assert router.succeed("systemctl show -P ConditionResult logwatch").strip() == "yes"
+        router.wait_for_unit("fake-model-server.service")
+        router.succeed("systemctl start helios-ai-model.service")
+        assert router.succeed(f"stat -c '%a %U %G' {model}").strip() == "640 root llm"
+        router.succeed(f"grep -q 'not a real model' {model}")
+        router.fail("ls -A /var/lib/llm | grep -q part")
+        # It cached the llama.cpp image next: the model condition held this time
+        # (the pull itself fails without internet)
+        router.wait_until_succeeds("test \"$(systemctl show -P ConditionResult llama-cpp-image)\" = yes", timeout=60)
+        # Verified once: later runs don't download (or hash) it again
+        router.succeed("systemctl start helios-ai-model.service")
+        log = router.succeed("journalctl -u helios-ai-model -o cat")
+        assert log.count("Downloading ") == 1, log
+        # A file that doesn't match the pinned sha256 is replaced
+        router.succeed(f"echo corrupt > {model} && systemctl start helios-ai-model.service")
+        router.succeed(f"grep -q 'not a real model' {model}")
+        # Leave no (fake) model behind for the rest of the test
+        router.succeed(f"rm {model}")
 
     with subtest("Remote access: container up, folders owned by their services"):
         router.wait_for_unit("container@heliosphere.service", timeout=300)

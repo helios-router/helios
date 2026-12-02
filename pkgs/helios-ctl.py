@@ -2001,7 +2001,7 @@ def cmd_logwatch(a):
     pause = read_json(LW_PAUSE) or None
     if pause and pause.get("until", 0) < now():
         pause = None
-    units = unit_states(["logwatch.timer", "logwatch.service", "llama-cpp.service", "helios-ai-guard.timer"])
+    units = unit_states(["logwatch.timer", "logwatch.service", "llama-cpp.service", "helios-ai-guard.timer", "helios-ai-model.service"])
     out({"ok": True, "enabled": bool(LW.get("enabled", False)), "settings": st, "site": LW.get("site") or {},
          "hardware": hw, "recommended": lw_recommend(hw), "presets": presets, "files": files,
          "download": read_json(LW_DOWNLOAD) or None, "paused": pause, "pressure": lw_pressure(),
@@ -2125,8 +2125,15 @@ def cmd_logwatch_model_fetch(a):
                     last = now()
         if h.hexdigest() != pr["sha256"]:
             raise RuntimeError("checksum mismatch: the file isn't the published model; deleted it")
-        os.chmod(tmp, 0o400)
-        give_to(tmp, LLM_USER)
+        # root's, group llm, 0640 (as helios-ai-model.service and the tmpfiles rule leave
+        # it): llama-cpp can read the model but not change it
+        os.chmod(tmp, 0o640)
+        if os.geteuid() == 0:
+            try:
+                os.chown(tmp, 0, pwd.getpwnam(LLM_USER).pw_gid)
+            except KeyError:
+                # no llm account yet (Log AI off): tmpfiles fixes the group later
+                pass
         os.replace(tmp, dest)
         status.update(state="done", finished=now())
     except Exception as e:  # noqa: BLE001
@@ -2179,7 +2186,7 @@ def cmd_logwatch_guard(a):
         return
     hours = g.get("pauseHours", 6)
     write_json(LW_PAUSE, {"since": now(), "until": now() + hours * 3600, "reason": ", ".join(over)})
-    run(["systemctl", "stop", "logwatch.service", "llama-cpp.service", "helios-model-download.service"], timeout=30)
+    run(["systemctl", "stop", "logwatch.service", "llama-cpp.service", "helios-model-download.service", "helios-ai-model.service"], timeout=30)
     notify("aurora", "AI log triage paused", f"The router was busy ({', '.join(over)}), so log triage stops for {hours} h to keep routing smooth.")
     out({"ok": True, "action": "paused", "reason": ", ".join(over), "hours": hours})
 

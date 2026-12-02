@@ -106,6 +106,18 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- Log AI downloads its model by itself. Before, turning it on left
+  `/var/lib/llm` empty, and nothing ran until someone downloaded a preset in
+  Photosphere. `helios-ai-model.service` (on a timer, so boot never waits)
+  downloads the selected preset, by default Qwen3-1.7B-Q8_0 (~1.8 GB), checks
+  its pinned SHA-256, renames it into place, then caches the llama.cpp image.
+  Failed downloads resume and retry with backoff. `helios.logwatch.fetch.*` sets
+  a mirror or a site model. Progress: `journalctl -fu helios-ai-model`.
+- Logwatch waits for a missing model with an `ExecCondition` instead of
+  `ConditionPathExists`, so its timer keeps running until the model arrives.
+  With "keep loaded" on, llama.cpp starts once the model arrives.
+- Log AI models are root's with group `llm`, mode 0640 (were `llm`'s, 0400), so
+  llama-cpp can read them but can't change them.
 - Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
   `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps

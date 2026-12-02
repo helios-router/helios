@@ -267,6 +267,30 @@ in
       model = mkOption { type = types.str; default = "/var/lib/llm/model.gguf"; };
       backend = mkOption { type = types.enum [ "vulkan" "cpu" "cuda" "rocm" "remote" ]; default = "vulkan"; description = "Local llama.cpp container backend (Vulkan, CPU, NVIDIA CUDA, or AMD ROCm), or an existing remote server (remoteUrl)."; };
       remoteUrl = mkOption { type = types.nullOr types.str; default = null; description = "llama.cpp server URL when backend = remote."; };
+      fetch = {
+        enable = mkOption {
+          type = types.bool; default = true;
+          description = ''
+            Download the model into /var/lib/llm (helios-ai-model.service) when it isn't
+            there yet, check its pinned sha256, and start Log AI once it's in place. The
+            file name comes from the model in use: the Photosphere preset
+            (Qwen3-1.7B-Q8_0.gguf by default), or helios.logwatch.model.
+          '';
+        };
+        url = mkOption {
+          type = types.nullOr types.str; default = null;
+          example = "https://mirror.example.com/models/Qwen3-1.7B-Q8_0.gguf";
+          description = ''
+            Where to download the model from (http or https: the sha256 is checked either
+            way). null: Hugging Face's copy of the selected preset. Set it, with sha256, to
+            download a model helios.logwatch.model names, or to use a mirror.
+          '';
+        };
+        sha256 = mkOption {
+          type = types.nullOr (types.strMatching "[0-9a-f]{64}"); default = null;
+          description = "The model file's sha256 (lowercase hex). null: the selected preset's pinned hash.";
+        };
+      };
     };
 
     internal = mkOption {
