@@ -417,7 +417,11 @@ class HeliosCtl(unittest.TestCase):
             self.assertIn(line, log)
         self.assertIn("bad job id", self.helios("print-cancel", "photo-7; rm -rf /", ok=False)["error"])
         # Drivers; removal; post-apply cleanup deletes only printers HeliOS made and dropped
-        self.assertEqual(self.helios("printing-drivers", json.dumps(["brlaser", "gutenprint"]))["drivers"], ["brlaser", "gutenprint"])
+        drivers = ["brlaser", "canon-ufr2", "canon-ufr2lt", "gutenprint"]
+        self.assertEqual(self.helios("printing-drivers", json.dumps(drivers))["drivers"], drivers)
+        self.assertEqual({driver["id"] for driver in self.helios("printing")["drivers"] if driver["enabled"]},
+                         set(drivers))
+        self.assertEqual(self.helios("printing-drivers", json.dumps(["canon-ufr2lt"]))["drivers"], ["canon-ufr2lt"])
         self.assertIn("drivers must be", self.helios("printing-drivers", json.dumps(["nope"]), ok=False)["error"])
         import importlib.util
         spec = importlib.util.spec_from_file_location("helios_ctl_p", CTL)

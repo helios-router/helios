@@ -2023,7 +2023,7 @@ def cmd_printing_drivers(a):
         ids = json.loads(a.json)
     except ValueError:
         fail("invalid JSON")
-    if not isinstance(ids, list) or any(x not in PRN_CATALOG for x in ids):
+    if not isinstance(ids, list) or any(not isinstance(x, str) or x not in PRN_CATALOG for x in ids):
         fail(f"drivers must be a list of: {', '.join(PRN_CATALOG)}")
     with Lock():
         s = load_state()

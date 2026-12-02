@@ -40,7 +40,10 @@
     lwPaused = { since: T0 - 3600, until: T0 + 5 * 3600, reason: "CPU pressure 52%" };
   const svcOn = (id, over = svcOver) => (over[id] ?? SVC_DEFAULTS[id]);
   // Printing (docs: modules/pioneer.nix). Live CUPS state is faked; the config part is state like the rest.
-  const PRN_CAT = { gutenprint: { label: "Gutenprint", desc: "Hundreds of inkjets and photo printers: Canon, Epson, HP, Lexmark and more." },
+  const PRN_CAT = {
+    "canon-ufr2": { label: "Canon UFR II 6.20", desc: "Supported imageRUNNER and imageCLASS models." },
+    "canon-ufr2lt": { label: "Canon UFR II LT 5.10", desc: "Supported LBP models, including the LBP6030w." },
+    gutenprint: { label: "Gutenprint", desc: "Hundreds of inkjets and photo printers: Canon, Epson, HP, Lexmark and more." },
     hplip: { label: "HP (HPLIP)", desc: "HP inkjets and LaserJets that don't print driverless." }, brlaser: { label: "Brother lasers", desc: "Brother monochrome laser printers (HL-, DCP-, MFC- series)." },
     foo2zjs: { label: "foo2zjs", desc: "ZjStream and similar lasers: older HP LaserJet, Minolta, Samsung, Oki, Xerox." }, splix: { label: "SpliX", desc: "Samsung and Xerox SPL laser printers." },
     "epson-escpr": { label: "Epson ESC/P-R", desc: "Most Epson inkjets." }, "epson-escpr2": { label: "Epson ESC/P-R 2", desc: "Newer Epson inkjets and EcoTank models." } };
@@ -718,11 +721,12 @@
       }
       case "printing": {
         const used = new Set(printing.printers.map(x => x.deviceUri));
-        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], discovered: [], drivers: [], siteDrivers: [], networks: [] };
+        const drivers = Object.entries(PRN_CAT).map(([id, v]) => ({ id, ...v, enabled: printing.drivers.includes(id) }));
+        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], discovered: [], drivers, siteDrivers: [], networks: [] };
         return { ok: true, enabled: true, running: true, dirty: changes().length > 0,
           printers: printing.printers.map(x => ({ ...x, live: printing0.printers.some(y => y.name === x.name) ? { state: printLive[x.name] || "idle" } : null, jobs: printJobs.filter(j => j.printer === x.name) })),
-          jobs: printJobs, discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: ["canon-cups-ufr2"],
-          drivers: Object.entries(PRN_CAT).map(([id, v]) => ({ id, ...v, enabled: printing.drivers.includes(id) })),
+          jobs: printJobs, discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: [],
+          drivers,
           networks: networks.filter(n => access(n).printing).map(n => n.name) };
       }
       case "printer-models": { const q = (rest[0] || "").toLowerCase();

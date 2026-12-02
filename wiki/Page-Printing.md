@@ -63,10 +63,12 @@ Shows jobs waiting: job id (`queue-12`), printer, who sent it, size, when, and a
 
 ## Drivers card
 
-Most printers made in the last ten years need no driver: use "Driverless". For older printers, switch on a driver package. Each is a free-software driver collection.
+Choose **Driverless** for printers that support IPP Everywhere. For other printers, enable one or more driver packages in the Drivers card.
 
 | Driver | For |
 |---|---|
+| Canon UFR II 6.20 | Supported Canon imageRUNNER and imageCLASS models. |
+| Canon UFR II LT 5.10 | Supported Canon LBP models, including the LBP6030w. |
 | Gutenprint | Hundreds of inkjets and photo printers: Canon, Epson, HP, Lexmark and more. |
 | HP (HPLIP) | HP inkjets and LaserJets that do not print driverless. |
 | Brother lasers | Brother monochrome laser printers (HL-, DCP-, MFC- series). |
@@ -75,7 +77,7 @@ Most printers made in the last ten years need no driver: use "Driverless". For o
 | Epson ESC/P-R | Most Epson inkjets. |
 | Epson ESC/P-R 2 | Newer Epson inkjets and EcoTank models. |
 
-**Save drivers** stores the list (pending: "Printer drivers: +brlaser"); the packages are installed at Apply. A line "Also installed from site.nix" lists drivers added in `site.nix` by package name. Proprietary drivers can only be added in `site.nix` (`helios.printing.drivers` and `unfreeDrivers`).
+**Save drivers** stages the selection. Apply installs the selected packages in the CUPS container when Printing is enabled. You can configure drivers while Printing is off, then turn it on and apply both changes together. Both Canon packages can be enabled together. Existing queues keep their selected model. Supply additional packages in `site.nix` through `helios.printing.drivers` and `helios.printing.unfreeDrivers`.
 
 ## Networks and the firewall
 
