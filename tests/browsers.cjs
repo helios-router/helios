@@ -34,6 +34,17 @@ async function checkFirewall(page, size) {
     await page.waitForURL(current => current.hash === "#" + tab);
   };
   await navigate("devices");
+  const familyDevice = page.getByRole("row").filter({ has: page.getByRole("link", { name: "Firewall for europa", exact: true }) });
+  await familyDevice.getByText("DNS: Family · Inherited", { exact: true }).waitFor();
+  for (const [tier, expected] of [["default", "DNS: Default · Device override"], ["", "DNS: Family · Inherited"]]) {
+    await familyDevice.getByRole("button", { name: "Edit", exact: true }).click();
+    const editor = page.getByRole("dialog", { name: "Edit europa" });
+    const picker = editor.getByRole("combobox", { name: "DNS tier", exact: true });
+    await picker.getByRole("option", { name: "Inherit from network (Family)", exact: true }).waitFor({ state: "attached" });
+    await picker.selectOption(tier);
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await familyDevice.getByText(expected, { exact: true }).waitFor();
+  }
   for (const [device, badge] of [["pluto", "Media"], ["titan", "Media server"]]) {
     const deviceRow = page.getByRole("row").filter({ has: page.getByRole("link", { name: `Firewall for ${device}`, exact: true }) });
     await deviceRow.getByRole("button", { name: "Edit", exact: true }).click();

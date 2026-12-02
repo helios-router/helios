@@ -22,6 +22,11 @@ network's connections must not cross between them, while real ones from the
 internet still arrive; an unrelated connection must not notice a reload; and a
 spoofed packet copying another network's open connection must not get through.
 
+DNS tiers: per-device overrides win over the VLAN's tier for port 53 (IPv4 and
+IPv6, UDP and TCP, to the router or hard-coded elsewhere) and the published
+VLAN alias; a query riding a redirect from before the override changed gets no
+answer from the old tier; the anti-bypass rules follow a device's filtering tier.
+
 Needs root (CI): it turns on IP forwarding in its namespaces.
   sudo python3 -I tests/netns/firewall.py result/
 Exit status 0 = every check passed. Never touches the host's own network.
@@ -385,8 +390,85 @@ def related(res):
     stop_traffic()
 
 
+# A stand-in for each tier's listener on the router: answers "<word>-<tier>"
+TIER = r"""
+import socket, sys, threading
+tier, port = sys.argv[1].encode(), int(sys.argv[2])
+def answer(d):
+    return b"".join(w + b"-" + tier + b"\n" for w in d.split())
+u = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+u.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+u.bind(("::", port))
+def udp():
+    while True:
+        d, a = u.recvfrom(4096)
+        u.sendto(answer(d), a)
+def conn(c):
+    for line in c.makefile("rb"):
+        c.sendall(answer(line))
+threading.Thread(target=udp, daemon=True).start()
+t = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+t.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+t.bind(("::", port))
+t.listen(16)
+while True:
+    threading.Thread(target=conn, args=(t.accept()[0],), daemon=True).start()
+"""
+TIER_PORTS = {"default": 53, "family": 5354, "kids": 5355, "strict": 5356}
+listeners = []
+
+
+def ask(client, proto, host, port, msg):
+    """One query on a new connection: the tier that answered, or None"""
+    cli = Peer(client, "connect", proto, host, port).say(msg)
+    return next((line[0].split("-", 1)[1] for line in cli.lines() if line[0].startswith(msg + "-")), None)
+
+
+def dns(res):
+    for tier, port in TIER_PORTS.items():
+        listeners.append(subprocess.Popen([PY, "-I", os.path.join(TMP, "tier.py"), tier, str(port)]))
+    time.sleep(0.5)
+    # family tablet: router (IPv4, IPv6), the published family alias, a resolver it hard-codes
+    queries = [("udp", "10.30.0.1", 53), ("tcp", "10.30.0.1", 53), ("udp", "fd30::1", 53), ("tcp", "fd30::1", 53),
+               ("udp", "10.30.0.1", 5330), ("tcp", "fd30::1", 5330), ("udp", NET, 53), ("tcp", NET6, 53)]
+    expect = {"base": "default", "dns-device": "kids", "dns-network": "strict", "dns-network-default": "default"}
+    for variant, tier in expect.items():
+        load(variant)
+        for n, (proto, host, port) in enumerate(queries):
+            got = ask("F", proto, host, port, f"q{n}")
+            res[f"dns: {variant}: family tablet {proto} {host}:{port} answered by {tier}"] = got == tier
+        stop_traffic()
+    load("dns-device")
+    res["dns: dns-device: an override leaves iot's device on Default"] = ask("I", "udp", "10.40.0.1", 53, "iq") == "default"
+    res["dns: dns-device: trusted laptop's hard-coded resolver goes to Family"] = ask("T", "udp", NET, 53, "tq") == "family"
+    res["dns: dns-device: trusted laptop's alias goes to Family"] = ask("T", "tcp", "fd20::1", 5320, "ta") == "family"
+    res["dns: dns-device: trusted laptop still reaches the tier listeners directly (admin)"] = \
+        ask("T", "udp", "10.20.0.1", 5356, "td") == "strict"
+    stop_traffic()
+    # An open DNS flow when the override changes or is cleared: the old tier never answers again
+    for old, new in (("base", "dns-device"), ("dns-device", "base"),
+                     ("dns-network", "dns-network-default"), ("dns-network-default", "dns-network")):
+        for proto, host in (("udp", "10.30.0.1"), ("tcp", "fd30::1")):
+            load(old)
+            cli = Peer("F", "connect", proto, host, 53).say("s1")
+            load(new)
+            cli.say("s2")
+            res[f"dns: {old} -> {new}: open {proto} flow answered before"] = cli.got(f"s1-{expect[old]}")
+            res[f"dns: {old} -> {new}: open {proto} flow gets no answer from {expect[old]}"] = not cli.got(f"s2-{expect[old]}")
+            res[f"dns: {old} -> {new}: a new {proto} query gets {expect[new]}"] = ask("F", proto, host, 53, "s3") == expect[new]
+            stop_traffic()
+    # Anti-bypass follows the device's filtering tier on an unfiltered VLAN
+    for variant, allowed in (("base", True), ("dns-device", False)):
+        load(variant)
+        srv = Peer("isp", "listen", "tcp", NET, 853)
+        Peer("T", "connect", "tcp", NET, 853).say("dot")
+        res[f"dns: {variant}: trusted laptop DNS-over-TLS {'allowed' if allowed else 'rejected'}"] = srv.got("dot") == allowed
+        stop_traffic()
+
+
 def main():
-    for name, text in (("peer.py", PEER), ("send_icmp.py", SEND_ICMP), ("sniff.py", SNIFF)):
+    for name, text in (("peer.py", PEER), ("send_icmp.py", SEND_ICMP), ("sniff.py", SNIFF), ("tier.py", TIER)):
         write_file(os.path.join(TMP, name), text)
     failed = False
     try:
@@ -413,11 +495,12 @@ def main():
         pause(res, v6=False)
         pause(res, v6=True)
         related(res)
+        dns(res)
         for name, ok in res.items():
             print(f"  [{'ok' if ok else 'FAIL'}] {name}")
             failed |= not ok
     finally:
-        for p in procs + list(children.values()):
+        for p in procs + listeners + list(children.values()):
             p.kill()
     print("\nFAILED" if failed else "\nPASSED")
     sys.exit(1 if failed else 0)

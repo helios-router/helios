@@ -28,6 +28,9 @@ let
     destination = selector "iot";
     service = { type = "serviceObject"; serviceId = "test-range"; };
   };
+  # Per-device DNS tiers: the device by name gets "dnsTier"
+  dnsTier = tiers: map (d: if tiers ? ${d.name} then d // { dnsTier = tiers.${d.name}; } else d) devices;
+  familyTier = map (n: if n.name == "family" then n // { dnsTier = "strict"; } else n) template.networks;
   blockRange = allowRange // { id = "block-range"; name = "Block test ports"; action = "block"; log = false; };
   policy = networks: rules: (site networks devices) // {
     firewall = {
@@ -51,6 +54,11 @@ let
       source = { type = "device"; ids = [ "02:00:00:00:00:30" ]; };
       destination = { type = "device"; ids = [ "02:00:00:00:00:40" ]; };
     }) ];
+    # family tablet on Kids, trusted laptop (unfiltered admin VLAN) on Family
+    dns-device = site template.networks (dnsTier { f-tablet = "kids"; t-laptop = "family"; });
+    # family uses Strict; the tablet inherits it, or explicitly picks Default
+    dns-network = site familyTier devices;
+    dns-network-default = site familyTier (dnsTier { f-tablet = "default"; });
   };
   ruleset = state: (example.extendModules { modules = [ { helios.state = lib.mkForce state; } ]; }).config.networking.nftables.ruleset;
 in

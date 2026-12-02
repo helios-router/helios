@@ -83,6 +83,7 @@ Open it with **Name it** (unnamed device) or **Edit** (named). Saving runs `heli
 | Name | Lowercase letters, digits and dashes, up to 32 characters, starting with a letter or digit. Must be unique among devices and cannot start with `net-` (reserved for network defaults). The router's own name and `heliosphere` are left out of the suggestions, but saving does not check for them, so avoid using them. The device answers as `name.<your domain>` from every network. Under the field are one-click name suggestions: planets and moons for most networks, Kuiper-belt objects for networks whose role uses that theme (IoT and Mgmt by default). |
 | Network | Which network the device belongs to. The fixed IP is reserved on this network. |
 | Filtering profile | One of your profiles (see [Filtering](Page-Filtering)). New devices start with their network's default profile, or "default" if none is set. Changing the network on a new device changes the preselected profile only while you have not picked one yourself. |
+| DNS tier | **Inherit from network** (the default) follows the network's tier from [Networks](Page-Networks). **Default** or any other tier overrides it for this device only, even when the network uses another tier. The filtering profile applies while the device uses the Default tier; other tiers use their own resolver settings. A tier assigned to a device cannot be deleted until you change the device. |
 | Firewall groups | Groups whose firewall rules apply to this device. |
 | Notes | Free text, up to 200 characters. |
 
@@ -100,6 +101,7 @@ Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget devi
 - `/etc/hosts` (read by AdGuard Home) gets `name.<domain>` for each device.
 - The firewall gets the media pinholes and the `media_clients` set.
 - AdGuard Home gets one client per device carrying its profile (synced right after the rebuild).
+- A device with its own DNS tier is matched by network and MAC address, over IPv4 and IPv6. Its DNS on port 53, to the router or to a resolver it hard-codes, and on its network's published DNS port goes to that tier. A tier that filters also blocks DNS-over-TLS, known DNS-over-HTTPS resolvers and WARP for that device, even on a network that doesn't filter. A device that picks Default on a filtered network keeps the network's protections. Lookups already in flight when the tier changes stop getting answers from the old tier; the next lookup uses the new one.
 
 ## Gotchas
 
@@ -113,5 +115,5 @@ Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget devi
 
 - Page: `viewDevices` (`pkgs/photosphere/photosphere.js:556`), editor `editDevice` (`:676`), presets `MEDIA_PRESETS` (`:654`).
 - Backend: `cmd_devices` (`pkgs/helios-ctl.py:414`), `cmd_device_set` (`:501`), `cmd_device_remove` (`:570`), `cmd_block` (`:779`), `cmd_restrict_unnamed` (`:462`), `restrict_status` (`:451`).
-- State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `profile`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`) and `restrictUnnamed`.
+- State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `profile`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`, `dnsTier`) and `restrictUnnamed`.
 - Router side: DHCP reservations and `/etc/hosts` in `modules/galileo.nix`; pause set, media pinholes and restriction chains in `modules/heliopause.nix`.

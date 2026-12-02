@@ -42,6 +42,32 @@ let
   aliases = renderAlias: lines (lib.mapAttrsToList renderAlias dnsNetworkPorts);
   tierRedirect = network: _: on [ network ] "${dnsMatch} redirect to :${tierPort network}";
   internet = where (a: a.internet) ++ lib.optional hs "ve-heliosphere";
+  # Per-device DNS tiers (Devices → DNS tier) take precedence over the VLAN's tier:
+  # matched by LAN interface and source MAC (IPv4 and IPv6), before the VLAN redirects.
+  deviceDns = map (d: d // rec {
+    port = toString dnsTiers.${d.tier}.dns;
+    alias = toString dnsNetworkPorts.${d.iface}.dns;
+    who = ''iifname "${d.iface}" ether saddr ${d.mac}'';
+    # Every port-53 query goes to the device's tier when that tier filters, or the VLAN already hijacks DNS
+    hijack = d.tier != "default" || lib.elem d.iface filtered;
+    redirected = "ct status dnat ct original proto-dst { 53, ${alias} }";
+  }) I.deviceDnsTiers;
+  deviceNat = lines (lib.concatMap (d: [ "${d.who} fib daddr type local ${dnsProto} ${d.alias} redirect to :${d.port}" ]
+    ++ lib.optional d.hijack "${d.who} ${dnsMatch} redirect to :${d.port}") deviceDns);
+  # The device's own tier only, reached the way prerouting sends it. Anything else
+  # aimed at a DNS listener (a query still riding a redirect from before the
+  # override changed) is dropped, so the old tier stops answering at once.
+  deviceIn = lib.concatMap (d: inp [ d.iface ] ("ether saddr ${d.mac} ${dnsProto} ${d.port}"
+    + lib.optionalString (d.port != "53") " ${d.redirected}") "device DNS tier") deviceDns;
+  deviceInDrop = lines (lib.concatMap (d: lib.optional (d.port != "53") "${d.who} ${dnsMatch} drop"
+    ++ [ "${d.who} meta l4proto { tcp, udp } ${d.redirected} drop" ]) deviceDns);
+  # Filtering tiers on a VLAN that doesn't filter get the same anti-bypass rules, for that device
+  bypassDevices = builtins.filter (d: d.tier != "default" && !(lib.elem d.iface filtered)) deviceDns;
+  onDevices = rule: lib.optionalString (bypassDevices != [ ])
+    "iifname . ether saddr { ${lib.concatMapStringsSep ", " (d: ''"${d.iface}" . ${d.mac}'') bypassDevices} } ${rule}";
+  # Port 53 on the router itself: VLANs with a tier only ever reach their tier's
+  # port (prerouting), so a plain port-53 flow there predates a tier change
+  plainDns = builtins.filter (n: !(tierNetworks ? ${n})) nonAdmin;
 
   # ------------------------------------------------------------ revocation
   # Every rule that accepts a connection tags it (conntrack mark) with a hash of
@@ -177,7 +203,7 @@ let
     ++ inp [ n ] "udp dport { 67, 123, 547 }" "unnamed device: DHCP, NTP") qNets;
   inputRules = inp [ "wan" ] "udp dport 546" "DHCPv6-PD"
     ++ inp adminIfs "" "admin"
-    ++ inp (nonAdmin ++ lib.optional hs "ve-heliosphere") "meta l4proto { tcp, udp } th dport 53" "DNS"
+    ++ inp (plainDns ++ lib.optional hs "ve-heliosphere") "meta l4proto { tcp, udp } th dport 53" "DNS"
     ++ lib.concatMap (n: inp [ n ] (tierMatch n) "tier DNS") (builtins.attrNames tierNetworks)
     ++ inp nonAdmin "udp dport { 67, 123 }" "DHCP, NTP"
     ++ inp (where (a: !a.admin && a.printing)) "tcp dport 631" "printing"
@@ -186,7 +212,7 @@ let
     ++ inp (where (a: !a.admin && a.mdns)) "udp dport 5353" "mDNS"
     ++ inp (builtins.filter (n: !I.byName.${n}.access.admin) (I.nutServerNets or [ ])) "tcp dport 3493" "UPS status for other machines (NUT)"
     ++ lib.optionals ts (inp [ "wan" ] "udp dport 41641" "Tailscale direct");
-  allIn = quarantineIn ++ inputRules;
+  allIn = quarantineIn ++ deviceIn ++ inputRules;
   inTags = lib.unique ([ icmpTag ] ++ map (r: r.tag) allIn);
   inRelated = lib.unique (map (r: ''${r.tag} . "${r.iif}"'') allIn ++ map (l: ''${l.tag} . "${l.oif}"'') localTags);
   set = elems: "{ ${lib.concatStringsSep ", " elems} }";
@@ -265,6 +291,8 @@ in
           ${unknown "jump quarantine_in   # not named yet"}
           ${on nonAdmin ''tcp dport { ${trapPorts} } ip saddr != @trapped add @trapped { ip saddr } log prefix "heliopause-trap: " level warn''}
           ${on nonAdmin "tcp dport { ${trapPorts} } drop"}
+          ${render deviceIn}
+          ${deviceInDrop}
           ${render inputRules}
         }
 
@@ -327,6 +355,12 @@ in
           ${on filtered "ip6 daddr @doh_v6 reject"}
           ${on filtered "ip6 daddr @warp_v6 reject"}
           ${on filtered "udp dport 2408 reject"}
+          ${onDevices "meta l4proto { tcp, udp } th dport 853 reject"}
+          ${onDevices "ip daddr @doh_v4 reject"}
+          ${onDevices "ip daddr @warp_v4 reject"}
+          ${onDevices "ip6 daddr @doh_v6 reject"}
+          ${onDevices "ip6 daddr @warp_v6 reject"}
+          ${onDevices "udp dport 2408 reject"}
 
           ${render userFwd}
           ${render forwardRules}
@@ -337,7 +371,8 @@ in
         set known_macs { type ether_addr; ${macElems} }
         chain prerouting {
           type nat hook prerouting priority dstnat;
-          # Published VLAN ports preserve client addresses and reuse tier listeners.
+          # Device DNS tiers first, then published VLAN ports (client addresses preserved, tier listeners reused).
+          ${deviceNat}
           ${aliases (network: ports: on [ network ] (dnsAlias network ports))}
           ${aliases (network: ports: lib.optionalString (ports ? web) (on adminIfs (webAlias network ports)))}
           # Magnetosphere: hijack hard-coded DNS on filtered networks (and from unnamed devices) back to AdGuard

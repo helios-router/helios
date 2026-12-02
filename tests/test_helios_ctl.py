@@ -900,6 +900,27 @@ class HeliosCtl(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
                 command("cmd_podman_restart", name="helios-unmanaged")
 
+    def test_device_dns_override_can_stage_explicit_default_and_return_to_inherit(self):
+        conf = load_json(self.conf_path)
+        conf["dns"] = {"presets": load_json(os.path.join(HERE, "../pkgs/adguard-tiers.json")),
+                       "siteNetworkTiers": {"family": "family"}}
+        write_json(self.conf_path, conf)
+        device = {"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}
+        self.assertNotIn("dnsTier", self.helios("device-set", json.dumps(device))["device"])
+        self.assertEqual(self.helios("devices")["dns"]["networkTiers"]["family"], "family")
+        self.assertIn("unknown DNS tier", self.helios("device-set", json.dumps({**device, "dnsTier": "site"}), ok=False)["error"])
+        self.assertIn("valid IPv4 reservation", self.helios(
+            "device-set", json.dumps({**device, "dnsTier": "default", "ip": "10.30.0.1"}), ok=False)["error"])
+        saved = self.helios("device-set", json.dumps({**device, "dnsTier": "default"}))
+        self.assertEqual(saved["device"]["dnsTier"], "default")
+        self.assertEqual(self.helios("device-set", json.dumps({**device, "notes": "Keep override"}))["device"]["dnsTier"], "default")
+        state = load_json(os.path.join(self.cfg, "state.json"))
+        next(d for d in state["devices"] if d["mac"] == device["mac"])["dnsTier"] = "gone"
+        write_json(os.path.join(self.cfg, "state.json"), state)
+        self.assertIn("pick a defined DNS tier for ceres", self.helios("apply-start", ok=False)["error"])
+        self.helios("device-set", json.dumps({**device, "dnsTier": "default"}))
+        self.assertNotIn("dnsTier", self.helios("device-set", json.dumps({**device, "dnsTier": None}))["device"])
+
     def test_custom_dns_tier_lifecycle(self):
         conf = load_json(self.conf_path)
         presets = load_json(os.path.join(HERE, "../pkgs/adguard-tiers.json"))
@@ -932,6 +953,14 @@ class HeliosCtl(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             command("cmd_podman_tier_remove", id="work")
         command("cmd_podman_dns_set", network="family", tier="site")
+        titan = {"mac": "11:22:33:44:55:66", "name": "titan", "vlan": "trusted", "profile": "admin"}
+        self.helios("device-set", json.dumps({**titan, "dnsTier": "work"}))
+        self.assertTrue(any("dnsTier" in item for item in self.helios("pending")["changes"]))
+        rejected = io.StringIO()
+        with contextlib.redirect_stdout(rejected), self.assertRaises(SystemExit):
+            ctl["cmd_podman_tier_remove"](SimpleNamespace(id="work"))
+        self.assertIn("device titan", json.loads(rejected.getvalue())["error"])
+        self.helios("device-set", json.dumps({**titan, "dnsTier": None}))
         command("cmd_podman_tier_remove", id="work")
         report = self.helios("networks")
         family = next(n for n in report["networks"] if n["name"] == "family")

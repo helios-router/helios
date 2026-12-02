@@ -395,7 +395,7 @@
     const od = Object.fromEntries(committed.map(d => [d.mac, d])), nd = Object.fromEntries(devices.map(d => [d.mac, d]));
     for (const [m, d] of Object.entries(nd)) {
       if (!od[m]) msgs.push(`Add ${d.name} (${d.vlan}, ${d.profile})`);
-      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
+      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "dnsTier", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
     }
     for (const [m, d] of Object.entries(od)) if (!nd[m]) msgs.push(`Remove ${d.name}`);
     const on = Object.fromEntries(networks0.map(n => [n.name, n])), nn = Object.fromEntries(networks.map(n => [n.name, n]));
@@ -640,6 +640,8 @@
       case "devices": {
         const qn = networks.filter(n => access(n).quarantine).map(n => n.name), armed = restrictUnnamed && devices.some(d => access(networks.find(n => n.name === d.vlan) || networks[0]).admin);
         return { ok: true, devices: devicesOut().map(d => ({ ...d, restricted: armed && !d.known && qn.includes(d.lease_vlan || d.vlan) })), dirty: changes().length > 0,
+          dns: { deviceOverrides: true, tiers: { ...dnsPresets, ...dnsTiers },
+            networkTiers: Object.fromEntries(networks.map(n => [n.name, n.dnsTier || dnsSite[n.name] || "default"])) },
           restrictUnnamed: { enabled: restrictUnnamed, armed, waitingForAdmin: restrictUnnamed && !armed, networks: qn }, profiles: profiles.map(({ name, label, desc }) => ({ name, label, desc })) };
       }
       case "profiles": return { ok: true, settings: PCAT.settings, dirty: changes().length > 0,
@@ -672,6 +674,11 @@
         for (let i = 20; !ip && i < 100; i++) if (!devices.find(x => x.ip === `${net}.${i}`)) ip = `${net}.${i}`;
         const media = !!(d.media ?? ex?.media) && !access(networks.find(n => n.name === d.vlan)).admin;
         const nd = { ...ex, mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media, notes: d.notes || "" };
+        if (d.dnsTier === null) delete nd.dnsTier;
+        else if (Object.hasOwn(d, "dnsTier")) {
+          if (!Object.hasOwn({ ...dnsPresets, ...dnsTiers }, d.dnsTier)) return { ok: false, error: "unknown DNS tier" };
+          nd.dnsTier = d.dnsTier;
+        }
         if (!media || d.mediaServers === null) delete nd.mediaServers;
         else if (Array.isArray(d.mediaServers)) {
           if (!d.mediaServers.length) return { ok: false, error: "pick at least one media server, or allow all of them" };
@@ -791,7 +798,8 @@
       case "podman-tier-set": return saveDemoTier(JSON.parse(rest[0]));
       case "podman-tier-remove": {
         const [id] = rest;
-        if (networks.some(n => n.dnsTier === id || dnsSite[n.name] === id)) return { ok: false, error: "Reassign this DNS tier first" };
+        if (networks.some(n => n.dnsTier === id || dnsSite[n.name] === id) || devices.some(d => d.dnsTier === id))
+          return { ok: false, error: "Reassign this DNS tier first" };
         delete dnsTiers[id];
         return { ok: true, dirty: true };
       }

@@ -566,6 +566,7 @@ function viewDevices(root) {
       h("span", { class: "muted small" }, "Name a device to give it a fixed IP, a filtering profile and a ", h("span", { class: "mono" }, `name.${DOMAIN}`), " address."))));
   let devices = [];
   let firewallGroups = [], mediaMigrated = false;
+  let dns = {};
 
   const draw = () => {
     const counts = { all: devices.length };
@@ -608,11 +609,13 @@ function viewDevices(root) {
         h("td", {}, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null),
         h("td", { class: "mono" }, d.current_ip || "—", d.known && d.ip ? h("div", { class: "muted small" }, d.ip === d.current_ip ? "fixed" : `fixed ${d.ip}`) : h("div", { class: "muted small" }, "DHCP")),
         h("td", { class: "mono muted" }, d.mac),
-        h("td", {}, PROFILES[d.profile] ? PROFILES[d.profile].label : d.profile),
+        h("td", {}, PROFILES[d.profile] ? PROFILES[d.profile].label : d.profile,
+          dns.deviceOverrides ? h("div", { class: "muted small" },
+            `DNS: ${deviceDnsTierLabel(dns, d.vlan || v, d.dnsTier)} · ${d.dnsTier ? "Device override" : "Inherited"}`) : null),
         h("td", { class: "muted small" }, d.online ? "Now" : d.lease_since ? fmtAgo(d.lease_since) : "—"),
         h("td", { class: "actions" },
           firewallPolicy && d.known && d.ip && netInfo(d.vlan).role !== "mgmt" ? h("a", { class: "btn btn-link btn-sm", href: firewallDeviceLink(d.mac), "aria-label": `Firewall for ${d.name}` }, "Firewall") : null,
-          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load, firewallGroups) }, d.known ? "Edit" : "Name it")));
+          h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load, firewallGroups, dns) }, d.known ? "Edit" : "Name it")));
     }));
     if (!rows.length) body.replaceChildren(h("tr", {}, h("td", { colspan: 8 }, h("div", { class: "empty" }, "No devices match."))));
   };
@@ -640,7 +643,7 @@ function viewDevices(root) {
       h("button", { class: "btn btn-link btn-sm", style: "padding:0", onclick: () => set(false) }, "Turn off")));
   };
   const load = () => api("devices").then(r => {
-    devices = r.devices; firewallGroups = r.firewallGroups || []; mediaMigrated = r.mediaMigrated === true;
+    devices = r.devices; firewallGroups = r.firewallGroups || []; mediaMigrated = r.mediaMigrated === true; dns = r.dns || {};
     setProfiles(r.profiles); draw(); drawRestrict(r.restrictUnnamed);
   }).catch(e => toast(e.message, true));
   load();
@@ -650,7 +653,12 @@ function viewDevices(root) {
 const describePorts = m => [m.tcp.length ? "TCP " + m.tcp.join(", ") : "", m.udp.length ? "UDP " + m.udp.join(", ") : ""]
   .filter(Boolean).join(" · ") + " — for media devices" + ((m.networks || []).length ? " + " + m.networks.map(n => netInfo(n).label).join(", ") : "");
 
-function editDevice(d, all, reload, groups) {
+function deviceDnsTierLabel(dns, network, override) {
+  const id = override ?? dns.networkTiers?.[network] ?? "default";
+  return dns.tiers?.[id]?.label || id;
+}
+
+function editDevice(d, all, reload, groups, dns) {
   const vlan0 = d.vlan || d.lease_vlan || (NETWORKS.find(n => !n.access.admin) || NETWORKS[0]).name;
   const netDefault = n => netInfo(n).defaultProfile || (PROFILES.default ? "default" : Object.keys(PROFILES)[0]);
   const model = { mac: d.mac, name: d.name || "", vlan: vlan0, profile: d.known ? d.profile : netDefault(vlan0),
@@ -667,12 +675,27 @@ function editDevice(d, all, reload, groups) {
   };
   const vlanSel = h("select", { onchange: ev => { const was = model.vlan; model.vlan = ev.target.value;
       if (!d.known && model.profile === netDefault(was)) { model.profile = netDefault(model.vlan); drawProf(); }
-      drawSuggest(); drawGroups(); } },
+      drawSuggest(); drawGroups(); updateDnsTier(); } },
     NETWORKS.map(n => h("option", { value: n.name, selected: n.name === model.vlan }, `${n.label} (VLAN ${n.vlan})`)));
   const profBox = h("div", { class: "radio-cards" });
   const drawProf = () => profBox.replaceChildren(...Object.entries(PROFILES).map(([k, p]) => h("label", { class: "radio-card" + (model.profile === k ? " on" : "") },
     h("input", { type: "radio", name: "profile", value: k, checked: model.profile === k, onchange: () => { model.profile = k; drawProf(); } }),
     h("div", {}, h("strong", {}, p.label), h("span", {}, p.desc)))));
+  const inheritTier = h("option", { value: "" });
+  const selectedTier = h("select", { "aria-label": "DNS tier", onchange: event => {
+    model.dnsTier = event.target.value || null;
+    updateDnsTier();
+  } }, inheritTier, Object.entries(dns.tiers || {}).map(([id, tier]) => h("option", { value: id }, tier.label)));
+  selectedTier.value = d.dnsTier ?? "";
+  const tierHelp = h("span", { class: "help" });
+  function updateDnsTier() {
+    if (!dns.deviceOverrides) return;
+    inheritTier.textContent = `Inherit from network (${deviceDnsTierLabel(dns, model.vlan)})`;
+    const effective = selectedTier.value || dns.networkTiers?.[model.vlan] || "default";
+    tierHelp.textContent = effective === "default"
+      ? "The Default tier uses this device’s filtering profile."
+      : "This tier uses its own resolver settings.";
+  }
   const groupBox = h("fieldset", { class: "field" });
   const drawGroups = () => {
     groupBox.hidden = !firewallPolicy || !groups.length || netInfo(model.vlan).role === "mgmt";
@@ -685,7 +708,7 @@ function editDevice(d, all, reload, groups) {
           model.groups = [...selected];
         } }), group.name))));
   };
-  drawSuggest(); drawProf(); drawGroups();
+  drawSuggest(); drawProf(); drawGroups(); updateDnsTier();
   const err = h("div", { class: "alert alert-bad", hidden: true });
   const body = [
     h("div", { class: "muted", style: "margin-bottom:14px" }, h("span", { class: "mono" }, d.mac),
@@ -696,6 +719,7 @@ function editDevice(d, all, reload, groups) {
     h("label", { class: "field" }, h("span", {}, "Network"), vlanSel,
       h("span", { class: "help" }, "Where the device connects (switch port or Wi-Fi network). Its fixed IP is reserved on this VLAN.")),
     h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Filtering profile"), profBox),
+    dns.deviceOverrides ? h("label", { class: "field" }, h("span", {}, "DNS tier"), selectedTier, tierHelp) : null,
     groupBox,
     h("label", { class: "field" }, h("span", {}, "Notes"), h("input", { type: "text", value: model.notes, placeholder: "Optional",
       oninput: ev => { model.notes = ev.target.value; } })),

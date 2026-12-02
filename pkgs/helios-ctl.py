@@ -341,7 +341,7 @@ def describe_change(old, new):
             msgs.append(f"Add {d['name']} ({d['vlan']}, {d.get('profile', 'default')})")
         elif od[mac] != d:
             o = od[mac]
-            parts = [k for k in ("name", "vlan", "ip", "profile", "blocked", "media", "mediaServers", "mediaServer", "notes", "groups") if o.get(k) != d.get(k)]
+            parts = [k for k in ("name", "vlan", "ip", "profile", "dnsTier", "blocked", "media", "mediaServers", "mediaServer", "notes", "groups") if o.get(k) != d.get(k)]
             label = o["name"] if o["name"] == d["name"] else f"{o['name']} → {d['name']}"
             msgs.append(f"Edit {label}: {', '.join(parts)}")
     for mac, d in od.items():
@@ -492,6 +492,7 @@ def cmd_devices(a):
     out({"ok": True, "devices": devs, "dirty": state_dirty(), "vlans": list(VLANS), "restrictUnnamed": ru,
          "firewallGroups": firewall_catalog()["groups"] + firewall_data(s)["groups"],
          "mediaMigrated": firewall_data(s)["mediaMigrated"],
+         "dns": device_dns_settings(s),
          "profiles": [{k: x.get(k) for k in ("name", "label", "desc")} for x in state_profiles(s)]})
 
 
@@ -584,6 +585,18 @@ def cmd_device_set(a):
             "media": bool(d.get("media", (old or {}).get("media", False))) and not network_access(s, vlan).get("admin"),
             "notes": (d.get("notes") or "")[:200],
         }
+        dns_tier = d.get("dnsTier", (old or {}).get("dnsTier"))
+        if dns_tier is not None:
+            if not isinstance(dns_tier, str) or dns_tier not in configured_dns_tiers(s):
+                fail("unknown DNS tier")
+            try:
+                address = ipaddress.IPv4Address(ip)
+                subnet = ipaddress.IPv4Network(VLANS[vlan]["net"] + ".0/24")
+            except ValueError:
+                fail("a DNS override needs a valid IPv4 reservation")
+            if address not in subnet or not 1 < int(address) - int(subnet.network_address) < 255:
+                fail("a DNS override needs a valid IPv4 reservation")
+            new["dnsTier"] = dns_tier
         # Absent key keeps the old setting (CLI edits); null/false removes it
         ms = parse_media_server(d["mediaServer"]) if "mediaServer" in d else (old or {}).get("mediaServer")
         if ms and firewall_data(s)["mediaMigrated"]:
@@ -1321,6 +1334,10 @@ def cmd_apply_start(a):
             fail("nothing to apply")
         state = load_state()
         firewall_validate(state)
+        tiers = configured_dns_tiers(state)
+        stale = sorted(d["name"] for d in state["devices"] if d.get("dnsTier") is not None and d["dnsTier"] not in tiers)
+        if stale:
+            fail(f"pick a defined DNS tier for {', '.join(stale)}")
         changes = describe_change(head_state(), state)
         open(APPLY_LOG, "w").close()
         set_apply(state="running", started=now(), finished=None, deadline=None, changes=changes,
@@ -2111,6 +2128,17 @@ def dns_tier_settings(state):
             "networkPorts": DNS_CONFIG.get("networkPorts", {}), "adminGateway": admin_gateway}
 
 
+def device_dns_settings(state):
+    dns = dns_tier_settings(state)
+    networks = state.get("networks") or CATALOG.get("defaults", [])
+    return {
+        "deviceOverrides": DNS_CONFIG.get("deviceOverrides", False),
+        "tiers": dns["tiers"],
+        "networkTiers": {n["name"]: n.get("dnsTier") or dns["siteNetworkTiers"].get(n["name"], "default")
+                         for n in networks},
+    }
+
+
 def save_dns_tier(state, data):
     tier, resolver = data.get("id"), data.get("resolver")
     label = data.get("label")
@@ -2156,6 +2184,7 @@ def cmd_podman_tier_remove(a):
         networks = state.get("networks") or CATALOG.get("defaults", [])
         used = [n["name"] for n in networks if n.get("dnsTier") == a.id]
         used += [name for name, tier in site.items() if tier == a.id]
+        used += [f"device {d['name']}" for d in state["devices"] if d.get("dnsTier") == a.id]
         if used:
             fail(f"reassign this DNS tier first ({', '.join(sorted(set(used)))})")
         del tiers[a.id]
@@ -2168,7 +2197,7 @@ def cmd_podman_tier_remove(a):
 def cmd_podman(a):
     services = podman_services()
     state = load_state()
-    used_tiers = set((DNS_CONFIG.get("networkTiers") or {}).values())
+    used_tiers = set((DNS_CONFIG.get("networkTiers") or {}).values()) | set((DNS_CONFIG.get("deviceTiers") or {}).values())
     applied_tiers = DNS_CONFIG.get("tiers", {})
     resolvers = DNS_CONFIG.get("resolvers", {})
     providers = sorted({applied_tiers[tier]["resolver"] for tier in used_tiers
