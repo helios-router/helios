@@ -62,6 +62,13 @@
   let qos = { enabled: true, down: "500mbit", up: "50mbit", algorithm: "cake", link: "docsis", overhead: 38, mpu: 84, atm: false,
     fairness: "device", priority: "diffserv3", ackFilter: true, rtt: "internet", wash: true }, upnp = { enabled: true }, qos0 = { ...qos }, upnp0 = { ...upnp };
   let apply = {};
+  // helios-ctl update: the locked HeliOS, and what a check finds
+  const UPDATE_TO = { rev: "9d3b7a1c0e2f4a6b8d0c1e3f5a7b9c1d3e5f7a90", date: Math.floor(T0) - 86400 };
+  const UPDATE_ENTRIES = [
+    { release: "Unreleased", section: "Added", text: "`helios-ctl update` and an Install update button: HeliOS updates get the same two-minute confirm-or-rollback window as Apply." },
+    { release: "Unreleased", section: "Fixed", text: "miniupnpd waits longer for the network on slow boots." },
+    { release: "Unreleased", section: "Security", text: "Heliopause checks source addresses before connection tracking." }];
+  let heliosUpdate = { current: { rev: "4f1c2e98b7a6d5c4e3f2a1b0c9d8e7f6a5b4c3d2", date: Math.floor(T0) - 86400 * 20 }, available: null, checked: null, entries: [] };
   // Roles + default networks: the real pkgs/networks.json (demo.sh serves it next to the page)
   const CAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../networks.json", false); x.send(); return JSON.parse(x.responseText); })();
   let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
@@ -813,13 +820,35 @@
           apply = { ...apply, state: "confirm", deadline: T() + 120 };
         }, 2500);
         return { ok: true };
-      case "apply-status": return { ok: true, apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined }, log: [
+      case "apply-status": return { ok: true, apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined }, log: apply.kind === "update" ? [
+        "[10:41:02] nixos-rebuild test … (the router runs the update but still boots the old HeliOS until you confirm)", "building the system configuration...",
+        "activating the configuration...", "setting up /etc...", "restarting the following units: kea-dhcp4-server.service, nftables.service",
+        ...(apply.state === "confirm" ? ["[10:42:15] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] : [
         "[10:41:02] nixos-rebuild switch …", "building the system configuration...", "these 4 derivations will be built:",
         "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
         "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
         ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] };
-      case "confirm": firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
-      case "rollback": resetFirewallDraft(); apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
+      case "update-status": return { ok: true, supported: true, ...heliosUpdate };
+      case "update": {
+        if (["running", "confirm"].includes(apply.state)) return { ok: false, error: `an apply is already ${apply.state}` };
+        if (rest[0] === "--check") {
+          heliosUpdate = { ...heliosUpdate, checked: Math.floor(t), available: UPDATE_TO, entries: UPDATE_ENTRIES, truncated: false };
+          return { ok: true, ...heliosUpdate };
+        }
+        if (changes().length) return { ok: false, error: "apply or discard the pending settings changes first" };
+        if (!heliosUpdate.available) return { ok: true, state: "current", ...heliosUpdate };
+        if (rest[0] === "--rev" && !heliosUpdate.available.rev.startsWith(rest[1])) return { ok: false, error: "the update available now is not the one you reviewed: check again" };
+        apply = { state: "running", kind: "update", started: t, changes: [`Update HeliOS ${heliosUpdate.current.rev.slice(0, 7)} → ${UPDATE_TO.rev.slice(0, 7)}`] };
+        setTimeout(() => { apply = { ...apply, state: "confirm", deadline: T() + 120 }; }, 2500);
+        return { ok: true, state: "running", changes: apply.changes };
+      }
+      case "confirm": if (apply.kind === "update") {
+          heliosUpdate = { current: heliosUpdate.available, available: null, checked: heliosUpdate.checked, entries: [] };
+          apply = { state: "done", kind: "update" }; return { ok: true };
+        }
+        firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
+      case "rollback": if (apply.kind === "update") { apply = { state: "rolledback", kind: "update", message: "Update rolled back" }; return { ok: true }; }
+        resetFirewallDraft(); apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
       case "apply-dismiss": apply = {}; return { ok: true };
       case "counters": {
         const dt = t - lastT; lastT = t;

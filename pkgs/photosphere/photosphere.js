@@ -418,26 +418,35 @@ function openApplyModal() {
   const done = () => { clearInterval(timer); m.close(); refreshPending(); rerender(); };
   const poll = () => api("apply-status").then(r => {
     const st = r.apply || {};
+    const update = st.kind === "update";
+    const title = update ? "Updating HeliOS" : "Applying changes";
+    m.root.querySelector("h2").textContent = title;
+    m.root.querySelector(".modal").setAttribute("aria-label", title);
     logEl.textContent = (r.log || []).join("\n");
     logEl.scrollTop = logEl.scrollHeight;
     if (st.state === "running") {
-      status.replaceChildren(h("div", {}, "Rebuilding the router with your changes. This usually takes under a minute."),
+      status.replaceChildren(h("div", {}, update
+        ? "Building and starting the new HeliOS. The router keeps booting the version it had until you confirm. This can take several minutes."
+        : "Rebuilding the router with your changes. This usually takes under a minute."),
         h("ul", { class: "small" }, (st.changes || []).map(c => h("li", {}, c))), h("div", { class: "progress" }, h("i")));
       setFoot(h("span", { class: "muted small" }, "You can close this page — the rebuild keeps running."));
     } else if (st.state === "confirm") {
       const left = st.remaining ?? Math.max(0, (st.deadline || 0) - Date.now() / 1000);
       status.replaceChildren(
-        statusEl("ok", "Changes are live."),
+        statusEl("ok", update ? "The update is live." : "Changes are live."),
         h("div", { class: "countdown" },
           h("div", { class: "big" }, `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}`),
-          h("div", {}, h("strong", {}, "Keep these changes?"),
-            h("div", { class: "small" }, "If you don't confirm, the router rolls back on its own — so a change that cuts you off fixes itself."))));
+          h("div", {}, h("strong", {}, update ? "Keep this update?" : "Keep these changes?"),
+            h("div", { class: "small" }, update
+              ? "Check that the internet and your devices work. If you don't confirm, the router goes back to the HeliOS it had; a restart does too."
+              : "If you don't confirm, the router rolls back on its own — so a change that cuts you off fixes itself."))));
       setFoot(
-        h("button", { class: "btn btn-primary", onclick: () => api("confirm").then(() => { toast("Changes kept and saved to history"); done(); }).catch(e => toast(e.message, true)) }, "Keep changes"),
+        h("button", { class: "btn btn-primary", onclick: () => api("confirm").then(() => { toast(update ? "Update kept: it's now what the router boots" : "Changes kept and saved to history"); done(); }).catch(e => toast(e.message, true)) }, update ? "Keep update" : "Keep changes"),
         h("button", { class: "btn btn-link", onclick: () => api("rollback").then(() => { toast("Rolled back"); }).catch(e => toast(e.message, true)) }, "Revert now"));
     } else if (st.state === "failed") {
-      status.replaceChildren(h("div", { class: "alert alert-bad" }, h("strong", {}, "The rebuild failed. "),
-        "Nothing on the router changed. Your edits are still pending — fix them or discard them."));
+      status.replaceChildren(h("div", { class: "alert alert-bad" }, h("strong", {}, update ? "The update failed. " : "The rebuild failed. "),
+        update ? "Nothing on the router changed: it keeps the HeliOS it had. The log below says why."
+          : "Nothing on the router changed. Your edits are still pending — fix them or discard them."));
       setFoot(h("button", { class: "btn btn-secondary", onclick: () => api("apply-dismiss").then(done) }, "Close"));
       clearInterval(timer);
     } else if (st.state === "rolledback") {
@@ -2192,6 +2201,42 @@ function maintenanceCard(r, reload) {
       h("button", { class: "btn btn-secondary btn-sm", onclick: () => rebootNow(r) }, "Reboot now")));
 }
 
+// Advanced: HeliOS updates. Same confirm-or-rollback window as Apply; only a confirm
+// makes the update what the router boots (helios-ctl update)
+function updateCard(r, reload) {
+  const day = ts => ts ? new Date(ts * 1000).toLocaleDateString() : "";
+  const ver = x => x ? `${x.rev.slice(0, 7)}${x.date ? ` (${day(x.date)})` : ""}` : "—";
+  if (!r.supported) return card("HeliOS updates", null, h("p", { class: "muted" },
+    "This router isn't set up from the HeliOS flake (no helios input in flake.lock), so it is updated by hand. See Updates and Security in the wiki."));
+  const err = hwErr(), busy = ["running", "confirm"].includes((pendingState.apply || {}).state);
+  const check = ev => { err.hidden = true; ev.target.disabled = true; ev.target.textContent = "Checking…";
+    api("update", "--check").then(reload).catch(e => { hwShowErr(err, e); ev.target.disabled = false; ev.target.textContent = "Check for updates"; }); };
+  const install = () => confirmDialog(`Install HeliOS ${r.available.rev.slice(0, 7)}?`,
+    "The router switches to it now, and you have two minutes to confirm it works. Without a confirm, it goes back to the HeliOS it has now; a restart before you confirm does too.", "Install update")
+    .then(ok => ok && api("update", "--rev", r.available.rev).then(() => openApplyModal()).catch(e => hwShowErr(err, e)));
+  const groups = [];
+  for (const e of r.entries || []) {
+    const key = `${e.release}${e.section ? " · " + e.section : ""}`;
+    if (!groups.length || groups[groups.length - 1][0] !== key) groups.push([key, []]);
+    groups[groups.length - 1][1].push(e.text);
+  }
+  return card("HeliOS updates", r.available ? statusEl("warn", "Update available") : r.checked ? statusEl("ok", "Up to date") : null,
+    h("dl", { class: "kv" }, h("dt", {}, "Running"), h("dd", { class: "mono" }, ver(r.current)),
+      r.available ? [h("dt", {}, "Available"), h("dd", { class: "mono" }, ver(r.available))] : null,
+      h("dt", {}, "Last checked"), h("dd", {}, r.checked ? fmtAgo(r.checked) : "Never")),
+    r.available ? h("div", { class: "update-notes" }, h("strong", {}, "What's new"),
+      groups.length ? groups.map(([key, items]) => h("div", {}, h("div", { class: "muted small", style: "margin-top:8px" }, key),
+        h("ul", { class: "small" }, items.map(t => h("li", {}, t)))))
+        : h("p", { class: "muted small" }, "No CHANGELOG entries since your version."),
+      r.truncated ? h("p", { class: "muted small" }, "…and more: see CHANGELOG.md.") : null) : null,
+    h("p", { class: "muted small" }, "Nothing updates by itself. Installing works like Apply: the new HeliOS runs at once, and it only becomes what the router boots, and is saved to flake.lock, when you confirm."),
+    err,
+    pendingState.dirty && r.available ? h("div", { class: "alert alert-warn small" }, "Apply or discard the pending changes before installing an update.") : null,
+    h("div", { class: "card-actions" },
+      r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || pendingState.dirty, onclick: install }, "Install update") : null,
+      h("button", { class: "btn btn-secondary btn-sm", disabled: busy, onclick: check }, "Check for updates")));
+}
+
 /* -------------------------------------------------------------- Printing */
 function viewPrinting(root) {
   let data = null;
@@ -2694,9 +2739,11 @@ function viewAdvanced(root) {
   root.append(h("div", { class: "alert alert-info small" }, "Administration and settings most people never need. Hide this page again with the gear button at the top right."), grid);
   const link = (href, label, ext) => h("a", { href, target: ext ? "_blank" : null, rel: ext ? "noopener noreferrer" : null,
     onclick: ev => { if (!ext && window.cockpit && cockpit.jump) { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } } }, label);
-  const svc = h("div"), lw = h("div"), mt = h("div"), sys = h("div"), drv = h("div"), sec = h("div"), acct = h("div", { class: "acct-stack" });
+  const svc = h("div"), lw = h("div"), mt = h("div"), upd = h("div"), sys = h("div"), drv = h("div"), sec = h("div"), acct = h("div", { class: "acct-stack" });
   const containers = h("div");
-  grid.append(acct, svc, containers, mt, lw, sys, drv, sec);
+  grid.append(acct, svc, containers, upd, mt, lw, sys, drv, sec);
+  const loadUpd = () => api("update-status").then(r => upd.replaceChildren(updateCard(r, loadUpd))).catch(e => upd.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  loadUpd();
   const loadAcct = () => Promise.all([api("account"), api("gate").catch(() => null)])
     .then(([r, g]) => acct.replaceChildren(accountCard(r, loadAcct, g), g ? passkeyCard(g, loadAcct, r.user) : ""))
     .catch(e => acct.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
