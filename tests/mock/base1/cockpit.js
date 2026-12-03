@@ -1072,6 +1072,7 @@
       case "notify-test": return { ok: true };
       case "notify-recent": return { ok: true, messages: [
         { kind: "aurora", time: t - 600, title: "Test from helios", message: "This is a test aurora notification from HeliOS.", priority: 3 },
+        { kind: "knock", time: t - 3600 * 2, title: "Knock on port 80", message: "Tablet (10.40.0.104) on iot tried the router's port 80. Dropped; a single try on a web port isn't pushed. Repeated or wider tries raise a Flare.", priority: 1 },
         { kind: "flare", time: t - 3600 * 3, title: "helios: critical log events", message: "kernel: heliopause-trap: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=22", priority: 5 },
         { kind: "aurora", time: t - 3600 * 6 + 187, title: "Internet is back", message: "helios: internet was down for 3m 7s (from 16:11).", priority: 3 },
         { kind: "aurora", time: t - 3600 * 20, title: "helios: medium log warning", message: "kea-dhcp4-server reported repeated DHCPDECLINE messages from one IoT device — likely an IP conflict.", priority: 3 },

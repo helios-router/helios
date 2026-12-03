@@ -178,8 +178,25 @@ let
   manualNat = lines (map (m: ''iifname "wan" meta nfproto ipv4 fib daddr type local ${m.proto} dport ${toString m.publicPort} ct label set ${manualLabel} dnat ip to ${m.ip}:${toString m.devicePort}'') I.manualMappings);
   reservedForward = "meta nfproto ipv4 meta l4proto { tcp, udp } ct status dnat ct original proto-dst ${set (map toString I.manualPublicPorts)}";
   sw = cfg.solarWind;
-  trapPorts = lib.concatMapStringsSep ", " toString ([ 22 23 80 443 2222 8080 8090 9090 ] ++ map (tier: tier.web) (builtins.attrValues I.adguardTiers)
-    ++ lib.mapAttrsToList (_: ports: ports.web) (lib.filterAttrs (_: ports: ports ? web) dnsNetworkPorts) ++ lib.optional (I.on "notifications") sw.port);
+  # The trap (set "trapped" below) drops every one of these from a non-admin
+  # network; only how loudly it reports differs. Real admin ports: critical at
+  # once. Web ports, which a phone or tablet may try on its gateway by itself
+  # (an app's connectivity check or discovery, someone typing the router's
+  # address): a lone hit is only a knock (no push, listed in Photosphere).
+  adminTrapPorts = [ 22 23 2222 8080 8090 9090 ] ++ lib.optional (I.on "notifications") sw.port;
+  knockPorts = [ 80 443 ] ++ map (tier: tier.web) (builtins.attrValues I.adguardTiers)
+    ++ lib.mapAttrsToList (_: ports: ports.web) (lib.filterAttrs (_: ports: ports ? web) dnsNetworkPorts);
+  csv = ports: lib.concatMapStringsSep ", " toString (lib.unique ports);
+  trapPorts = csv (adminTrapPorts ++ knockPorts);
+  # A knock turns critical (logged "heliopause-trap: ") when, within the hour,
+  # the device tries a third distinct trapped port (a sweep; http + https of the
+  # same address is only two), or makes more than knockBurst connection attempts
+  # on the web ports in a row (more than knockBurst an hour, sustained).
+  knockBurst = 10;
+  trapRules = [
+    ''tcp dport { ${csv adminTrapPorts} } ip saddr != @trapped add @trapped { ip saddr } log prefix "heliopause-trap: " level warn''
+    "tcp dport { ${csv knockPorts} } ip saddr . tcp sport != @knock_seen jump trap_knock"
+  ];
 
   # Every accepting rule, in chain order
   quarantineFwd = map (n: fwdWithSalt (lib.optionalString (pathPolicy n "wan" != [ ]) " quarantine")
@@ -245,10 +262,20 @@ in
         set cutoff { type ipv4_addr; ${I.nftElems (I.ipsWhere (d: d.blocked or false))} }
         # The same devices by MAC, so a paused device can't carry on over IPv6 (SLAAC)
         set cutoff_mac { type ether_addr; ${lib.optionalString (blockedMacs != [ ]) "elements = { ${lib.concatStringsSep ", " blockedMacs} }"} }
-        # Trap: anything on a non-admin network poking the router's admin ports
-        # is dropped and logged once per hour per device ("heliopause-trap:" →
-        # logwatch → Solar Wind flare). DNS/DHCP keep working.
+        # Trap: anything on a non-admin network poking the router's admin or web
+        # ports is dropped. Critical hits are logged once per hour per device
+        # ("heliopause-trap:", level warn → logwatch → Solar Wind flare); a lone
+        # web-port hit is a knock ("heliopause-knock:", level info, once per
+        # device and port per hour: below logwatch's warning cut, so no push;
+        # Photosphere lists it). DNS/DHCP keep working.
         set trapped { type ipv4_addr; flags timeout; timeout 1h; }
+        # Connection attempts already counted: a SYN that gets no answer is sent
+        # again from the same source port, and that is still one attempt
+        set knock_seen { type ipv4_addr . inet_service; flags timeout; timeout 3m; size 65536; }
+        set knocked { type ipv4_addr; flags timeout; timeout 1h; }
+        set knock_ports { type ipv4_addr . inet_service; flags timeout; timeout 1h; size 65536; }
+        set knock_two { type ipv4_addr; flags timeout; timeout 1h; }        # knocked on two distinct ports
+        set knock_rate { type ipv4_addr; flags dynamic, timeout; timeout 1h; size 65536; }
         # Named devices (state.json); anything else on a "quarantine" network is restricted
         set known_macs { type ether_addr; ${macElems} }
 
@@ -256,8 +283,19 @@ in
         # ports hit the trap like on any other network)
         chain quarantine_in {
           ${render quarantineIn}
-          tcp dport { ${trapPorts} } ip saddr != @trapped add @trapped { ip saddr } log prefix "heliopause-trap: " level warn
+          ${lines trapRules}
           drop
+        }
+        # One new connection attempt on a web port (the caller drops the packet)
+        chain trap_knock {
+          add @knock_seen { ip saddr . tcp sport }
+          ip saddr @trapped return
+          ip saddr . tcp dport != @knock_ports ip saddr @knock_two add @trapped { ip saddr } log prefix "heliopause-trap: " level warn return
+          ip saddr . tcp dport != @knock_ports ip saddr @knocked add @knock_two { ip saddr }
+          update @knock_rate { ip saddr limit rate over ${toString knockBurst}/hour burst ${toString knockBurst} packets } add @trapped { ip saddr } log prefix "heliopause-trap: " level warn return
+          ip saddr . tcp dport != @knock_ports log prefix "heliopause-knock: " level info
+          add @knocked { ip saddr }
+          add @knock_ports { ip saddr . tcp dport }
         }
         # Unnamed devices: filtered internet only (where the network has internet), never other networks
         chain quarantine_fwd {
@@ -298,7 +336,7 @@ in
           iifname "wan" icmp type echo-request limit rate over 10/second drop
           meta l4proto { icmp, ipv6-icmp } ct mark set ${icmpTag} accept
           ${unknown "jump quarantine_in   # not named yet"}
-          ${on nonAdmin ''tcp dport { ${trapPorts} } ip saddr != @trapped add @trapped { ip saddr } log prefix "heliopause-trap: " level warn''}
+          ${lines (map (on nonAdmin) trapRules)}
           ${on nonAdmin "tcp dport { ${trapPorts} } drop"}
           ${render deviceIn}
           ${deviceInDrop}

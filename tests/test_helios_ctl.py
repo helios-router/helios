@@ -1485,6 +1485,80 @@ class HeliosCtl(unittest.TestCase):
         self.assertNotEqual(info["password"], "correct-horse-1")
         self.assertIn("anna-phone:flare:read-only", read_env()["NTFY_AUTH_ACCESS"])
 
+    # Heliopause's trap (modules/heliopause.nix): admin ports and sweeps log
+    # "heliopause-trap:" (critical, pushed); a lone web-port hit logs
+    # "heliopause-knock:" at info level (listed in Photosphere, never pushed).
+    def write_journal(self, *entries):
+        path = os.path.join(self.tmp, "journal.json")
+        write_file(path, "".join(json.dumps(e) + "\n" for e in entries))
+        self.env["STUB_JOURNAL"] = path
+
+    @staticmethod
+    def kernel_log(prefix, src, dport, prio=6, ago=600):
+        return {"_TRANSPORT": "kernel", "PRIORITY": str(prio), "__REALTIME_TIMESTAMP": str(int((time.time() - ago) * 1e6)),
+                "MESSAGE": f"{prefix}IN=iot OUT= MAC=02:00:00:00:00:01:02:00:00:00:00:44:08:00 SRC={src} DST=10.40.0.1 "
+                           f"LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=4321 DF PROTO=TCP SPT=40312 DPT={dport} WINDOW=64240 RES=0x00 SYN URGP=0 "}
+
+    def test_trap_knocks_listed_not_pushed(self):
+        state = os.path.join(self.cfg, "state.json")
+        s = load_json(state)
+        s["devices"].append({"mac": "02:00:00:00:00:44", "name": "lobby-tablet", "vlan": "iot", "ip": "10.40.0.104", "profile": "default"})
+        write_json(state, s)
+        self.assertEqual(self.helios("notify-recent")["messages"], [])          # no journal, nothing listed
+        self.write_journal(self.kernel_log("heliopause-knock: ", "10.40.0.104", 80, ago=600),
+                           self.kernel_log("heliopause-knock: ", "10.40.0.250", 443, ago=60),
+                           self.kernel_log("heliopause-trap: ", "10.40.0.104", 22, prio=4))
+        # Listed even before the phone login exists (they're never pushed)
+        knocks = self.helios("notify-recent")["messages"]
+        self.assertEqual([(m["kind"], m["title"]) for m in knocks], [("knock", "Knock on port 443"), ("knock", "Knock on port 80")])
+        self.assertTrue(knocks[0]["message"].startswith("10.40.0.250 on iot tried the router's port 443."))
+        self.assertTrue(knocks[1]["message"].startswith("lobby-tablet (10.40.0.104) on iot tried the router's port 80."))
+        self.assertIn("journalctl -k -o json --no-pager --since=-72h -g heliopause-knock: ", self.stub_log())
+        self.assertEqual(NTFY["posts"], [])
+        # ...and alongside the pushed messages once Solar Wind is set up, newest first
+        self.helios("notify-setup")
+        self.helios("notify-test", "flare")
+        msgs = self.helios("notify-recent")["messages"]
+        self.assertEqual(sorted(m["kind"] for m in msgs), ["flare", "knock", "knock"])
+        self.assertEqual([m["time"] for m in msgs], sorted((m["time"] for m in msgs), reverse=True))
+
+    def test_logwatch_trap_is_critical_knock_is_not(self):
+        if not (shutil.which("jq") and shutil.which("curl")):
+            self.skipTest("needs jq and curl")
+        nix = read_file(os.path.join(HERE, "..", "modules", "discovery.nix"))
+
+        def patterns(name):   # the noise / critical lists as the unit writes them
+            block = re.search(rf"^  {name} = \[\n(.*?)^  \];", nix, re.S | re.M).group(1)
+            return [m.replace("\\\\", "\\") for m in re.findall(r'"((?:[^"\\]|\\.)*)"', block)]
+        files = {}
+        for name in ("noise", "critical"):
+            files[name] = os.path.join(self.tmp, name)
+            write_file(files[name], "\n".join(patterns(name)) + "\n")
+        self.assertIn("heliopause-trap: ", patterns("critical"))
+        self.assertIn("heliopause-knock: ", patterns("noise"))
+        bindir = os.path.join(self.tmp, "logwatch-bin")
+        os.makedirs(bindir)
+        write_file(os.path.join(bindir, "hostname"), "#!/bin/sh\necho router1\n")
+        os.chmod(os.path.join(bindir, "hostname"), 0o755)
+        env = dict(self.env, PATH=bindir + ":" + self.env["PATH"], STATE_DIR=self.tmp, LLM_URL="http://127.0.0.1:9",
+                   NOISE_FILE=files["noise"], CRITICAL_FILE=files["critical"], MAX_LINES="40",
+                   NTFY_BASE=f"http://127.0.0.1:{self.srv.server_port}", TOPIC_FLARE="flare", TOPIC_AURORA="aurora",
+                   LOGWATCH_FILTER=os.path.join(HERE, "..", "pkgs", "logwatch-filter.jq"))
+
+        def logwatch(*entries):   # the LLM is unreachable here: only the hard rules can alert
+            NTFY["posts"] = []
+            subprocess.run(["bash", "-euo", "pipefail", os.path.join(HERE, "..", "pkgs", "logwatch.sh")], env=env, check=True,
+                           input="".join(json.dumps(e) + "\n" for e in entries), capture_output=True, text=True)
+            return NTFY["posts"]
+
+        knock = self.kernel_log("heliopause-knock: ", "10.40.0.104", 80)
+        trap = self.kernel_log("heliopause-trap: ", "10.40.0.104", 22, prio=4)
+        self.assertEqual(logwatch(knock), [])
+        posts = logwatch(knock, trap)
+        self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in posts], [("flare", "urgent", "router1: critical log events")])
+        self.assertIn("heliopause-trap: IN=iot", posts[0]["body"])
+        self.assertNotIn("heliopause-knock", posts[0]["body"])
+
     def test_solar_wind_credentials_run_setup_first(self):
         self.helios("notify-credentials", "--user", "mine", stdin="a-long-enough-pw")
         self.assertTrue(os.path.exists(os.path.join(self.data, "solarwind-token")))

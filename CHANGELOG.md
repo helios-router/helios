@@ -148,6 +148,14 @@ track `main` through the flake, and the commit hash is the version.
 - One installer image: the netinstall image is gone. The offline image installs with
   no network as before and, when it finds internet, offers to download updates
   (newest HeliOS and NixOS) during the install.
+- Heliopause's trap no longer sends a critical Flare when a device on a
+  non-admin network tries the router's web ports once, such as a tablet app's
+  connectivity check on port 80. A lone hit on 80, 443 or an AdGuard or DNS web
+  port is now a "knock": still dropped, listed under Recent notifications in
+  Photosphere, and not pushed. Admin ports (SSH, Cockpit, Telnet and the rest)
+  still alert at once, and so does a device that tries a third distinct trapped
+  port within the hour or more than ten web-port connections in a row. Every
+  trapped port is still dropped.
 
 ### Fixed
 - UPnP (miniupnpd) no longer fails its first start, and raises no false alert,

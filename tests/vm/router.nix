@@ -203,6 +203,22 @@ let common = import ./common.nix; in
         trusted.succeed(f"ping -c 2 -W 2 {iot_ip}")
         iot.fail(f"ping -c 2 -W 2 {trusted_ip}")
 
+    with subtest("trap: a lone web-port hit is a quiet knock, an admin port is critical"):
+        # Start clean: earlier subtests poked trapped ports from iot too
+        for s in ("trapped", "knocked", "knock_ports", "knock_two", "knock_rate", "knock_seen"):
+            router.succeed(f"nft flush set inet heliopause {s}")
+        trap = lambda kind, port: f"journalctl -k -o cat | grep -q 'heliopause-{kind}: .*SRC={iot_ip} .*DPT={port} '"
+        iot.fail("nc -z -w 2 10.40.0.1 80")
+        router.wait_until_succeeds(trap("knock", 80), timeout=10)
+        router.fail(trap("trap", 80))
+        # Logged at info: below the warning level logwatch reads, so Flare never sees it
+        router.fail(f"journalctl -k -p warning -o cat | grep -q 'heliopause-knock: .*SRC={iot_ip} '")
+        router.fail(f"nft list set inet heliopause trapped | grep -qF {iot_ip}")
+        iot.fail("nc -z -w 2 10.40.0.1 22")
+        router.wait_until_succeeds(trap("trap", 22), timeout=10)
+        router.succeed(f"journalctl -k -p warning -o cat | grep -q 'heliopause-trap: .*SRC={iot_ip} .*DPT=22 '")
+        router.succeed(f"nft list set inet heliopause trapped | grep -qF {iot_ip}")
+
     with subtest("admin access: SSH from trusted only"):
         router.wait_for_unit("sshd.service")
         trusted.succeed("nc -z -w 5 10.20.0.1 22")

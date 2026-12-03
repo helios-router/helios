@@ -71,6 +71,9 @@ let
     "kernel: .*Spectre.*"
     "avahi-daemon.*: .*"
     "systemd\\[1\\]: .*Configuration file .* is marked executable"
+    # A lone web-port hit on Heliopause's trap: logged at info level, so the
+    # warning-level journal read never sees it anyway. Photosphere lists it.
+    "heliopause-knock: "
   ];
   # Lines matching these always alert immediately (flare) — no AI involved
   critical = [
@@ -80,7 +83,7 @@ let
     "nftables.*(error|failed)" "kea-dhcp4.*(ERROR|FATAL)"
     "Failed to start" "entered failed state"
     "Accepted (password|publickey) for"          # any successful SSH login
-    "heliopause-trap: "                          # LAN device probing the router's admin ports
+    "heliopause-trap: "                          # admin port, or a sweep of the web ports (heliopause.nix)
   ];
   toFile = name: lines: pkgs.writeText name (lib.concatStringsSep "\n" lines + "\n");
 
