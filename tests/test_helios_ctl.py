@@ -777,8 +777,21 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual((rec(4096, 4, False), rec(8192, 4, True), rec(16384, 4, False), rec(20480, 8, True), rec(32768, 8, True), rec(65536, 4, False)),
                          ("tiny", "small", "medium", "large", "xl", "medium"))           # no GPU and few cores: capped at medium
         self.assertIsNone(rec(2048, 2, False))
-        # Guard: high CPU pressure pauses; --check then says "skip"; an expired pause resumes
+        # Guard: it reads the system services' pressure. Log AI's own stalls (memory
+        # pressure over the whole machine while the model loads) don't pause it.
         os.makedirs(os.path.join(self.fake, "proc/pressure"), exist_ok=True)
+        slice_dir = os.path.join(self.fake, "sys/fs/cgroup/system.slice")
+        os.makedirs(slice_dir, exist_ok=True)
+        write_file(os.path.join(self.fake, "proc/pressure/cpu"), "some avg10=0.00 avg60=1.00 avg300=0.00 total=1\n")
+        write_file(os.path.join(self.fake, "proc/pressure/memory"), "some avg10=40.00 avg60=24.00 avg300=5.00 total=1\n")
+        write_file(os.path.join(slice_dir, "cpu.pressure"), "some avg10=0.00 avg60=1.00 avg300=0.00 total=1\n")
+        write_file(os.path.join(slice_dir, "memory.pressure"), "some avg10=0.00 avg60=0.50 avg300=0.00 total=1\n")
+        r = self.helios("logwatch-guard")
+        self.assertEqual(r["action"], "none", r)
+        self.assertEqual(r["pressure"]["memory"], 0.5)
+        os.remove(os.path.join(slice_dir, "cpu.pressure")); os.remove(os.path.join(slice_dir, "memory.pressure"))
+        # Without the cgroup files (no cgroup v2), /proc/pressure: high CPU pressure pauses;
+        # --check then says "skip"; an expired pause resumes
         write_file(os.path.join(self.fake, "proc/pressure/cpu"), "some avg10=80.00 avg60=55.00 avg300=20.00 total=1\n")
         write_file(os.path.join(self.fake, "proc/pressure/memory"), "some avg10=0.00 avg60=1.00 avg300=0.00 total=1\n")
         r = self.helios("logwatch-guard")

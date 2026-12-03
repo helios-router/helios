@@ -2411,10 +2411,15 @@ def lw_recommend(hw):
 
 
 def lw_pressure():
-    """PSI 'some avg60' for cpu and memory, in percent (None if the kernel lacks PSI)."""
+    """PSI 'some avg60' for cpu and memory, in percent (None if the kernel lacks PSI).
+    The system services' cgroup (system.slice: routing, DNS, DHCP...), not the whole
+    machine: Log AI's own slice is outside it, so the model loading or throttling at its
+    memory cap doesn't count as the router being busy. Memory it takes from everything
+    else still does (the services stall on reclaim). Falls back to /proc/pressure."""
     res = {}
     for kind in ("cpu", "memory"):
-        m = re.search(r"some avg10=[\d.]+ avg60=([\d.]+)", read(f"/proc/pressure/{kind}"))
+        text = read(f"/sys/fs/cgroup/system.slice/{kind}.pressure") or read(f"/proc/pressure/{kind}")
+        m = re.search(r"some avg10=[\d.]+ avg60=([\d.]+)", text)
         res[kind] = float(m.group(1)) if m else None
     return res
 
