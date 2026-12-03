@@ -152,7 +152,7 @@ Design notes: `docs/heliosphere.md` in the repository.
 
 * A timer (every 10 minutes by default) runs `logwatch`: it reads journal warnings since the last run, drops known noise, alerts immediately on hard-coded critical patterns (disk and kernel errors, link down, failed units, any successful SSH login, the `heliopause-trap:` hits) without any model, collapses repeats, and sends only patterns not seen in the last seven days to a local model.
 * Urgent results go to the `flare` topic, notable ones to `aurora`.
-* It must not hurt routing: a low-priority slice (CPU weight 10, memory cap), the model loaded only for each run unless "keep loaded" is set, and a guard that checks CPU and memory pressure every minute and pauses triage for hours when the router is busy.
+* It must not hurt routing: a low-priority slice (CPU weight 10, memory cap), the model loaded only for each run unless "keep loaded" is set, and a guard that checks the CPU and memory pressure on the system services (not Log AI's own) every minute and pauses triage for hours when the router is busy.
 * The model runs in the selected llama.cpp Podman image (CPU, Vulkan, NVIDIA CUDA, or AMD ROCm) on 127.0.0.1:8090, or on an existing remote llama.cpp server. The router pulls the pinned local image on first use with a model available. Presets are Qwen3 models from Hugging Face, checked against a SHA-256 in `pkgs/logwatch-models.json`. `helios-ai-model.service` downloads the selected one (Qwen3-1.7B-Q8_0, about 1.8 GB, by default) into `/var/lib/llm` on its own, off a timer so boot doesn't wait. Logwatch skips its runs until the model is there; Photosphere can download other presets on request.
 
 ### Service recovery
