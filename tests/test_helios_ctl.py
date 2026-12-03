@@ -3066,6 +3066,113 @@ class HeliosCtl(unittest.TestCase):
         self.assertIsNone(mod.PRINTER_NAME_RE.match("-hevil"))
         self.assertIsNotNone(mod.PRINTER_NAME_RE.match("office_laser-2"))
 
+LOGWATCH_SH = os.path.join(HERE, "..", "pkgs", "logwatch.sh")
+LOGWATCH_FILTER = os.path.join(HERE, "..", "pkgs", "logwatch-filter.jq")
+ADGUARD_UPDATED = "2026/12/03 04:00:01.123456 [info] filtering: updated filter id=1 rules_count=152043 prev_rules_count=151877"
+ADGUARD_NO_ERRORS = "2026/12/03 04:00:01.234567 [info] Filtering operations completed with no errors"
+ADGUARD_ERROR = "2026/12/03 04:00:02.000001 [error] filtering: updating filter id=3: dial tcp: lookup example.com: no such host"
+
+
+def journal(msg, prio=3, unit="adguardhome.service"):
+    # Podman's journald driver files every container stderr line at PRIORITY=3.
+    return json.dumps({"_SYSTEMD_UNIT": unit, "PRIORITY": str(prio), "MESSAGE": msg})
+
+
+@unittest.skipUnless(shutil.which("jq"), "needs jq")
+class LogwatchFilter(unittest.TestCase):
+    """pkgs/logwatch-filter.jq: which journal lines reach Flare's log triage."""
+
+    def kept(self, *entries):
+        r = subprocess.run(["jq", "-r", "-f", LOGWATCH_FILTER], input="\n".join(entries) + "\n",
+                           capture_output=True, text=True, check=True)
+        return r.stdout.splitlines()
+
+    def test_adguard_info_lines_dropped(self):
+        self.assertEqual(self.kept(journal(ADGUARD_UPDATED), journal(ADGUARD_NO_ERRORS)), [])
+
+    def test_adguard_error_line_kept(self):
+        self.assertEqual(self.kept(journal(ADGUARD_ERROR)), ["adguardhome.service: " + ADGUARD_ERROR])
+
+    def test_negations_dont_count_as_problems(self):
+        for msg in ("[info] sync done: 0 errors", "level=info msg=\"check finished without any failures\"",
+                    "[debug] stats errors=0 failed: 0", "[info] zero errors in 12 runs"):
+            self.assertEqual(self.kept(journal(msg)), [], msg)
+
+    def test_info_tag_reporting_a_problem_kept(self):
+        for msg in ("[info] upstream https://dns.example.com failed: timeout", "level=info msg=\"2 errors while syncing\"",
+                    "[info] no errors yet, but backup failed"):
+            self.assertEqual(len(self.kept(journal(msg))), 1, msg)
+
+    def test_level_tags_other_than_info_kept(self):
+        for msg in ("[warn] cache almost full", "level=error msg=boom", "[ERROR] boom", "lvl=crit fire"):
+            self.assertEqual(len(self.kept(journal(msg))), 1, msg)
+
+    def test_untagged_lines_follow_journal_priority(self):
+        out = self.kept(journal("Filtering completed with no errors", prio=4, unit="foo.service"),
+                        json.dumps({"SYSLOG_IDENTIFIER": "kernel", "PRIORITY": "3", "MESSAGE": "EXT4-fs error"}))
+        self.assertEqual(out, ["foo.service: Filtering completed with no errors", "kernel: EXT4-fs error"])
+
+    def test_priority_crit_and_worse_always_kept(self):
+        self.assertEqual(len(self.kept(journal("[info] all good", prio=2))), 1)
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in ("bash", "jq", "curl", "sha1sum")),
+                     "needs bash, jq, curl and sha1sum")
+class LogwatchScript(unittest.TestCase):
+    """pkgs/logwatch.sh end to end with a stub LLM that always says alert/high."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.prompts = []
+        prompts = self.prompts
+
+        class LLM(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                prompts.append(body["messages"][1]["content"])
+                verdict = {"alert": True, "severity": "high", "summary": "adguardhome.service: something broke"}
+                out = json.dumps({"choices": [{"message": {"content": json.dumps(verdict)}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), LLM)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        for name, line in (("noise", "avahi-daemon.*: .*"), ("critical", "Failed to start")):
+            write_file(os.path.join(self.tmp, name), line + "\n")
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.mkdir(bin_dir)
+        write_file(os.path.join(bin_dir, "hostname"), "#!/bin/sh\necho router1\n")
+        os.chmod(os.path.join(bin_dir, "hostname"), 0o700)
+        self.env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"], STATE_DIR=self.tmp, LLM_URL="http://127.0.0.1:%d" % srv.server_port,
+                        NOISE_FILE=os.path.join(self.tmp, "noise"), CRITICAL_FILE=os.path.join(self.tmp, "critical"),
+                        NTFY_BASE="", TOPIC_FLARE="flare", TOPIC_AURORA="aurora", MAX_LINES="40",
+                        LOGWATCH_FILTER=LOGWATCH_FILTER)
+
+    def run_logwatch(self, *entries):
+        return subprocess.run(["bash", "-euo", "pipefail", LOGWATCH_SH], input="\n".join(entries) + "\n",
+                              env=self.env, capture_output=True, text=True, check=True, timeout=60)
+
+    def test_adguard_info_lines_never_reach_flare(self):
+        r = self.run_logwatch(journal(ADGUARD_UPDATED), journal(ADGUARD_NO_ERRORS))
+        self.assertEqual(self.prompts, [])
+        self.assertNotIn("log warning", r.stderr)
+
+    def test_adguard_error_line_flares(self):
+        r = self.run_logwatch(journal(ADGUARD_UPDATED), journal(ADGUARD_ERROR))
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("[error] filtering: updating filter", self.prompts[0])
+        self.assertNotIn("updated filter", self.prompts[0])
+        self.assertIn("high log warning", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
