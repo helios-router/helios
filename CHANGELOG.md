@@ -179,6 +179,10 @@ track `main` through the flake, and the commit hash is the version.
   start above the model's estimated need instead of 10% under it. The guard
   reads the system services' pressure (`system.slice`), not the whole
   machine's, so Log AI's own stalls no longer count as the router being busy.
+- `llama-cpp.service` no longer shows as failed after every Log AI run (in
+  Cockpit and Photosphere's Services page). Stopping it signalled Podman and
+  the container together; Podman then exited 1. It now stops the container
+  with `podman stop`, and only Podman gets any signal after that.
 - Log AI's memory limit allows for the GPU with a GPU backend: 1.5 GB on top
   of the model's own estimate, for the driver, its shader compiler and the
   weights held in memory while they upload. On an 8 GB router with an Intel

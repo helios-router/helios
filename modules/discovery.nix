@@ -322,6 +322,14 @@ lib.mkMerge [
       RestartSec = lib.mkIf st.keepLoaded "10s";
       ExecCondition = "${ctl} logwatch-guard --check";
       ExecStart = lib.getExe runLlama;
+      # Stopped after every logwatch run: one clean stop through Podman. Signalled as
+      # a group instead (the container runs in this cgroup), Podman got a second
+      # interrupt, then failed to pass on SIGCONT to the exited container and exited
+      # 1, so every finished run left the unit "failed". mixed: only Podman gets
+      # signals after ExecStop. 143: a container that exits on SIGTERM.
+      ExecStop = "${podman} stop --ignore --time 10 helios-llama";
+      KillMode = "mixed";
+      SuccessExitStatus = [ 143 ];
       ExecStopPost = "${podman} rm --force --ignore helios-llama";
     };
     unitConfig.ConditionPathExists = modelPath;          # no model yet: don't crash-loop
