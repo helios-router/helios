@@ -187,7 +187,7 @@ Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settin
 
 ## System card
 
-Hostname, domain and uptime, plus links: Cockpit's System overview, Logs, Services and Software updates (within Cockpit). Cockpit's own left menu hides System overview, Accounts and Kernel dump, but they still open from these links or by address, and AdGuard Home (`http://<admin gateway>:3000`, admin networks only, new tab).
+Shows the hostname, domain and uptime. Links open Cockpit's System overview, Logs, Services and Software updates, plus AdGuard Home in a new tab at `http://<admin gateway>:3000` from admin networks. The Cockpit menu shows Logs, Services and Terminal alongside HeliOS. Other installed Cockpit pages are available by address.
 
 ## Drivers card
 
