@@ -1055,7 +1055,7 @@
       case "history": return { ok: true, commits, generations: [43, 42, 41, 40, 39, 38].map((g, i) => ({ gen: g, date: new Date((now0 - i * 86400 * 0.9 - 3000) * 1000).toISOString().slice(0, 16).replace("T", " "), current: i === 0 })),
         backup: { time: now0 - 3600 * 20, changed: true, pushed: true }, outages: outages.slice().reverse() };
       case "notify-info": return { ok: true, enabled: true, exposure: "proxy", url: "https://alerts.example.com",
-        topics: { flare: "flare", aurora: "aurora" }, user: phone.user, password: rest.includes("--reveal") ? phone.password : null, configured: true };
+        topics: { flare: "flare", aurora: "aurora", logwatch: "photon" }, user: phone.user, password: rest.includes("--reveal") ? phone.password : null, configured: true };
       case "notify-credentials": {
         const user = rest[rest.indexOf("--user") + 1] || "", pw = (stdin || "").replace(/[\r\n]+$/, "");
         if (!/^[a-z][a-z0-9_-]{2,31}$/.test(user)) return { ok: false, error: "Username must be 3-32 characters: lowercase letters, digits, - or _, starting with a letter" };
