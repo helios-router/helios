@@ -560,7 +560,7 @@ function viewOverview(root) {
     right.replaceChildren(
       card("Services", bad ? statusEl("bad", `${bad} failed`) : statusEl("ok", "All running"),
         h("ul", { class: "list" }, svc.map(x => {
-          const kind = x.active === "active" ? "ok" : x.active === "failed" ? "bad" : "warn";
+          const kind = x.active === "active" || x.idle ? "ok" : x.active === "failed" ? "bad" : "warn";
           return h("li", {},
             h("span", { class: "lhs" }, h("span", { class: `dot ${kind}` }), h("span", {}, x.label), h("span", { class: "muted small" }, x.sub || x.active)),
             h("button", { class: "btn btn-plain btn-sm", title: `Restart ${x.unit}`,
