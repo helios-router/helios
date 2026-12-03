@@ -52,6 +52,16 @@ in
     ];
   };
 
+  # Backport Cockpit PR 23426. Its internal sockets need their dynamic group
+  # before they listen, so the group service must not wait for basic.target.
+  systemd.units."cockpit-wsinstance-socket-user.service" = {
+    overrideStrategy = "asDropin";
+    text = ''
+      [Unit]
+      DefaultDependencies=no
+    '';
+  };
+
   # The bridge reads menu overrides from XDG_CONFIG_DIRS (/etc/xdg on NixOS).
   # Keep Logs, Services and Terminal in the built-in menu and leave direct URLs available.
   environment.etc = lib.mapAttrs' (name: override:
