@@ -1485,6 +1485,57 @@ class HeliosCtl(unittest.TestCase):
         self.assertNotEqual(info["password"], "correct-horse-1")
         self.assertIn("anna-phone:flare:read-only", read_env()["NTFY_AUTH_ACCESS"])
 
+    # Heliopause's trap (modules/heliopause.nix): admin ports and sweeps log
+    # "heliopause-trap:" (critical: flare, urgent); a lone web-port hit logs
+    # "heliopause-knock:" (informational: aurora, no AI).
+    @staticmethod
+    def kernel_log(prefix, src, dport, prio=4, ago=600):
+        return {"_TRANSPORT": "kernel", "PRIORITY": str(prio), "__REALTIME_TIMESTAMP": str(int((time.time() - ago) * 1e6)),
+                "MESSAGE": f"{prefix}IN=iot OUT= MAC=02:00:00:00:00:01:02:00:00:00:00:44:08:00 SRC={src} DST=10.40.0.1 "
+                           f"LEN=60 TOS=0x00 PREC=0x00 TTL=64 ID=4321 DF PROTO=TCP SPT=40312 DPT={dport} WINDOW=64240 RES=0x00 SYN URGP=0 "}
+
+    def test_logwatch_trap_is_flare_knock_is_aurora(self):
+        if not (shutil.which("jq") and shutil.which("curl")):
+            self.skipTest("needs jq and curl")
+        nix = read_file(os.path.join(HERE, "..", "modules", "discovery.nix"))
+
+        def patterns(name):   # the noise / critical / notable lists as the unit writes them
+            block = re.search(rf"^  {name} = \[\n(.*?)^  \];", nix, re.S | re.M).group(1)
+            return [m.replace("\\\\", "\\") for m in re.findall(r'"((?:[^"\\]|\\.)*)"', block)]
+        files = {}
+        for name in ("noise", "critical", "notable"):
+            files[name] = os.path.join(self.tmp, name)
+            write_file(files[name], "\n".join(patterns(name)) + "\n")
+        self.assertIn("heliopause-trap: ", patterns("critical"))
+        self.assertIn("heliopause-knock: ", patterns("notable"))
+        bindir = os.path.join(self.tmp, "logwatch-bin")
+        os.makedirs(bindir)
+        write_file(os.path.join(bindir, "hostname"), "#!/bin/sh\necho router1\n")
+        os.chmod(os.path.join(bindir, "hostname"), 0o700)
+        # Topic names come from the site's solarWind.topics: use non-default ones
+        env = dict(self.env, PATH=bindir + ":" + self.env["PATH"], STATE_DIR=self.tmp, LLM_URL="http://127.0.0.1:9",
+                   NOISE_FILE=files["noise"], CRITICAL_FILE=files["critical"], NOTABLE_FILE=files["notable"], MAX_LINES="40",
+                   NTFY_BASE=f"http://127.0.0.1:{self.srv.server_port}", TOPIC_FLARE="alerts-x", TOPIC_AURORA="info-x",
+                   LOGWATCH_FILTER=os.path.join(HERE, "..", "pkgs", "logwatch-filter.jq"))
+
+        def logwatch(*entries):   # the LLM is unreachable here: only the hard rules can alert
+            NTFY["posts"] = []
+            r = subprocess.run(["bash", "-euo", "pipefail", os.path.join(HERE, "..", "pkgs", "logwatch.sh")], env=env, check=True,
+                               input="".join(json.dumps(e) + "\n" for e in entries), capture_output=True, text=True)
+            return NTFY["posts"], r.stderr
+
+        knock = self.kernel_log("heliopause-knock: ", "10.40.0.104", 80)
+        trap = self.kernel_log("heliopause-trap: ", "10.40.0.104", 22)
+        posts, err = logwatch(knock)
+        self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in posts], [("info-x", "default", "router1: notable log events")])
+        self.assertIn("heliopause-knock: IN=iot", posts[0]["body"])
+        self.assertNotIn("LLM unreachable", err)              # a knock alone never reaches the model
+        posts, _ = logwatch(knock, trap)
+        self.assertEqual([(p["topic"], p["priority"]) for p in posts], [("alerts-x", "urgent"), ("info-x", "default")])
+        self.assertIn("heliopause-trap: IN=iot", posts[0]["body"])
+        self.assertNotIn("heliopause-knock", posts[0]["body"])
+        self.assertNotIn("heliopause-trap", posts[1]["body"])
+
     def test_solar_wind_credentials_run_setup_first(self):
         self.helios("notify-credentials", "--user", "mine", stdin="a-long-enough-pw")
         self.assertTrue(os.path.exists(os.path.join(self.data, "solarwind-token")))

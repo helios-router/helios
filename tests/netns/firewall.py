@@ -27,11 +27,17 @@ IPv6, UDP and TCP, to the router or hard-coded elsewhere) and the published
 VLAN alias; a query riding a redirect from before the override changed gets no
 answer from the old tier; the anti-bypass rules follow a device's filtering tier.
 
+Trap: iot's tries on the router's admin and web ports are all dropped. A lone
+web-port hit is only a knock (aurora, not flare); an admin port, a third distinct port, or
+more than ten tries in a row on the web ports is critical (set "trapped"). SYN
+retries from one source port count once.
+
 Needs root (CI): it turns on IP forwarding in its namespaces.
   sudo python3 -I tests/netns/firewall.py result/
 Exit status 0 = every check passed. Never touches the host's own network.
 """
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -416,6 +422,67 @@ while True:
     threading.Thread(target=conn, args=(t.accept()[0],), daemon=True).start()
 """
 TIER_PORTS = {"default": 53, "family": 5354, "kids": 5355, "strict": 5356}
+# Connection attempts from a client: argv host port count [source port]. Prints
+# how many connected (the trap drops them all, so 0).
+KNOCK = r"""
+import socket, sys
+host, port, n = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+sport = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+ok = 0
+for _ in range(n):
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.settimeout(0.3)
+    try:
+        if sport:
+            s.bind(("", sport))
+        s.connect((host, port))
+        ok += 1
+    except OSError:
+        pass
+    s.close()
+print(ok)
+"""
+
+
+def trap(res):
+    rules = read_file(os.path.join(RULES, "base.nft"))
+    web = [int(p) for p in re.search(r"tcp dport \{ ([0-9, ]+) \} ip saddr \. tcp sport != @knock_seen", rules).group(1).split(", ")]
+    third = next(p for p in web if p not in (80, 443))
+
+    def knock(port, n=1, sport=0):
+        return int(ns("I", f"{PY} -I {os.path.join(TMP, 'knock.py')} 10.40.0.1 {port} {n}" + (f" {sport}" if sport else "")))
+
+    def holds(name):
+        return "10.40.0.100" in sh(f"nft list set inet heliopause {name}")
+
+    load("base")
+    srv = Peer("R", "listen", "tcp", "10.40.0.1", 80)
+    hits = knock(80)
+    res["trap: a lone web-port hit is a knock, not critical"] = hits == 0 and holds("knocked") and not holds("trapped")
+    hits += knock(80, 3) + knock(443)
+    res["trap: http + https and a few retries stay a knock"] = not holds("trapped")
+    hits += knock(third)
+    res[f"trap: a third distinct port ({third}) is critical"] = holds("trapped")
+    res["trap: every web-port try is dropped (a listener on 80 got nothing)"] = hits == 0 and not srv.lines()
+    stop_traffic()
+
+    load("base")
+    knock(80, 10)
+    burst = not holds("trapped")
+    knock(80)
+    res["trap: ten tries on a web port stay a knock, the eleventh is critical"] = burst and holds("trapped")
+
+    load("base")
+    knock(80, 15, sport=41000)
+    res["trap: SYN retries from one source port count once"] = holds("knocked") and not holds("trapped")
+
+    load("base")
+    srv = Peer("R", "listen", "tcp", "10.40.0.1", 22)
+    res["trap: one try on an admin port (22) is critical, and dropped"] = knock(22) == 0 and not srv.lines() and holds("trapped") and not holds("knocked")
+    stop_traffic()
+
+
 listeners = []
 
 
@@ -532,7 +599,7 @@ def manual_forwards(res):
 
 
 def main():
-    for name, text in (("peer.py", PEER), ("send_icmp.py", SEND_ICMP), ("sniff.py", SNIFF), ("tier.py", TIER)):
+    for name, text in (("peer.py", PEER), ("send_icmp.py", SEND_ICMP), ("sniff.py", SNIFF), ("tier.py", TIER), ("knock.py", KNOCK)):
         write_file(os.path.join(TMP, name), text)
     failed = False
     try:
@@ -561,6 +628,7 @@ def main():
         related(res)
         dns(res)
         manual_forwards(res)
+        trap(res)
         for name, ok in res.items():
             print(f"  [{'ok' if ok else 'FAIL'}] {name}")
             failed |= not ok
