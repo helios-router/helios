@@ -87,7 +87,9 @@ let
   logwatch = pkgs.writeShellApplication {
     name = "logwatch";
     runtimeInputs = with pkgs; [ jq curl gnugrep gnused gawk coreutils inetutils ];
-    text = builtins.readFile ../pkgs/logwatch.sh;
+    text = ''
+      LOGWATCH_FILTER=${../pkgs/logwatch-filter.jq}
+    '' + builtins.readFile ../pkgs/logwatch.sh;
   };
   logwatchTag = builtins.substring 0 16 (builtins.hashString "sha256" (toString logwatch));
   logwatchImage = "localhost/helios-logwatch:${logwatchTag}";
