@@ -174,6 +174,11 @@ track `main` through the flake, and the commit hash is the version.
   fell back to Cockpit's administrative access, and the session's maximum length
   stopped applying to it. Sign-ins now carry on through an update, and so does
   Cockpit's other per-connection unit, `cockpit-wsinstance-https-factory@`.
+- QoS: changing QoS settings (or anything else that restarts SQM) no longer
+  raises a Flare about `systemd-udevd: Could not set Alias=, MACAddress=...` for
+  `ifb4wan`. udev applied its default network settings to the download-shaping
+  IFB device, which can't take them. IFB devices now get their own udev link
+  file that leaves them alone.
 - UPnP (miniupnpd) no longer fails its first start, and raises no false alert,
   when udev is slow to hand over the LAN VLANs at boot. networkd only sets up a
   link after udev has processed it, which on a busy machine took up to 110 s, so
