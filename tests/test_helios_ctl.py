@@ -3277,6 +3277,11 @@ LOGWATCH_MUTES = load_json(os.path.join(HERE, "..", "pkgs", "logwatch-mutes.json
 ADGUARD_UPDATED = "2026/12/03 04:00:01.123456 [info] filtering: updated filter id=1 rules_count=152043 prev_rules_count=151877"
 ADGUARD_NO_ERRORS = "2026/12/03 04:00:01.234567 [info] Filtering operations completed with no errors"
 ADGUARD_ERROR = "2026/12/03 04:00:02.000001 [error] filtering: updating filter id=3: dial tcp: lookup example.com: no such host"
+# A DNS client hanging up its TCP connection: dnsproxy tags it [error], but it's harmless.
+ADGUARD_CLIENT_RESET = ('2026/12/03 10:15:42.123456 [error] dnsproxy: reading msg proto=tcp err="reading len: read tcp '
+                        '[2001:db8::1]:53->[2001:db8:0:1:2c3d:4e5f:f6a7:b8c9]:51234: read: connection reset by peer"')
+ADGUARD_UPSTREAM_TIMEOUT = ('2026/12/03 10:15:43.000002 [error] dnsproxy: upstream https://dns.example.com/dns-query '
+                            'failed to exchange ;example.org. IN A err="requesting https://dns.example.com/dns-query: i/o timeout"')
 
 
 def journal(msg, prio=3, unit="adguardhome.service"):
@@ -3320,6 +3325,23 @@ class LogwatchFilter(unittest.TestCase):
 
     def test_priority_crit_and_worse_always_kept(self):
         self.assertEqual(len(self.kept(journal("[info] all good", prio=2))), 1)
+
+    def test_adguard_client_hangups_dropped(self):
+        hangups = [ADGUARD_CLIENT_RESET]
+        for verb, err in (("writing", "write tcp [2001:db8::1]:53->[2001:db8::2]:40000: write: broken pipe"),
+                          ("reading", "reading len: read tcp 192.0.2.1:53->192.0.2.50:40001: i/o timeout"),
+                          ("reading", "reading len: EOF"), ("reading", "reading len: unexpected EOF")):
+            hangups.append('2026/12/03 10:15:44.5 [error] dnsproxy: %s msg proto=tcp err="%s"' % (verb, err))
+        for unit in ("adguardhome.service", "adguardhome-family.service", "adguardhome-kids.service"):
+            self.assertEqual(self.kept(*(journal(m, unit=unit) for m in hangups)), [], unit)
+
+    def test_real_adguard_errors_still_kept(self):
+        for msg in (ADGUARD_UPSTREAM_TIMEOUT, ADGUARD_ERROR,
+                    '2026/12/03 10:15:45.1 [error] dnsproxy: reading msg proto=tcp err="tls: bad certificate"',
+                    "2026/12/03 10:15:45.2 [error] parsing config: yaml: line 3: mapping values are not allowed"):
+            self.assertEqual(len(self.kept(journal(msg, unit="adguardhome-family.service"))), 1, msg)
+        # Only AdGuard's own units: the same words from another service still count.
+        self.assertEqual(len(self.kept(journal(ADGUARD_CLIENT_RESET, unit="otherdns.service"))), 1)
 
 
 @unittest.skipUnless(all(shutil.which(t) for t in ("bash", "jq", "curl", "sha1sum")),
@@ -3536,6 +3558,19 @@ class LogwatchScript(unittest.TestCase):
         self.assertIn("Goes to Flare if it comes back: 5 times or in 3 checks within 6h.", pushes[0]["body"])
         # No MUTE_URL: no button
         self.assertIsNone(self.push(journal("Failed to start baz.service"), MUTE_URL="")[0]["actions"])
+
+    def test_adguard_client_hangup_never_flares(self):
+        r = self.run_logwatch(journal(ADGUARD_CLIENT_RESET, unit="adguardhome-family.service"))
+        self.assertEqual(self.prompts, [])
+        self.assertNotIn("log warning", r.stderr)
+
+    def test_adguard_upstream_error_flares(self):
+        r = self.run_logwatch(journal(ADGUARD_CLIENT_RESET, unit="adguardhome-family.service"),
+                              journal(ADGUARD_UPSTREAM_TIMEOUT, unit="adguardhome-family.service"))
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("failed to exchange", self.prompts[0])
+        self.assertNotIn("reading msg", self.prompts[0])
+        self.assertIn("high log warning", r.stderr)
 
 
 if __name__ == "__main__":

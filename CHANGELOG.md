@@ -204,6 +204,12 @@ track `main` through the flake, and the commit hash is the version.
   lines, unless they still report a problem ("failed", "error") once phrases
   such as "no errors" or "0 errors" are set aside. Real errors (`[error]`,
   critical priority, failures) still alert.
+- Flare no longer alerts when a device drops its DNS-over-TCP connection to
+  AdGuard Home ("DNS connection reset by peer"). AdGuard tags a client hanging up
+  (`dnsproxy: reading msg` / `writing msg` with "connection reset by peer",
+  "broken pipe", "i/o timeout" or "EOF") as an error. Log AI now skips these
+  lines for every AdGuard instance. Upstream failures and config or filter errors
+  still alert.
 - WAN: a DHCP lease that carries a hostname no longer raises a Flare about
   `systemd-networkd: Could not set hostname: Access denied`. networkd tried to
   rename the router to the name the ISP sent, which is refused. The WAN now
