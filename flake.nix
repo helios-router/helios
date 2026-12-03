@@ -143,6 +143,25 @@
           failed = map builtins.head (builtins.filter (c: !(builtins.elemAt c 1)) checks);
         in if failed == [ ] then nixpkgs.legacyPackages.${system}.runCommand "wan-mac" { } "touch $out"
            else throw "wan-mac: ${lib.concatStringsSep "; " failed}";
+        # Log AI's per-run verdict: on by default (ExecStopPost posts it to the admin-only
+        # "photon" topic), off with state.json logwatch.verdicts = false. Evaluation only.
+        logwatch-verdicts = let
+          withLw = lw: (example.extendModules { modules = [ { helios.state = lib.mkForce (example.config.helios.state // {
+            services = (example.config.helios.state.services or { }) // { logwatch.enabled = true; notifications.enabled = true; };
+            logwatch = lw;
+          }); } ]; }).config;
+          hooked = c: lib.any (lib.hasInfix "logwatch-report") (lib.toList c.systemd.services.logwatch.serviceConfig.ExecStopPost);
+          on = withLw { };
+          off = withLw { verdicts = false; };
+          topics = (builtins.fromJSON (builtins.unsafeDiscardStringContext on.environment.etc."helios/config.json".text)).solarWind.topics;
+          checks = [
+            [ "on by default" (hooked on) ]
+            [ "off in state.json" (!hooked off) ]
+            [ "photon topic" (topics.logwatch == "photon") ]
+          ];
+          failed = map builtins.head (builtins.filter (c: !(builtins.elemAt c 1)) checks);
+        in if failed == [ ] then nixpkgs.legacyPackages.${system}.runCommand "logwatch-verdicts" { } "touch $out"
+           else throw "logwatch-verdicts: ${lib.concatStringsSep "; " failed}";
         # Caddy with each DNS plugin the gate's own-domain certificate can use
         caddy-cloudflare = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "cloudflare"; };
         caddy-desec = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "desec"; };

@@ -145,6 +145,10 @@ in
         # result and that the unit has no Condition for the model)
         result = router.succeed("systemctl show -P Result logwatch").strip()
         assert result == "exec-condition", result
+        # ...and the skip still gets its one line on the admin-only Log AI topic
+        # (ExecStopPost runs after a skipped ExecCondition too)
+        router.succeed("systemctl cat logwatch.service | grep -q 'logwatch-report'")
+        router.wait_until_succeeds("journalctl -u logwatch -o cat | grep -q 'Log AI: skipped'", timeout=30)
         router.fail("systemctl cat logwatch.service | grep -q '^ConditionPathExists'")
         router.wait_for_unit("fake-model-server.service")
         router.succeed("systemctl start helios-ai-model.service")

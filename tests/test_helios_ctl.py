@@ -757,6 +757,8 @@ class HeliosCtl(unittest.TestCase):
     def test_logwatch_settings_recommend_guard_and_download(self):
         r = self.helios("logwatch")
         self.assertEqual((r["settings"]["model"], r["settings"]["keepLoaded"], r["settings"]["guard"]["enabled"]), ("small", False, True))
+        self.assertTrue(r["settings"]["verdicts"])                       # each run's verdict: on by default
+        self.assertFalse(self.helios("logwatch-set", json.dumps({"verdicts": False}))["settings"]["verdicts"])
         r = self.helios("logwatch-set", json.dumps({"model": "medium", "interval": 30, "guard": {"pauseHours": 2}}))
         self.assertEqual((r["settings"]["model"], r["settings"]["interval"], r["settings"]["guard"]["pauseHours"], r["settings"]["guard"]["cpuPressure"]), ("medium", 30, 2, 40))
         self.assertIn("Change AI log triage settings", self.helios("pending")["changes"])
@@ -765,7 +767,7 @@ class HeliosCtl(unittest.TestCase):
             self.assertEqual(r["settings"]["backend"], backend)
         for bad, msg in (({"model": "huge"}, "model must be"), ({"interval": 1}, "interval"), ({"backend": "tpu"}, "backend"),
                          ({"customPath": "../x.gguf"}, "/var/lib/llm"), ({"customPath": "/tmp/x.gguf"}, "/var/lib/llm"), ({"customPath": "/var/lib/llm/../x.gguf"}, "/var/lib/llm"), ({"customPath": "/var/lib/llm/sub/x.gguf"}, "/var/lib/llm"), ({"customPath": "/var/lib/llm/.x.gguf"}, "/var/lib/llm"), ({"model": "custom"}, "needs customPath"), ({"guard": {"cpuPressure": 0}}, "cpuPressure"),
-                         ({"nope": 1}, "unknown setting")):
+                         ({"verdicts": "no"}, "verdicts must be true or false"), ({"nope": 1}, "unknown setting")):
             self.assertIn(msg, self.helios("logwatch-set", json.dumps(bad), ok=False)["error"])
         r = self.helios("logwatch-set", json.dumps({"model": "custom", "customPath": "/var/lib/llm/my-model.gguf"}))
         self.assertEqual(r["settings"]["customPath"], "/var/lib/llm/my-model.gguf")
@@ -1530,6 +1532,7 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in posts], [("info-x", "default", "router1: notable log events")])
         self.assertIn("heliopause-knock: IN=iot", posts[0]["body"])
         self.assertNotIn("LLM unreachable", err)              # a knock alone never reaches the model
+        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "notable", "critical": 0, "notable": 1})
         posts, _ = logwatch(knock, trap)
         self.assertEqual([(p["topic"], p["priority"]) for p in posts], [("alerts-x", "urgent"), ("info-x", "default")])
         self.assertIn("heliopause-trap: IN=iot", posts[0]["body"])
@@ -2936,6 +2939,89 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("mine:corona:read-only", access())
         self.assertNotIn("phone:corona:read-only", access())
 
+    # ------------------------------------------------ Log AI verdicts (photon topic)
+    def test_solar_wind_logwatch_topic_acl(self):
+        self.helios("notify-setup")
+        envf = os.path.join(self.data, "solarwind.env")
+        access = lambda: dict(l.split("=", 1) for l in read_file(envf).splitlines())["NTFY_AUTH_ACCESS"].split(",")
+        # Admin-only like corona: the router writes, the admin's phone login reads, nobody else
+        self.assertEqual(sorted(x for x in access() if ":photon:" in x), ["helios:photon:write-only", "phone:photon:read-only"])
+        # A router set up before the topic existed gets just its entries
+        old = [x for x in access() if ":photon:" not in x]
+        lines = [l for l in read_file(envf).splitlines() if not l.startswith("NTFY_AUTH_ACCESS=")]
+        write_file(envf, "\n".join(lines + ["NTFY_AUTH_ACCESS=" + ",".join(old)]) + "\n")
+        self.assertEqual(self.helios("notify-setup")["aclAdded"], ["helios:photon:write-only", "phone:photon:read-only"])
+        self.assertEqual(access(), old + ["helios:photon:write-only", "phone:photon:read-only"])
+        # Like corona, it's left out of the Notifications page's recent list
+        self.helios("notify-test", "flare")
+        self.env.update(STATE_DIR=self.tmp, SERVICE_RESULT="success", EXIT_CODE="exited", EXIT_STATUS="0")
+        self.helios("logwatch-report")
+        self.assertEqual(NTFY["posts"][-1]["topic"], "photon")
+        self.assertEqual([m["kind"] for m in self.helios("notify-recent")["messages"]], ["flare"])
+
+    def test_logwatch_report_posts_low_priority_and_consumes_the_record(self):
+        last = os.path.join(self.tmp, "worker", "last-run.json")
+        os.makedirs(os.path.dirname(last), exist_ok=True)
+        write_json(last, {"result": "verdict", "critical": 0, "new": 3, "alert": False, "severity": "low",
+                          "summary": "sshd.service: noisy key exchange failures", "sent": "", "top": "4 sshd: kex failed"})
+        self.env.update(STATE_DIR=self.tmp, SERVICE_RESULT="success", EXIT_CODE="exited", EXIT_STATUS="0")
+        r = self.helios("logwatch-report")
+        self.assertTrue(r["sent"])
+        post = NTFY["posts"][-1]
+        self.assertEqual((post["topic"], post["priority"]), ("photon", "low"))
+        self.assertIn("3 new patterns, likely harmless", post["title"])
+        self.assertIn("sshd.service: noisy", post["body"])
+        self.assertFalse(os.path.exists(last))                          # read once, never posted twice
+        # A skipped run (the guard's pause): one status line instead of a verdict
+        write_json(os.path.join(self.data, "logwatch-pause.json"), {"until": int(time.time()) + 600, "reason": "CPU pressure 50%"})
+        self.env["SERVICE_RESULT"] = "exec-condition"
+        self.helios("logwatch-report")
+        self.assertIn("skipped", NTFY["posts"][-1]["title"])
+        self.assertIn("CPU pressure 50%", NTFY["posts"][-1]["body"])
+
+    def test_logwatch_verdict_message(self):
+        import importlib.util
+        saved = dict(os.environ)
+        os.environ["HELIOS_CONFIG"] = self.conf_path
+        try:
+            spec = importlib.util.spec_from_file_location("helios_ctl_mod", CTL)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        msg = lambda rec, result="success", code="exited", status="0", pause=None: mod.lw_verdict_message(rec, result, code, status, pause, "router1")
+        self.assertEqual(msg({"result": "quiet", "critical": 0}), ("router1 Log AI: nothing unusual", "No warnings since the last run."))
+        self.assertEqual(msg({"result": "known", "critical": 0, "patterns": 1})[1], "1 warning pattern, all seen in the last 7 days.")
+        t, b = msg({"result": "verdict", "critical": 2, "new": 1, "alert": True, "severity": "high", "sent": "flare",
+                    "summary": "  kea-dhcp4: lease   database\nfull ", "top": "1 kea-dhcp4: lease db full\n\n"})
+        self.assertEqual(t, "router1 Log AI: 1 new pattern, high severity, sent to Flare")
+        self.assertEqual(b, "kea-dhcp4: lease database\nfull\n\n1 kea-dhcp4: lease db full\n2 critical lines sent to Flare.")
+        # The model said alert, but low severity: nothing went out, and the title says so
+        self.assertIn("1 new pattern, minor", msg({"result": "verdict", "new": 1, "alert": True, "severity": "low", "sent": ""})[0])
+        # Truncated sensibly: a short title, a bounded body, an ellipsis where it was cut
+        t, b = msg({"result": "verdict", "new": 7, "alert": False, "summary": "x" * 900, "top": "y " * 900})
+        self.assertLessEqual(len(t), 120)
+        self.assertLessEqual(len(b), 700)
+        self.assertIn("…", b)
+        self.assertIn("(the model gave no summary)", msg({"result": "verdict", "new": 1, "alert": False, "summary": ""})[1])
+        # Model text is data: odd types fall back, never crash
+        self.assertIn("0 new patterns", msg({"result": "verdict", "new": "lots", "alert": "yes", "severity": "!!", "sent": "everyone"})[0])
+        # No verdict: a one-line status
+        self.assertIn("isn't ready yet", msg(None, "exec-condition")[1])
+        self.assertIn("busy-router guard (memory pressure 30%)", msg(None, "exec-condition", pause={"reason": "memory pressure 30%"})[1])
+        t, b = msg(None, "exit-code", "exited", "1")
+        self.assertEqual(t, "router1 Log AI: run failed")
+        self.assertIn("failed (exited 1)", b)
+        self.assertIn("ran out of memory", msg(None, "oom-kill", "killed", "KILL")[1])
+        self.assertIn("Stopped before it finished", msg(None, "success", "killed", "TERM")[1])
+        self.assertIn("first check is next run", msg(None)[1])
+        self.assertIn("couldn't reach the model", msg({"result": "unreachable", "new": 4})[0])
+        self.assertEqual(msg({"result": "notable", "notable": 2}), ("router1 Log AI: nothing for the model", "2 notable lines sent to Aurora."))
+        for t, b in (msg(None, "timeout", "killed", "TERM"), msg({"result": "quiet"})):
+            self.assertNotIn("\n", t)
+            self.assertLessEqual(b.count("\n"), 0)
+
 
     def test_authelia_export_parser(self):
         import importlib.util
@@ -3142,6 +3228,24 @@ class LogwatchScript(unittest.TestCase):
         r = self.run_logwatch(journal(ADGUARD_UPDATED), journal(ADGUARD_NO_ERRORS))
         self.assertEqual(self.prompts, [])
         self.assertNotIn("log warning", r.stderr)
+        # Still a verdict for the Log AI topic: nothing unusual
+        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "quiet", "critical": 0})
+
+    def test_records_the_run_for_the_verdict(self):
+        self.run_logwatch(journal(ADGUARD_ERROR), journal("Failed to start foo.service"))
+        rec = load_json(os.path.join(self.tmp, "last-run.json"))
+        self.assertEqual((rec["result"], rec["new"], rec["alert"], rec["severity"], rec["sent"], rec["critical"]),
+                         ("verdict", 2, True, "high", "flare", 1))
+        self.assertEqual(rec["summary"], "adguardhome.service: something broke")
+        self.assertIn("filtering: updating filter", rec["top"])
+        # The same lines again: seen in the last 7 days, no model call
+        self.run_logwatch(journal(ADGUARD_ERROR))
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "known", "critical": 0, "patterns": 1})
+        # The model unreachable: recorded, so the verdict says so
+        self.env["LLM_URL"] = "http://127.0.0.1:1"
+        self.run_logwatch(journal("something new went wrong"))
+        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "unreachable", "critical": 0, "new": 1})
 
     def test_adguard_error_line_flares(self):
         r = self.run_logwatch(journal(ADGUARD_UPDATED), journal(ADGUARD_ERROR))

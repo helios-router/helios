@@ -19,7 +19,7 @@
                 "desc": "Best judgement. Really only for a remote server with a big GPU." }
   },
   "defaults": {
-    "model": "small", "customPath": null, "backend": "site", "interval": 10, "keepLoaded": false,
+    "model": "small", "customPath": null, "backend": "site", "interval": 10, "keepLoaded": false, "verdicts": true,
     "threads": 2, "cpuPercent": 150, "memoryMB": null,
     "guard": { "enabled": true, "cpuPressure": 40, "memoryPressure": 20, "pauseHours": 6 }
   }

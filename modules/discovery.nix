@@ -372,7 +372,12 @@ lib.mkMerge [
       # Wait (up to 3 min) for the model to load when it's started on demand
       ExecStartPre = lib.mkIf local "${pkgs.bash}/bin/bash -c 'for i in $(seq 90); do ${pkgs.curl}/bin/curl -fsS -m 2 ${llmUrl}/health >/dev/null 2>&1 && exit 0; sleep 2; done; echo model did not load; exit 1'";
       ExecStart = lib.getExe runLogwatch;
-      ExecStopPost = lib.mkIf (local && !st.keepLoaded) "+${pkgs.systemd}/bin/systemctl stop llama-cpp.service";
+      # Unload the model, then post the run's verdict (or why there was none) to the
+      # admin-only Log AI topic. ExecStopPost also runs after a skipped ExecCondition
+      # ($SERVICE_RESULT=exec-condition) or a failed run, so every timer run gets one line.
+      # With notifications off it only logs the line to the journal.
+      ExecStopPost = lib.optional (local && !st.keepLoaded) "+${pkgs.systemd}/bin/systemctl stop llama-cpp.service"
+        ++ lib.optional st.verdicts "-${ctl} logwatch-report";
       StateDirectory = "logwatch";
       StateDirectoryMode = "0700";
       # Pass the publish token via a read-only systemd credential mount.
