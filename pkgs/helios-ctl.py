@@ -4543,9 +4543,15 @@ def _id_value(v):
 
 
 def detect_lldp():
-    data = run_json(["lldpcli", "-f", "json", "show", "neighbors", "details"], None)
+    result = run(["lldpcli", "-f", "json", "show", "neighbors", "details"], timeout=5)
+    if result.returncode:
+        return [], result.stderr.strip() or f"lldpcli exited with status {result.returncode}."
+    try:
+        data = json.loads(result.stdout)
+    except ValueError:
+        data = None
     if not isinstance(data, dict):
-        return []
+        return [], "lldpcli returned invalid neighbor data."
     ifs = (data.get("lldp") or {}).get("interface") if isinstance(data.get("lldp"), dict) else data.get("interface")
     entries = []
     for item in _as_list(ifs):
@@ -4569,13 +4575,16 @@ def detect_lldp():
         mgmt = next((x for x in _as_list(c.get("mgmt-ip")) if isinstance(x, str)), None)
         res.append({"localPort": local, "chassis": cname, "mgmtIp": mgmt, "sysDescr": c.get("descr"),
                     "port": _id_value(port.get("id")), "portDescr": port.get("descr"), "capabilities": caps})
-    return res
+    return res, None
 
 
 def cmd_detect(a):
     state = read_json(STATE, {}) or {}
-    det = {"time": now(), "ports": detect_ports(state), "usb": detect_usb(),
-           "lldp": detect_lldp() if driver_state(state, "lldp")["enabled"] else []}
+    det = {"time": now(), "ports": detect_ports(state), "usb": detect_usb(), "lldp": []}
+    if driver_state(state, "lldp")["enabled"]:
+        det["lldp"], error = detect_lldp()
+        if error:
+            det["lldpError"] = error
     write_json(DETECT_FILE, det)
     out({"ok": True, **det})
 
@@ -4936,9 +4945,10 @@ def make_suggestions(s, det, lan=None):
                     "reason": f"The router has {len(free)} unused Ethernet port{'s' if len(free) != 1 else ''}.",
                     "device": {"id": "router", "kind": "router", "driver": "local-ports", "label": "This router", "ports": ports}})
     labels = {x.get("label") for x in hw}
+    lldp_ips = set()
     for n in det.get("lldp") or []:
         name = n.get("chassis")
-        if not name or name in labels:
+        if not name:
             continue
         caps = " ".join(n.get("capabilities") or []).lower()
         if "wlan" in caps or "access point" in caps:
@@ -4947,6 +4957,10 @@ def make_suggestions(s, det, lan=None):
             kind = "switch"
         else:
             continue
+        if n.get("mgmtIp"):
+            lldp_ips.add(n["mgmtIp"])
+        if name in labels:
+            continue
         labels.add(name)
         dev = {"id": slug(name, ids), "kind": kind, "driver": "manual", "label": name[:40], "ports": []}
         if kind == "ap":
@@ -4954,7 +4968,6 @@ def make_suggestions(s, det, lan=None):
         res.append({"kind": kind, "driver": "manual",
                     "reason": f"{name} announced itself on {n.get('localPort')}" + (f" ({n['mgmtIp']})" if n.get("mgmtIp") else "") + ".",
                     "device": dev})
-    lldp_ips = {n.get("mgmtIp") for n in det.get("lldp") or [] if n.get("mgmtIp")}
     macs = {(x.get("mac") or "").lower() for x in hw}
     for e in lan or []:
         name = e["name"] or e["hostname"] or (f"{e['vendor'].split()[0]} {e['ip']}" if e["vendor"] else e["ip"])

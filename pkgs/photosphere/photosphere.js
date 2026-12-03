@@ -1536,8 +1536,9 @@ function viewHardware(root) {
         : h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up")));
     return card("Found on your network", scan,
       h("div", { class: "muted small", style: "margin-bottom:8px" }, det && det.time ? `Last scan ${fmtAgo(det.time)} (${fmtTime(det.time)}).` : "The scan hasn't run yet — press “Scan again”."),
+      det && det.lldpError ? h("div", { class: "alert alert-bad" }, `LLDP query failed. ${det.lldpError}`) : null,
       items.length ? h("ul", { class: "list" }, items)
-        : h("div", { class: "empty" }, det ? "Nothing new found. Everything detected is already set up." : "No scan results yet."));
+        : h("div", { class: "empty" }, det ? "No new hardware suggestions." : "No scan results yet."));
   }
   function setUp(sg, hw) {
     const dev = sg.device;
