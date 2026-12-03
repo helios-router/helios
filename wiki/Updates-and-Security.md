@@ -13,7 +13,7 @@ Nothing updates itself: the modules do not enable automatic upgrades. You choose
 
 An update goes through the same confirm-or-rollback window as Apply:
 
-1. **Check** (`helios-ctl update --check`) runs `nix flake update helios` in the config directory, fetches the old and new HeliOS sources, lists the CHANGELOG.md entries the new one adds (matched by text, so an entry that only moved from Unreleased to a release isn't listed again), and puts `flake.lock` back. Nothing is installed. The new lock is kept in `/var/lib/helios/update.json`.
+1. **Check** (`helios-ctl update --check`, or `update-check-start` to run it in the background as Photosphere does) runs `nix flake update helios` on a scratch copy of `flake.nix` and `flake.lock`, fetches the old and new HeliOS sources, lists the CHANGELOG.md entries the new one adds (matched by text, so an entry that only moved from Unreleased to a release isn't listed again), The real `flake.lock` is never touched and nothing else waits for the download. Nothing is installed. The new lock is kept in `/var/lib/helios/update.json`.
 2. **Install** (`helios-ctl update [--rev <rev>]`) refuses while settings changes are pending, while an apply runs, or when `flake.lock` has uncommitted edits. With `--rev` (Photosphere passes the revision you reviewed) it also refuses if a newer check found something else. It writes the new `flake.lock` and runs `nixos-rebuild test`: the new HeliOS runs, but the boot entry still starts the old one.
 3. If the build fails, `flake.lock` is restored and nothing changed.
 4. Otherwise the 120 second timer starts. **Keep update** (`helios-ctl confirm`) runs `nixos-rebuild boot` to make it the boot default and commits `flake.lock` ("Update HeliOS aaaaaaa → bbbbbbb"). If that boot step fails, the update keeps running and the timer keeps counting: confirm again or roll back.
@@ -24,7 +24,7 @@ An update goes through the same confirm-or-rollback window as Apply:
 Notes:
 
 * The input must be called `helios` in `flake.lock` (the installer and the template do this). Otherwise the card says the router is updated by hand.
-* The check needs the internet and can take a few minutes the first time; the button waits for it.
+* The check needs the internet and can take a few minutes the first time. What Nix is doing goes to `/var/lib/helios/update-check.log` (shown live in the card; `helios-ctl update --check` over SSH prints it as it goes), and `helios-ctl update-status` reports the check's state.
 * Changes made in Photosphere are applied with confirm-or-rollback; see [How It Works](How-It-Works).
 * The router's nixpkgs follows `nixos-25.11` through your own `flake.lock` (the template sets `helios.inputs.nixpkgs.follows = "nixpkgs"`).
 * Most updates take effect at once. A new kernel needs a reboot: `helios-reboot-check` runs daily and notifies once, [Overview](Page-Overview) shows a banner, and the optional reboot window on the [Advanced](Page-Advanced) page reboots at a time you choose, only if needed, never during an apply.
