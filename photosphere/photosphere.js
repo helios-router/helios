@@ -2215,8 +2215,19 @@ function updateCard(r, reload) {
   if (!r.supported) return card("HeliOS updates", null, h("p", { class: "muted" },
     "This router isn't set up from the HeliOS flake (no helios input in flake.lock), so it is updated by hand. See Updates and Security in the wiki."));
   const err = hwErr(), busy = ["running", "confirm"].includes((pendingState.apply || {}).state);
-  const check = ev => { err.hidden = true; ev.target.disabled = true; ev.target.textContent = "Checking…";
-    api("update", "--check").then(reload).catch(e => { hwShowErr(err, e); ev.target.disabled = false; ev.target.textContent = "Check for updates"; }); };
+  const run = r.checkRun || {}, checking = run.state === "running";
+  const check = ev => { err.hidden = true; ev.target.disabled = true;
+    api("update-check-start").then(reload).catch(e => { hwShowErr(err, e); ev.target.disabled = false; }); };
+  // A check runs in the background (helios-ctl update-check-start): show what nix is doing
+  const logBox = lines => { const pre = h("pre", { class: "log", "aria-label": "Update check log" }, lines.join("\n"));
+    requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; }); return pre; };
+  const elapsed = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  const progress = checking ? h("div", { class: "update-progress" },
+      h("div", {}, h("strong", {}, "Checking for updates… "), h("span", { class: "muted small" }, elapsed(Math.max(0, Date.now() / 1000 - (run.started || 0))))),
+      h("div", { class: "muted small" }, "Downloading the newest HeliOS and the one you run, to compare their changelogs. Nothing is installed. The first check can take a few minutes; it keeps going if you leave this page."),
+      h("div", { class: "progress" }, h("i")), logBox(r.log || []))
+    : run.state === "failed" ? h("div", {}, h("div", { class: "alert alert-bad small" }, h("strong", {}, "The check failed. "), run.error || ""),
+      h("details", {}, h("summary", { class: "small" }, "Show the log"), logBox(r.log || []))) : null;
   const install = () => confirmDialog(`Install HeliOS ${r.available.rev.slice(0, 7)}?`,
     "The router switches to it now, and you have two minutes to confirm it works. Without a confirm, it goes back to the HeliOS it has now; a restart before you confirm does too.", "Install update")
     .then(ok => ok && api("update", "--rev", r.available.rev).then(() => openApplyModal()).catch(e => hwShowErr(err, e)));
@@ -2236,11 +2247,11 @@ function updateCard(r, reload) {
         : h("p", { class: "muted small" }, "No CHANGELOG entries since your version."),
       r.truncated ? h("p", { class: "muted small" }, "…and more: see CHANGELOG.md.") : null) : null,
     h("p", { class: "muted small" }, "Nothing updates by itself. Installing works like Apply: the new HeliOS runs at once, and it only becomes what the router boots, and is saved to flake.lock, when you confirm."),
-    err,
+    progress, err,
     pendingState.dirty && r.available ? h("div", { class: "alert alert-warn small" }, "Apply or discard the pending changes before installing an update.") : null,
     h("div", { class: "card-actions" },
-      r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || pendingState.dirty, onclick: install }, "Install update") : null,
-      h("button", { class: "btn btn-secondary btn-sm", disabled: busy, onclick: check }, "Check for updates")));
+      r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: install }, "Install update") : null,
+      h("button", { class: "btn btn-secondary btn-sm", disabled: busy || checking, onclick: check }, checking ? "Checking…" : "Check for updates")));
 }
 
 /* -------------------------------------------------------------- Printing */
@@ -2841,7 +2852,13 @@ function viewAdvanced(root) {
   const svc = h("div"), lw = h("div"), mt = h("div"), upd = h("div"), sys = h("div"), drv = h("div"), sec = h("div"), acct = h("div", { class: "acct-stack" });
   const containers = h("div");
   grid.append(acct, svc, containers, upd, mt, lw, sys, drv, sec);
-  const loadUpd = () => api("update-status").then(r => upd.replaceChildren(updateCard(r, loadUpd))).catch(e => upd.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  // While a check runs, follow it (elapsed time + log) until it finishes
+  const loadUpd = () => api("update-status").then(r => {
+    const open = upd.querySelector("details[open]") !== null;
+    upd.replaceChildren(updateCard(r, loadUpd));
+    if (open) upd.querySelector("details")?.setAttribute("open", "");
+    if ((r.checkRun || {}).state === "running") setTimeout(() => { if (document.body.contains(upd)) loadUpd(); }, 1500);
+  }).catch(e => upd.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   loadUpd();
   const loadAcct = () => Promise.all([api("account"), api("gate").catch(() => null)])
     .then(([r, g]) => acct.replaceChildren(accountCard(r, loadAcct, g), g ? passkeyCard(g, loadAcct, r.user) : ""))
