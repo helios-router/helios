@@ -164,6 +164,13 @@ in
         router.succeed(f"grep -q 'not a real model' {model}")
         # Leave no (fake) model behind for the rest of the test
         router.succeed(f"rm {model}")
+        # The logwatch timer schedules a run whenever it starts, even long after boot
+        # (it once came up from a switch with nothing scheduled: Trigger: n/a)
+        router.succeed("systemctl cat logwatch.timer | grep -q '^OnActiveSec='")
+        router.fail("systemctl cat logwatch.timer | grep -q '^Persistent=true'")
+        router.succeed("systemctl start logwatch.timer")
+        upcoming = router.succeed("systemctl list-timers logwatch.timer --no-legend --no-pager").strip()
+        assert upcoming and not upcoming.startswith("-"), upcoming
 
     with subtest("Remote access: container up, folders owned by their services"):
         router.wait_for_unit("container@heliosphere.service", timeout=300)
