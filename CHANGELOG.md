@@ -141,6 +141,12 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- UPnP (miniupnpd) no longer fails its first start, and raises no false alert,
+  when udev is slow to hand over the LAN VLANs at boot. networkd only sets up a
+  link after udev has processed it, which on a busy machine took up to 110 s, so
+  the fixed 90 s network wait ran out. miniupnpd now starts from the VLANs'
+  device units (`sys-subsystem-net-devices-<name>.device`): it waits for them,
+  starts as soon as the last one appears, and restarts when they are recreated.
 - Log AI downloads its model by itself. Before, turning it on left
   `/var/lib/llm` empty, and nothing ran until someone downloaded a preset in
   Photosphere. `helios-ai-model.service` (on a timer, so boot never waits)

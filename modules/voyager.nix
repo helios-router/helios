@@ -1,6 +1,6 @@
 # Voyager: the WAN edge. QoS (CAKE / fq_codel SQM) and UPnP / NAT-PMP port
 # mapping. Settings come from state.json (Photosphere → QoS / UPnP).
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, utils, ... }:
 
 let
   cfg = config.helios;
@@ -50,6 +50,8 @@ let
   denyLines = map (ip: "deny 0-65535 ${ip}/32 0-65535") blockedIps
     ++ map (p: "deny ${toString p} 0.0.0.0/0 0-65535") (manualPorts ++ upnp.blockedPorts);
   upnpNets = builtins.filter (n: cfg.internal.byName.${n}.role != "mgmt") (cfg.internal.where (a: a.upnp));
+  # systemd device units for those VLANs (sys-subsystem-net-devices-<name>.device)
+  upnpDevices = map (n: "${utils.escapeSystemdPath "/sys/subsystem/net/devices/${n}"}.device") upnpNets;
 in
 {
   # ---------------------------------------------------------------- QoS (SQM)
@@ -106,8 +108,19 @@ in
     # miniupnpd binds to the LAN interfaces at start. Those VLANs aren't part of
     # network-online (RequiredForOnline = no), so wait for them explicitly;
     # otherwise its first start fails on every boot and raises a false alert.
+    #
+    # networkd only configures a link once udev has processed it, and on a busy
+    # machine udev can hold the new VLANs back for minutes (in CI, 110 s behind a
+    # cfg80211/rfkill module load). A fixed wait-online timeout then runs out and
+    # miniupnpd fails once. So start from the VLANs' device units instead: they
+    # appear exactly when udev is done. If a device's job times out at boot,
+    # miniupnpd's start is dropped as a dependency (no failure, no alert), and the
+    # device starts it when it does appear (wantedBy). BindsTo also restarts it
+    # when helios-net-layout recreates the VLANs, since it binds by ifindex.
     systemd.services.miniupnpd = lib.mkIf config.services.miniupnpd.enable {
-      after = [ "systemd-networkd.service" ];
+      after = [ "systemd-networkd.service" ] ++ upnpDevices;
+      bindsTo = upnpDevices;
+      wantedBy = upnpDevices;
       # A client can obtain a lease after Apply's preflight, while Nix builds.
       # Keep those leases out of the new daemon's restored mappings too.
       preStart = lib.optionalString (manualPorts != [ ]) ''
@@ -123,9 +136,8 @@ in
           ${pkgs.coreutils}/bin/mv -f "$tmp" "$leases"
         fi
       '';
-      # A loaded machine can take over 30 s after networkd starts to hand it the
-      # trunk NIC (udev is still loading modules), so allow 90 s and leave the
-      # unit's own start timeout room for that wait.
+      # The links exist now; this waits for networkd to give them their
+      # addresses. 90 s is generous for that, and the start timeout covers it.
       serviceConfig.ExecStartPre = [
         ("${config.systemd.package}/lib/systemd/systemd-networkd-wait-online --timeout=90 "
           + lib.concatMapStringsSep " " (n: "-i ${n}:routable") upnpNets)
