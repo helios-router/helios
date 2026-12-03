@@ -45,6 +45,10 @@ let
     args = sys.argv[2:] if sys.argv[1:2] == ["call"] else ["hello", "two words"]
     out, status = spawn(2, [bin + "helios-admin", *args], "from stdin")
     print("admin", json.dumps({"out": out, "status": status}), flush=True)
+    if sys.argv[1:2] == ["call"]:
+        # the same sign-in, again
+        out, status = spawn(3, [bin + "helios-admin", "hello"], "")
+        print("again", json.dumps({"out": out, "status": status}), flush=True)
     if sys.argv[1:] == ["stay"]:
         start = time.time()
         ws.settimeout(5)
@@ -79,8 +83,12 @@ in
     users.users.admin = { isNormalUser = true; password = "test-password"; extraGroups = [ "wheel" ]; };
     environment.systemPackages = [ (pkgs.python3.withPackages (ps: [ ps.websocket-client ])) ];
     environment.etc."session-client.py".text = client;
-    # The same system with a changed helios-admin@ unit, as an update would bring
-    specialisation.updated.configuration.systemd.services."helios-admin@".environment.HELIOS_TEST_GENERATION = "2";
+    # The same system with changed helios-admin@ and cockpit-session@ units, as an
+    # update would bring
+    specialisation.updated.configuration.systemd.services = {
+      "helios-admin@".environment.HELIOS_TEST_GENERATION = "2";
+      "cockpit-session@".environment.HELIOS_TEST_GENERATION = "2";
+    };
   };
 
   testScript = ''
@@ -136,7 +144,7 @@ in
         left = json.loads(out.split("left ", 1)[1].split("\n", 1)[0])
         assert 100 <= left["remaining"] <= 120, left
 
-    with subtest("an update doesn't restart a request in flight"):
+    with subtest("an update doesn't restart a request in flight, or the sign-in"):
         # switch-to-configuration used to stop the running helios-admin@ instance
         # (killing the request) and start it again with no connection, which
         # systemd 258 logs as "Failed at step SUCCESS spawning … Invalid argument"
@@ -147,14 +155,21 @@ in
         admin = json.loads(machine.succeed("sed -n 's/^admin //p' /tmp/slow.log"))
         assert admin["status"] == 0, admin
         assert json.loads(admin["out"])["generation"] == "1", admin
+        # the sign-in survived the update: helios-admin still answers it (a
+        # restarted cockpit-session@ left the bridge orphaned, refused with 126)
+        machine.wait_until_succeeds("grep -q '^again ' /tmp/slow.log", timeout=60)
+        again = json.loads(machine.succeed("sed -n 's/^again //p' /tmp/slow.log"))
+        assert again["status"] == 0, again
         # the next request runs the updated unit
         out = machine.succeed("python3 /etc/session-client.py")
         ran = json.loads(json.loads(out.split("admin ", 1)[1].split("\n", 1)[0])["out"])
         assert ran["uid"] == 0 and ran["generation"] == "2", ran
 
-    with subtest("no helios-admin@ instance failed to spawn"):
+    with subtest("no helios-admin@ or cockpit-session@ instance failed to spawn"):
         machine.fail("journalctl -b --no-pager | grep -E 'Got no socket|Failed at step .* spawning'")
         failed = machine.succeed("systemctl list-units --all --state=failed --no-legend --plain 'helios-admin@*'").strip()
         assert failed == "", f"helios-admin instance failed: {failed}"
+        failed = machine.succeed("systemctl list-units --all --state=failed --no-legend --plain 'cockpit-session@*'").strip()
+        assert failed == "", f"cockpit-session instance failed: {failed}"
   '';
 }
