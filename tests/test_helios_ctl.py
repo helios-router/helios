@@ -3077,7 +3077,7 @@ class LogwatchScript(unittest.TestCase):
         bin_dir = os.path.join(self.tmp, "bin")
         os.mkdir(bin_dir)
         write_file(os.path.join(bin_dir, "hostname"), "#!/bin/sh\necho router1\n")
-        os.chmod(os.path.join(bin_dir, "hostname"), 0o755)
+        os.chmod(os.path.join(bin_dir, "hostname"), 0o700)
         self.env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"], STATE_DIR=self.tmp, LLM_URL="http://127.0.0.1:%d" % srv.server_port,
                         NOISE_FILE=os.path.join(self.tmp, "noise"), CRITICAL_FILE=os.path.join(self.tmp, "critical"),
                         NTFY_BASE="", TOPIC_FLARE="flare", TOPIC_AURORA="aurora", MAX_LINES="40",
