@@ -12,7 +12,9 @@ let
     # Admin account: chpasswd (only on the system path with mutable users)
     shadow
   ] ++ lib.optional cfg.tailscale.enable config.services.tailscale.package
-    ++ lib.optional config.virtualisation.podman.enable config.virtualisation.podman.package)
+    ++ lib.optional config.virtualisation.podman.enable config.virtualisation.podman.package
+    ++ lib.optional (cfg.internal.driverOn "lldp") pkgs.lldpd)
+    + lib.optionalString (cfg.internal.driverOn "lldp") ":${pkgs.lldpd}/sbin"
     + ":/run/current-system/sw/bin";
 
   helios-ctl = pkgs.writeShellScriptBin "helios-ctl" ''

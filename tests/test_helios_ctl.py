@@ -1636,6 +1636,18 @@ class HeliosCtl(unittest.TestCase):
         self.env["PATH"] = STUBS + "/none:" + "/usr/bin:/bin"       # no lldpcli
         det = self.helios("detect")
         self.assertEqual((det["ports"], det["usb"], det["lldp"]), ([], [], []))
+        self.assertIn("lldpcli", det["lldpError"])
+        self.assertEqual(self.helios("hardware")["detected"]["lldpError"], det["lldpError"])
+
+    def test_unclassified_lldp_does_not_hide_ap_lease(self):
+        with open(os.path.join(self.fake, "var/lib/kea/dhcp4.leases"), "a") as f:
+            f.write(f"10.30.0.20,24:4b:fe:09:da:c0,,7200,{int(time.time()) + 3000},30,0,0,RT-AX88U-DAC0,0,,0\n")
+        det = self.helios("detect")
+        det["lldp"] = [{"chassis": "asus", "mgmtIp": "10.30.0.20", "capabilities": ["Router"]}]
+        with open(os.path.join(self.tmp, "detect", "hardware.json"), "w") as f:
+            json.dump(det, f)
+        suggestions = self.helios("hardware")["suggestions"]
+        self.assertEqual([(s["kind"], s["device"]["label"]) for s in suggestions], [("ap", "RT-AX88U-DAC0")])
 
     def test_detect_roles_follow_hardware(self):
         self.make_sysfs()
