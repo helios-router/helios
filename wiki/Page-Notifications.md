@@ -2,7 +2,7 @@
 
 The Notifications section (System tab) sets up and tests push notifications from the router to your phone. HeliOS runs its own notification server (ntfy) on the router. Your phone subscribes to it with the free ntfy app, and the router posts messages when something needs your attention. (Inside HeliOS this feature is called Solar Wind.)
 
-Related pages: [Overview](Page-Overview), [Hardware](Page-Hardware) (UPS alerts), [Flare mutes](#flare-mutes) (on this page).
+Related pages: [Overview](Page-Overview), [Hardware](Page-Hardware) (UPS alerts), [Mutes](Page-Mutes).
 
 ## Topics
 
@@ -75,7 +75,7 @@ The card also shows the server address (with **Copy**), the username, and the pa
 | Weekly security scan finds new critical or high findings | flare |
 | Weekly security scan finishes with only lower findings | aurora |
 | AI log triage: severe log events, at once (kernel oops, panic or BUG, out-of-memory kills, disk and filesystem errors, segfaults, sign-ins such as every successful SSH login, and the router's trap: any try on an admin port, a third distinct trapped port, or repeated web-port tries from one device) | flare (urgent) |
-| AI log triage: a new warning that would alert (the model rates it high, or a failed start, link down, nftables or Kea error) | aurora first ("new log warning"); flare once it comes back ("recurring log warning"), see [Warm-up](#warm-up) |
+| AI log triage: a new warning that would alert (the model rates it high, or a failed start, link down, nftables or Kea error) | aurora first ("new log warning"); flare once it comes back ("recurring log warning"), see [Warm-up](Page-Mutes#warm-up) |
 | AI log triage: warnings the model rates medium | aurora |
 | AI log triage: lines a mute sends to Aurora ("notable log events") | aurora |
 | Router trap knock: a single try on the router's web ports (80, 443, an AdGuard or DNS web port) from a network without admin access, such as a tablet app checking its connection ("notable log events"; the try was dropped) | aurora |
@@ -84,30 +84,9 @@ The card also shows the server address (with **Copy**), the username, and the pa
 
 The log-based alerts need the optional log watcher service to be on (Advanced tab, Services). The other alerts need only notifications to be on.
 
-## Flare mutes
+## Mutes and warm-up
 
-System → Flare mutes (shown while Log AI is on) is where noisy log lines are silenced. Log AI applies mutes from its next check; there is nothing to Apply.
-
-**From a notification.** Every Log AI message about warnings (the recurring-warning Flare and the first-time note on Aurora) has a **Mute** button. It opens this page at `#mutes/<pattern ids>` with that warning filled in: the unit and the start of the message as a regex, numbers shown as `#`. Check it, pick **Drop it** or **Send to Aurora instead**, add a reason if you like, press **Mute…** and confirm. Severe lines' Flares have no Mute button: they can't be muted.
-
-The button is only a link: the router's Photosphere address and the warnings' 16-character ids. It carries no log text and no credential, so anyone who reads Flare (family phones too) gets nothing from it but a sign-in page. Muting needs the admin sign-in (the passkey gate when it's on). Where the link points: `helios.logwatch.photosphereUrl`, by default the passkey gate's address when it's on, else `https://<hostName>.<domain>:9090`. If the sign-in drops the `#mutes/...` part of the link, the same warning is at the top of **Recent alerts**.
-
-Why not an ntfy `http` action that mutes in one tap? It would have to send a credential that lets it change the router, and ntfy actions are stored with the message, so every reader of Flare could read it and replay it. A link plus the admin sign-in is one more tap, and safe.
-
-| Card | Shows |
-| --- | --- |
-| Mute this alert | Only when you came from a Mute button: each warning from that message, its state (sent to Flare, warming up, judged harmless), the model's summary and the mute form. A severe line says it can't be muted; one that's already muted names the mute. If the warning is older than 7 days, Log AI no longer has it. |
-| Recent alerts | Warnings that went to Flare or Aurora, or are warming up, in the last 7 days, newest first, each with **Mute…**. The warm-up rule in force is above the list. |
-| Your mutes | Your own (up to 100): the unit and message regex, drop or Aurora, how many lines it matched and when last, and **Unmute**. **Add a mute by hand** has the same form, empty. A mute someone edited into `state.json` that doesn't pass the checks is listed as left out, with the reason. |
-| Built-in mutes | The ones HeliOS ships (`pkgs/logwatch-mutes.json`) with the reason for each and a switch. Switch one off to hear about those lines again. |
-
-What a mute can't do (it's refused, with the reason): match every line of a unit (or of all units), hide a line that always alerts (out of memory, kernel oops, disk errors, segfaults, failed or successful sign-ins, the trap), or use regex features that aren't read the same everywhere. The rules are in [Configuration](Configuration#mute-regexes).
-
-### Warm-up
-
-A warning Log AI hasn't seen in the last 7 days, and that would alert, goes to **Aurora** first as "new log warning", with the line it'll take to reach Flare: "Goes to Flare if it comes back: 5 times or in 3 checks within 6h." It goes to **Flare** ("recurring log warning", high priority) when, within the window (6 hours), it has shown up 5 times, or in 3 separate checks, or a check had 3 times as many of it as the one before. A warning that's already 5 times in its first check goes to Flare at once. Once it has been to Flare it doesn't alert again until it's 7 days old. Change the numbers, or turn warm-up off (straight to Flare, as before), in Advanced → AI log triage → Warm-up.
-
-Severe lines skip all of this and go to Flare at once, ahead of the mutes.
+Log AI warnings can be muted, and new ones warm up on Aurora before they reach Flare. Both are on their own page: [Mutes](Page-Mutes), which also explains the Mute button on Log AI's notifications.
 
 ## Setup details
 
@@ -130,5 +109,5 @@ Severe lines skip all of this and go to Flare at once, ahead of the mutes.
 - Callers of `notify`: `cmd_uplink_check` (`:2599`), `cmd_unit_failed` / `cmd_recover` (`:1187`, `:1204`), reboot commands (`:1130-1170`), `cmd_ups_forward` (`:3254`), `cmd_vulnix_report` (`:3300`), and `pkgs/logwatch.sh`.
 - Router side: `modules/solar-wind.nix` (ntfy server, setup unit, Tailscale Funnel), site options in `modules/options.nix` (`helios.solarWind.*`), the Log AI unit in `modules/discovery.nix`.
 - Log AI's rules: severe and watch lists, built-in mutes and the checks' probe lines in `pkgs/logwatch-mutes.json`; the checks in `pkgs/helios-ctl.py` (`lw_regex_problem`, `lw_mute_problem`) and again, for a rebuild, in `pkgs/logwatch-mutes.nix`; both are tested against `tests/fixtures/logwatch-mute-cases.json`. The run itself: `pkgs/logwatch.sh` with `pkgs/logwatch.awk` (mute matching and warm-up). Warm-up state is in `/var/lib/logwatch/worker/seen.tsv`, mute hits in `mute-hits.tsv` there.
-- Mutes page: `viewMutes` in `pkgs/photosphere/photosphere.js`; backend `cmd_logwatch_mutes`, `cmd_logwatch_mute_add`, `cmd_logwatch_mute_remove`, `cmd_logwatch_mute_default`.
-- State is not in `state.json`: tokens and logins live in `/var/lib/helios`. Flare mutes and the warm-up settings are in `state.json` (`logwatch`).
+- Mutes page: see [Mutes](Page-Mutes#under-the-hood).
+- State is not in `state.json`: tokens and logins live in `/var/lib/helios`. Mutes, warm-up and shadow mode settings are in `state.json` (`logwatch`).

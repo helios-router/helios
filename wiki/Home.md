@@ -58,6 +58,7 @@ Photosphere pages (several tabs have more than one section):
 | [Firewall](Page-Firewall) | [DNS & filtering](Page-Filtering) | [Internet & QoS](Page-QoS) |
 | [UPnP & Port Forwarding](Page-UPnP) | [Remote Access](Page-Remote-Access) | [Activity & history](Page-History) |
 | [Notifications](Page-Notifications) | [Printing](Page-Printing) | [Advanced](Page-Advanced) |
+| [Mutes](Page-Mutes) | | |
 
 A read-only demo of the web UI with made-up data is published from the `gh-pages` branch (linked from the README). It is rebuilt automatically on every merge to main.
 

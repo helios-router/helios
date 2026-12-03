@@ -179,6 +179,7 @@ let
           --env STATE_DIR=/work --env LLM_URL --env MUTES_FILE=/work/mutes.tsv --env SEVERE_FILE --env WATCH_FILE \
           --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES --env MUTE_URL \
           --env WARMUP --env WARMUP_WINDOW --env WARMUP_COUNT --env WARMUP_RUNS --env WARMUP_GROWTH \
+          --env SHADOW --env MODEL_NAME \
           --volume "$worker:/work" --volume "$SEVERE_FILE:$SEVERE_FILE:ro" \
           --volume "$WATCH_FILE:$WATCH_FILE:ro" "''${credentials[@]}" ${logwatchImage}
       mv "$next_cursor" "$cursor"
@@ -372,6 +373,10 @@ lib.mkMerge [
       WARMUP_RUNS = toString warmup.runs;
       WARMUP_GROWTH = toString warmup.growth;
       MUTE_URL = "${photosphereUrl}/photosphere#mutes/";
+      # Shadow mode (state.json logwatch.shadow): the same model call also says flare or
+      # aurora per pattern; recorded in worker/shadow.jsonl, never acted on
+      SHADOW = if (st.shadow or true) == true then "on" else "off";
+      MODEL_NAME = if local then baseNameOf modelPath else "remote";
       NTFY_BASE = if cfg.internal.on "notifications" then cfg.internal.solarWindUrl else "";
       TOPIC_FLARE = sw.topics.flare;
       TOPIC_AURORA = sw.topics.aurora;

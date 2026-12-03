@@ -99,7 +99,7 @@ without a power-cycle, pin the MAC the modem already knows: read it with
 | `helios.logwatch.model` | `"/var/lib/llm/model.gguf"` | Model file used when Photosphere's model is "site". |
 | `helios.logwatch.backend` | `"vulkan"` | `vulkan`, `cpu`, `cuda` (NVIDIA), or `rocm` (AMD) selects a local llama.cpp container. `remote` connects to an existing server. Used when Photosphere's backend is "site". |
 | `helios.logwatch.remoteUrl` | `null` | llama.cpp server URL; required when the backend is `remote`. |
-| `helios.logwatch.photosphereUrl` | `null` | Where the **Mute** button on a Log AI notification opens Photosphere, without a trailing `/`. `null` = the passkey gate's address when it's on, else `https://<hostName>.<domain>:9090`. See [Flare mutes](Page-Notifications#flare-mutes). |
+| `helios.logwatch.photosphereUrl` | `null` | Where the **Mute** button on a Log AI notification opens Photosphere, without a trailing `/`. `null` = the passkey gate's address when it's on, else `https://<hostName>.<domain>:9090`. See [Mutes](Page-Mutes#the-mute-button). |
 | `helios.logwatch.fetch.enable` | `true` | Download the model in use into `/var/lib/llm` (`helios-ai-model.service`) when it isn't there, check its SHA-256, then start Log AI. See [the model download](#the-model-download). |
 | `helios.logwatch.fetch.url` | `null` | Where to download it from. `null` = the selected preset on Hugging Face. Set it, with `sha256`, for a model `helios.logwatch.model` names, or to use a mirror. |
 | `helios.logwatch.fetch.sha256` | `null` | The file's SHA-256 (lowercase hex). `null` = the preset's pinned hash. |
@@ -249,6 +249,7 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | `backend` | `site` | `site`, `vulkan`, `cpu`, `cuda`, `rocm`, `remote` |
 | `interval` | `10` | minutes, 5 to 240 |
 | `keepLoaded` | `false` | keep the model in memory between runs |
+| `shadow` | `true` | shadow mode: the model also gives a Flare or Aurora route per new warning, recorded in `/var/lib/logwatch/worker/shadow.jsonl` (last 5000) and never acted on; `helios-ctl logwatch-shadow-report` compares them with what happened |
 | `verdicts` | `true` | post each run's verdict to the admin-only Log AI topic (`helios.solarWind.topics.logwatch`) |
 | `threads` | `2` | 1 to 64 |
 | `cpuPercent` | `150` | 25 to 6400 |
@@ -261,7 +262,7 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | `warmup.count` | `5` | 2 to 1000: lines within the window that send it to Flare (also within a single check) |
 | `warmup.runs` | `3` | 2 to 100: checks within the window it showed up in |
 | `warmup.growth` | `3` | 2 to 100: a check with this many times the lines of the one before (and at least 3) |
-| `mutes` | `[]` | your Flare mutes (Photosphere → System → Flare mutes, or `helios-ctl logwatch-mute-add`), checked first. Each: `id`, `unit` (regex, whole unit name; absent = any), `message` (regex, anywhere in the message), `action` (`ignore` or `aurora`), optional `reason` (one line, 160 bytes) and `added` (time). At most 100. |
+| `mutes` | `[]` | your Flare mutes (Photosphere → System → Mutes, or `helios-ctl logwatch-mute-add`), checked first. Each: `id`, `unit` (regex, whole unit name; absent = any), `message` (regex, anywhere in the message), `action` (`ignore` or `aurora`), optional `reason` (one line, 160 bytes) and `added` (time). At most 100. |
 | `disabledMutes` | `[]` | ids of built-in mutes you switched off |
 
 `logwatch-set` and `logwatch-reset` never touch `mutes` or `disabledMutes`. Mute changes apply from Log AI's next check without a rebuild, and are committed on their own unless other changes are pending. A rebuild checks them again: a mute that fails is left out with a warning, a bad `warmup` stops the rebuild.

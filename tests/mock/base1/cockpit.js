@@ -940,6 +940,15 @@
         if (lwMutes.some(m => (m.unit || null) === (d.unit || null) && m.message === d.message)) return { ok: false, error: "that line is already muted" };
         const m = { id: `m-${(0x1a2b3c4d + ++lwMuteN).toString(16)}`, unit: d.unit || null, message: d.message, action: d.action || "ignore", added: T0, ...(d.reason ? { reason: d.reason } : {}) };
         lwMutes.push(m); return { ok: true, added: m, dirty: false }; }
+      case "logwatch-shadow-report": {
+        const LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
+        return { ok: true, enabled: lwState.shadow ?? LWC.defaults.shadow, records: 64, patterns: 41, judged: 37, unknown: 4, agree: 31,
+          falseAlarms: 4, misses: 2, disagreements: 6, agreement: 0.838, models: ["Qwen3-1.7B-Q8_0.gguf"], since: T0 - 6 * 86400,
+          examples: { falseAlarms: [{ pattern: "avahi-daemon.service: Invalid response packet from host #.#.#.#.", verdict: "flare", reason: "network <i>errors</i> on the LAN",
+            rules: "quiet", mutedBy: "avahi", byYou: false, ts: T0 - 7200 }],
+            misses: [{ pattern: "kea-dhcp#-server.service: Failed to start Kea DHCPv# Server.", verdict: "aurora", reason: "a one-off start failure",
+              rules: "flare", mutedBy: null, byYou: false, ts: T0 - 1500 }] } };
+      }
       case "logwatch-mute-remove": lwMutes = lwMutes.filter(m => m.id !== rest[0]); return { ok: true, dirty: false };
       case "logwatch-mute-disable": lwOff = [...new Set([...lwOff, rest[0]])]; return { ok: true, dirty: false };
       case "logwatch-mute-enable": lwOff = lwOff.filter(x => x !== rest[0]); return { ok: true, dirty: false };

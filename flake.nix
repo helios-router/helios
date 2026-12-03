@@ -193,6 +193,8 @@
             [ "bad warm-up refused" (lib.any (x: !x.assertion && lib.hasInfix "warmup.count" x.message) badWarmup.assertions) ]
             [ "mute button url" (lib.hasSuffix ":9090/photosphere#mutes/" env.MUTE_URL) ]
             [ "severe and watch lists" (env ? SEVERE_FILE && env ? WATCH_FILE && !(env ? NOISE_FILE)) ]
+            [ "shadow mode on by default, off from state.json" (env.SHADOW == "on" && env ? MODEL_NAME
+              && (withLw { shadow = false; }).systemd.services.logwatch.environment.SHADOW == "off") ]
             [ "helios-ctl gets the catalog" (conf.logwatch.mutes.defaults == mutes.catalog.defaults) ]
           ];
           failed = map builtins.head (builtins.filter (x: !(builtins.elemAt x 1)) checks);

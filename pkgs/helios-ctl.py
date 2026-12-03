@@ -2552,7 +2552,7 @@ def cmd_logwatch_set(a):
         elif k == "memoryMB":
             if v is not None:
                 num(k, 512, 262144, v)
-        elif k in ("keepLoaded", "verdicts"):
+        elif k in ("keepLoaded", "verdicts", "shadow"):
             if not isinstance(v, bool):
                 fail(f"{k} must be true or false")
         elif k == "guard":
@@ -2982,6 +2982,76 @@ def cmd_logwatch_mute_default(a):
         return f"Log AI: default mute {a.id} {'on' if on else 'off'}"
     s, dirty = lw_mutes_update(change)
     out({**lw_mutes_view(s), "dirty": dirty})
+
+# ------------------------------------------------------- Log AI shadow mode
+# logwatch.sh records, per new pattern, the route the model would have picked (flare or
+# aurora) next to what the rules did, in worker/shadow.jsonl. Nothing routes by it: this
+# is the answer key for whether the model could be trusted to decide.
+def lw_shadow_records():
+    recs = []
+    try:
+        with open(os.path.join(LW_WORKER, "shadow.jsonl")) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue      # a torn line: skip it
+                if isinstance(r, dict) and isinstance(r.get("hash"), str) and isinstance(r.get("pattern"), str):
+                    recs.append(r)
+    except OSError:
+        pass                      # no shadow records yet
+    return recs
+
+
+def lw_shadow_report(recs, s, seen_states=None, examples=5):
+    """Compare the model's routes with what happened. Per pattern (its latest record):
+    false alarm: it said flare, but the pattern is muted now or the rules let it be
+    (judged quiet, or a mute matched); miss: it said aurora, but the line is severe or
+    went to Flare and is still unmuted. Unknown routes don't count either way."""
+    if seen_states is None:
+        seen_states = {r[1]: r[3] for r in lw_read_tsv(os.path.join(LW_WORKER, "seen.tsv")) if len(r) >= 4}
+    mutes = lw_effective_mutes(s)
+    user_ids = {m["id"] for m in lw_user_mutes(s)[0]}
+    latest = {}
+    for r in recs:
+        latest[r["hash"]] = r
+    res = {"records": len(recs), "patterns": len(latest), "judged": 0, "unknown": 0, "agree": 0,
+           "falseAlarms": 0, "misses": 0, "models": sorted({str(r.get("model") or "unknown") for r in recs}),
+           "since": min((r["ts"] for r in recs if isinstance(r.get("ts"), int)), default=None),
+           "examples": {"falseAlarms": [], "misses": []}}
+    for r in sorted(latest.values(), key=lambda r: -(r["ts"] if isinstance(r.get("ts"), int) else 0)):
+        verdict = r.get("verdict")
+        if verdict not in ("flare", "aurora"):
+            res["unknown"] += 1
+            continue
+        res["judged"] += 1
+        unit, sep, message = r["pattern"].partition(": ")
+        if not sep:
+            unit, message = "", r["pattern"]
+        mute = next((m["id"] for m in mutes if lw_mute_matches(m, unit, message)), None)
+        state = seen_states.get(r["hash"]) or {"warm-up": "warm"}.get(r.get("rules"), r.get("rules"))
+        flared = state == "flare" or lw_severe(r["pattern"])
+        row = {"pattern": r["pattern"], "verdict": verdict, "reason": _clip(r.get("reason") or "", 120),
+               "rules": state, "mutedBy": mute, "byYou": mute in user_ids, "ts": r.get("ts")}
+        if verdict == "flare" and (mute or state == "quiet"):
+            kind = "falseAlarms"
+        elif verdict == "aurora" and flared and not mute:
+            kind = "misses"
+        else:
+            res["agree"] += 1
+            continue
+        res[kind] += 1
+        if len(res["examples"][kind]) < examples:
+            res["examples"][kind].append(row)
+    res["disagreements"] = res["falseAlarms"] + res["misses"]
+    res["agreement"] = round(res["agree"] / res["judged"], 3) if res["judged"] else None
+    return res
+
+
+def cmd_logwatch_shadow_report(a):
+    s = load_state()
+    out({"ok": True, "enabled": bool(lw_settings(s).get("shadow", True)), **lw_shadow_report(lw_shadow_records(), s)})
+
 
 
 def cmd_logwatch_model_get(a):
@@ -7425,7 +7495,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"logwatch-mutes", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
+NO_GIT = {"logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
 
 
 def main():
@@ -7579,6 +7649,7 @@ def main():
     x = sub.add_parser("logwatch-mute-remove")
     x.add_argument("id")
     x.set_defaults(fn=cmd_logwatch_mute_remove)
+    sub.add_parser("logwatch-shadow-report").set_defaults(fn=cmd_logwatch_shadow_report)
     for nm in ("logwatch-mute-disable", "logwatch-mute-enable"):
         x = sub.add_parser(nm)
         x.add_argument("id")

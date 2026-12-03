@@ -68,12 +68,14 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
-- Flare mutes: silence a noisy log line without waiting for a HeliOS update. Every
+- Mutes: silence a noisy log line without waiting for a HeliOS update. Every
   Log AI alert on Flare (and its first-time note on Aurora) has a **Mute** button.
-  It opens Photosphere → System → Flare mutes with the line filled in; after the
+  It opens the new Photosphere page System → Mutes with the line filled in; after the
   admin sign-in, one tap on Mute and a confirm. A mute drops the line or sends it to
-  Aurora instead, from Log AI's next check, with no Apply. The page lists recent
-  alerts, your mutes (with Unmute) and the built-in ones, which you can switch off.
+  Aurora instead, from Log AI's next check, with no Apply. The page has one table of
+  every mute, built-in and yours, with how often and when each last matched, a
+  filter and search, Remove for yours and a switch for the built-in ones, plus the
+  recent alerts.
   `helios-ctl logwatch-mutes`, `logwatch-mute-add`, `logwatch-mute-remove`,
   `logwatch-mute-disable` and `logwatch-mute-enable` do the same from a shell.
   Severe lines (kernel oops, panic or BUG, out-of-memory kills, disk and filesystem
@@ -84,6 +86,11 @@ track `main` through the flake, and the commit hash is the version.
   kernel boot and timing notices (hrtimer, perf, workqueue, `regulatory.db`,
   overlayfs, CPU bug with SMT, unknown command line parameters). The executable
   unit-file notice from systemd is now really skipped (the old rule never matched).
+- Log AI shadow mode: in the call it already makes, the model also says for each new
+  warning whether it would send it to Flare or Aurora, with a reason. It's only
+  recorded, never acted on; the Mutes page (and `helios-ctl logwatch-shadow-report`)
+  compares its answers with what you muted and what went to Flare: agreement, false
+  alarms, misses and examples. Switch it off under Advanced → AI log triage.
 - Log AI verdicts: after every check, Log AI posts a short low-priority note to a
   new admin-only Solar Wind topic, `photon` (`helios.solarWind.topics.logwatch`):
   what the model made of the new warnings ("nothing unusual", "3 new patterns,
@@ -190,6 +197,8 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Log AI: a model answer that isn't JSON no longer stops the check (it read as "no
+  alert" before reaching the summary, then the run failed).
 - Log AI no longer reports `helios-admin@… Failed with result 'exit-code'`
   when a Photosphere request ends early, for example when you close the page or
   the sign-in ends while a request is running. The admin service crashed because

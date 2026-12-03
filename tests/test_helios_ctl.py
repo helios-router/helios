@@ -3151,6 +3151,41 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual((f_["severe"], f_["suggestion"]), (True, None))
         self.assertIn("16-character", self.helios("logwatch-mutes", "--patterns", "$(reboot)", ok=False)["error"])
 
+    def test_logwatch_shadow_report(self):
+        worker = os.path.join(self.tmp, "worker")
+        os.makedirs(worker)
+        self.env["STATE_DIR"] = self.tmp
+        self.assertEqual(self.helios("logwatch-shadow-report")["judged"], 0)
+        self.helios("logwatch-mute-add", json.dumps({"unit": "kernel", "message": "fan# speed [a-z]+ low"}))
+        rec = lambda h, pat, verdict, rules, ts=1000: {"ts": ts, "hash": h * 16, "unit": pat.split(": ")[0], "pattern": pat,
+                                                      "count": 1, "verdict": verdict, "reason": "r-" + h, "rules": rules, "model": "m.gguf"}
+        recs = [
+            rec("a", "kernel: fan# speed very low", "flare", "warm-up"),           # false alarm: you muted it since
+            rec("b", "foo.service: quiet thing", "flare", "quiet"),               # false alarm: the rules let it be
+            rec("c", "foo.service: Failed to start bar", "aurora", "warm-up"),    # miss: it went to Flare (seen.tsv), unmuted
+            rec("d", "kernel: Out of memory: Killed process # (x)", "aurora", "flare"),   # miss: severe
+            rec("e", "foo.service: went to flare", "flare", "flare"),             # agree
+            rec("f", "foo.service: stays quiet", "aurora", "quiet"),              # agree
+            rec("g", "foo.service: unanswered", "unknown", "quiet"),              # unknown
+            rec("h", "foo.service: first said flare", "flare", "warm-up", 900),   # superseded by the next record
+            rec("h", "foo.service: first said flare", "aurora", "warm-up", 1100), # agree (not flared)
+        ]
+        write_file(os.path.join(worker, "shadow.jsonl"), "".join(json.dumps(r) + "\n" for r in recs) + "{torn\n")
+        write_file(os.path.join(worker, "seen.tsv"), f"1000\t{'c' * 16}\twatch\tflare\t1\t1\t1\t1\t1\tfoo.service: Failed to start bar\t\n")
+        r = self.helios("logwatch-shadow-report")
+        self.assertEqual({k: r[k] for k in ("records", "patterns", "judged", "unknown", "agree", "falseAlarms", "misses", "disagreements", "agreement")},
+                         {"records": 9, "patterns": 8, "judged": 7, "unknown": 1, "agree": 3, "falseAlarms": 2, "misses": 2,
+                          "disagreements": 4, "agreement": round(3 / 7, 3)})
+        self.assertEqual((r["models"], r["since"], r["enabled"]), (["m.gguf"], 900, True))
+        fa = {x["pattern"]: x for x in r["examples"]["falseAlarms"]}
+        self.assertTrue(fa["kernel: fan# speed very low"]["byYou"])
+        self.assertIsNone(fa["foo.service: quiet thing"]["mutedBy"])
+        self.assertEqual(sorted(x["pattern"] for x in r["examples"]["misses"]),
+                         ["foo.service: Failed to start bar", "kernel: Out of memory: Killed process # (x)"])
+        self.assertIn("shadow must be true or false", self.helios("logwatch-set", json.dumps({"shadow": "yes"}), ok=False)["error"])
+        self.helios("logwatch-set", json.dumps({"shadow": False}))
+        self.assertFalse(self.helios("logwatch-shadow-report")["enabled"])
+
     def test_logwatch_warmup_settings_and_reset_keeps_mutes(self):
         self.helios("logwatch-mute-add", json.dumps({"message": "Wireguard handshake did not complete"}))
         self.assertIn("warmup.count must be a whole number from 2 to 1000",
@@ -3346,6 +3381,7 @@ class LogwatchScript(unittest.TestCase):
         self.prompts = []
         self.pushes = []
         self.verdict = {"alert": True, "severity": "high", "summary": "adguardhome.service: something broke"}
+        self.requests = []
         prompts, pushes, test = self.prompts, self.pushes, self
 
         class LLM(BaseHTTPRequestHandler):
@@ -3360,9 +3396,12 @@ class LogwatchScript(unittest.TestCase):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                prompts.append(json.loads(body)["messages"][1]["content"])
+                req = json.loads(body)
+                prompts.append(req["messages"][1]["content"])
+                test.requests.append(req)
                 verdict = test.verdict
-                out = json.dumps({"choices": [{"message": {"content": json.dumps(verdict)}}]}).encode()
+                content = verdict if isinstance(verdict, str) else json.dumps(verdict)
+                out = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(out)))
@@ -3521,6 +3560,56 @@ class LogwatchScript(unittest.TestCase):
         self.assertEqual(len(self.prompts), 1)                    # avahi reached the model
         self.assertIn("avahi-daemon.service: Invalid response packet.", self.prompts[0])
         self.assertNotIn("fan", self.prompts[0])
+
+    # ------------------------------------------------------------ shadow mode
+    def shadow(self):
+        try:
+            return [json.loads(l) for l in read_file(os.path.join(self.tmp, "shadow.jsonl")).splitlines()]
+        except OSError:
+            return []
+
+    def test_shadow_records_the_models_route_per_pattern(self):
+        self.verdict = {**self.verdict, "routes": [{"n": 2, "route": "flare", "why": "kea\nkeeps failing"},
+                                                   {"n": 1, "route": "aurora", "why": "one-off upstream hiccup"}]}
+        r = self.run_logwatch(journal(ADGUARD_ERROR), *[journal("kea-dhcp4: lease db write failed")] * 2, MODEL_NAME="Qwen3-1.7B-Q8_0.gguf")
+        req = self.requests[0]
+        self.assertIn("routes", req["response_format"]["json_schema"]["schema"]["required"])
+        self.assertIn('Each line is "N. COUNT unit: message"', req["messages"][0]["content"])
+        self.assertEqual(req["max_tokens"], 200 + 40 * 2)
+        lines = self.prompts[0].splitlines()[1:]
+        self.assertEqual([l.split(" ", 2)[:2] for l in lines], [["1.", "2"], ["2.", "1"]])     # numbered, most first
+        recs = self.shadow()
+        self.assertEqual(len(recs), 2)
+        kea, ag = recs
+        self.assertEqual(set(kea), {"ts", "hash", "unit", "pattern", "count", "verdict", "reason", "rules", "model"})
+        self.assertEqual((kea["unit"], kea["pattern"], kea["count"], kea["verdict"], kea["rules"], kea["model"]),
+                         ("adguardhome.service", "adguardhome.service: kea-dhcp#: lease db write failed", 2, "aurora", "warm-up", "Qwen3-1.7B-Q8_0.gguf"))
+        self.assertEqual(kea["reason"], "one-off upstream hiccup")
+        self.assertEqual((ag["verdict"], ag["reason"]), ("flare", "kea keeps failing"))   # control characters out
+        self.assertRegex(kea["hash"], r"^[0-9a-f]{16}$")
+        self.assertIn("new log warning", r.stderr)          # routing unchanged: the batch verdict, warm-up
+
+    def test_shadow_unparsable_answers_are_unknown(self):
+        for content in ("not json at all", json.dumps({**self.verdict, "routes": "flare"}),
+                        json.dumps({**self.verdict, "routes": [{"n": 1, "route": "panic", "why": 3}, "x"]})):
+            self.verdict = content
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.tmp, "seen.tsv"))      # so the line is new again
+            self.run_logwatch(journal(ADGUARD_ERROR))
+            self.assertEqual((self.shadow()[-1]["verdict"], self.shadow()[-1]["reason"]), ("unknown", ""), content)
+        self.assertEqual(self.last_run()["alert"], True)   # a bad route list doesn't touch the verdict
+
+    def test_shadow_off_and_capped(self):
+        self.run_logwatch(journal(ADGUARD_ERROR), SHADOW="off")
+        self.assertEqual(self.shadow(), [])
+        self.assertNotIn("routes", self.requests[0]["response_format"]["json_schema"]["schema"]["properties"])
+        self.assertEqual(self.requests[0]["max_tokens"], 200)
+        self.assertRegex(self.prompts[0].splitlines()[1], r"^ +1 adguardhome")
+        write_file(os.path.join(self.tmp, "shadow.jsonl"), '{"old": 1}\n' * 5000)
+        self.run_logwatch(journal("something new went wrong"))
+        recs = read_file(os.path.join(self.tmp, "shadow.jsonl")).splitlines()
+        self.assertEqual(len(recs), 5000)
+        self.assertIn("something new went wrong", recs[-1])
 
     def test_flare_has_a_mute_button_and_no_credential(self):
         creds = os.path.join(self.tmp, "creds")

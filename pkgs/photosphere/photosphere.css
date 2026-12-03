@@ -544,3 +544,8 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .mute-message { display: block; margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
 .mute-form { margin-top: 8px; display: grid; gap: 8px; }
 .mute-form .inline-fields input { width: 100%; }
+.mutes-table td { vertical-align: top; }
+.mutes-table .mute-message { margin: 0; min-width: 14em; }
+.shadow-stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 4px 0 8px; }
+.shadow-stats div { display: flex; flex-direction: column; }
+.shadow-stats strong { font-size: 20px; }
