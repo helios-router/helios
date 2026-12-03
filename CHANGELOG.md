@@ -150,6 +150,16 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- A Cockpit sign-in ended at the admin session maximum
+  (`helios.admin.session.maxMinutes`) no longer raises an urgent alert. The limit
+  killed the sign-in outright, systemd marked its `cockpit-session@` unit failed,
+  and Log AI reported that as a crashing service. Sessions now get a clean
+  sign-out first (SIGTERM, then SIGKILL only if anything is left after 10 s), and
+  a kill at the limit isn't counted as a failure. The session still ends at the
+  maximum.
+- Cockpit sign-ins no longer log `pam_access … access denied` every time. That was
+  the rescue-port rule (skip the code on the physical rescue port) not matching,
+  as expected; it now stays quiet. Who can sign in, and how, is unchanged.
 - UPnP (miniupnpd) no longer fails its first start, and raises no false alert,
   when udev is slow to hand over the LAN VLANs at boot. networkd only sets up a
   link after udev has processed it, which on a busy machine took up to 110 s, so
