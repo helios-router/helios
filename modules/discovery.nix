@@ -37,7 +37,14 @@ let
   # "custom" uses customPath; "site" keeps site.nix's helios.logwatch.model.
   modelPath = if preset != null then "/var/lib/llm/${preset.file}"
     else if st.model == "custom" && st.customPath != null then st.customPath else lw.model;
-  memoryMB = if st.memoryMB != null then st.memoryMB else if preset != null then preset.ramMB else 2560;
+  # A GPU backend needs more of the router's RAM than the model's own estimate (ramMB:
+  # file + KV cache): the GPU driver and its shader compiler, and the weights held in
+  # memory while they're uploaded. Measured on an 8 GB, 4-core router with an Intel GPU
+  # (i915, Vulkan): 3.7 GB peak for the small preset's 2.5 GB. It's a ceiling, not a
+  # reservation: a discrete GPU keeps the weights in its own memory and uses less.
+  gpuOverheadMB = if local && backend != "cpu" then 1536 else 0;
+  memoryMB = if st.memoryMB != null then st.memoryMB
+    else (if preset != null then preset.ramMB else 2560) + gpuOverheadMB;
   llmUrl = if local then "http://127.0.0.1:8090" else lw.remoteUrl;
   ctl = "${cfg.internal.helios-ctl}/bin/helios-ctl";
 
