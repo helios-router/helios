@@ -169,7 +169,7 @@ track `main` through the flake, and the commit hash is the version.
   `sudo systemctl start logwatch`.
 - Log AI's first run on an 8 GB router with an Intel GPU was killed by
   systemd-oomd, and the guard then paused triage for 6 hours. With a GPU,
-  llama.cpp now runs with `--no-mmap`: before, an integrated GPU (which uses
+  llama.cpp now runs with `--load-mode none` (no mmap): before, an integrated GPU (which uses
   system RAM) held the model twice, ~4 GB for the default. The memory limits
   start above the model's estimated need instead of 10% under it. The guard
   reads the system services' pressure (`system.slice`), not the whole

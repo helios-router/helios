@@ -114,7 +114,8 @@ let
       ${lib.optionalString (backend == "cuda") ''
         devices+=(--device nvidia.com/gpu=all)
       ''}
-      # With a GPU, --no-mmap: the weights live only in the GPU's buffers. Mapped, the
+      # With a GPU, --load-mode none (no mmap; this llama.cpp has no --no-mmap, and
+      # rejects it): the weights live only in the GPU's buffers. Mapped (auto), the
       # file stayed in memory as well, and on an integrated GPU (which uses system RAM)
       # that held the model twice: ~4 GB for the 1.8 GB default, over its cap.
       exec podman run --rm --replace --name helios-llama --pull=never \
@@ -122,7 +123,7 @@ let
         --security-opt=no-new-privileges --user "$(id -u llm):$(id -g llm)" \
         "''${devices[@]}" --volume ${lib.escapeShellArg "${modelPath}:/model.gguf:ro"} \
         ${llamaImage} --model /model.gguf --host 127.0.0.1 --port 8090 \
-        --jinja -c 4096 -t ${toString st.threads} --parallel 1 ${lib.optionalString (backend != "cpu") "-ngl 99 --no-mmap"}
+        --jinja -c 4096 -t ${toString st.threads} --parallel 1 ${lib.optionalString (backend != "cpu") "-ngl 99 --load-mode none"}
     '';
   };
   runLogwatch = pkgs.writeShellApplication {
