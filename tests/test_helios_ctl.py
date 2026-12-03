@@ -3326,15 +3326,6 @@ class LogwatchFilter(unittest.TestCase):
     def test_priority_crit_and_worse_always_kept(self):
         self.assertEqual(len(self.kept(journal("[info] all good", prio=2))), 1)
 
-    def test_adguard_client_hangups_dropped(self):
-        hangups = [ADGUARD_CLIENT_RESET]
-        for verb, err in (("writing", "write tcp [2001:db8::1]:53->[2001:db8::2]:40000: write: broken pipe"),
-                          ("reading", "reading len: read tcp 192.0.2.1:53->192.0.2.50:40001: i/o timeout"),
-                          ("reading", "reading len: EOF"), ("reading", "reading len: unexpected EOF")):
-            hangups.append('2026/12/03 10:15:44.5 [error] dnsproxy: %s msg proto=tcp err="%s"' % (verb, err))
-        for unit in ("adguardhome.service", "adguardhome-family.service", "adguardhome-kids.service"):
-            self.assertEqual(self.kept(*(journal(m, unit=unit) for m in hangups)), [], unit)
-
     def test_real_adguard_errors_still_kept(self):
         for msg in (ADGUARD_UPSTREAM_TIMEOUT, ADGUARD_ERROR,
                     '2026/12/03 10:15:45.1 [error] dnsproxy: reading msg proto=tcp err="tls: bad certificate"',
@@ -3564,13 +3555,35 @@ class LogwatchScript(unittest.TestCase):
         self.assertEqual(self.prompts, [])
         self.assertNotIn("log warning", r.stderr)
 
-    def test_adguard_upstream_error_flares(self):
+    def test_adguard_client_hangups_muted_by_default(self):
+        # The built-in mute adguard-client-hangup, for every AdGuard instance
+        hangups = [ADGUARD_CLIENT_RESET]
+        for verb, err in (("writing", "write tcp [2001:db8::1]:53->[2001:db8::2]:40000: write: broken pipe"),
+                          ("reading", "reading len: read tcp 192.0.2.1:53->192.0.2.50:40001: i/o timeout"),
+                          ("reading", "reading len: EOF"), ("reading", "reading len: unexpected EOF")):
+            hangups.append('2026/12/03 10:15:44.5 [error] dnsproxy: %s msg proto=tcp err="%s"' % (verb, err))
+        for unit in ("adguardhome.service", "adguardhome-family.service", "adguardhome-kids2.service"):
+            self.run_logwatch(*(journal(m, unit=unit) for m in hangups))
+            self.assertEqual(self.prompts, [], unit)
+            self.assertEqual(self.last_run()["muted"], len(hangups), unit)
+
+    def test_real_adguard_errors_not_muted(self):
+        msgs = (ADGUARD_UPSTREAM_TIMEOUT, ADGUARD_ERROR,
+                '2026/12/03 10:15:45.1 [error] dnsproxy: reading msg proto=tcp err="tls: bad certificate"',
+                "2026/12/03 10:15:45.2 [error] parsing config: yaml: line 3: mapping values are not allowed")
+        self.run_logwatch(*(journal(m, unit="adguardhome-family.service") for m in msgs),
+                          journal(ADGUARD_CLIENT_RESET, unit="otherdns.service"))
+        self.assertEqual(self.last_run()["muted"], 0)
+        for text in ("failed to exchange", "updating filter", "bad certificate", "parsing config", "otherdns.service: "):
+            self.assertIn(text, self.prompts[0])
+
+    def test_adguard_upstream_error_warms_up(self):
         r = self.run_logwatch(journal(ADGUARD_CLIENT_RESET, unit="adguardhome-family.service"),
                               journal(ADGUARD_UPSTREAM_TIMEOUT, unit="adguardhome-family.service"))
         self.assertEqual(len(self.prompts), 1)
         self.assertIn("failed to exchange", self.prompts[0])
         self.assertNotIn("reading msg", self.prompts[0])
-        self.assertIn("high log warning", r.stderr)
+        self.assertIn("new log warning", r.stderr)                     # Aurora first
 
 
 if __name__ == "__main__":

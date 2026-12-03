@@ -60,7 +60,7 @@
       "reason": "mDNS chatter: name conflicts and invalid packets from devices on the LAN." },
     { "id": "systemd-executable-unit", "unit": "init\\.scope|systemd", "message": "Configuration file .* is marked executable", "action": "ignore",
       "reason": "A unit file with an executable bit; systemd carries on and says so." },
-    { "id": "adguard-client-hangup", "unit": "adguardhome(-[A-Za-z#_-]+)?(\\.service)?",
+    { "id": "adguard-client-hangup", "unit": "adguardhome(-[A-Za-z#_.-]+)?(\\.service)?",
       "message": "dnsproxy: (reading|writing) msg.*err=.*(connection reset by peer|broken pipe|i/o timeout|EOF)", "action": "ignore",
       "reason": "A device closed its DNS-over-TCP connection to AdGuard Home; the device's doing, not the router's." },
     { "id": "heliopause-knock", "message": "heliopause-knock: ", "action": "aurora",
