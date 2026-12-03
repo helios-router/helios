@@ -68,6 +68,14 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Log AI verdicts: after every check, Log AI posts a short low-priority note to a
+  new admin-only Solar Wind topic, `photon` (`helios.solarWind.topics.logwatch`):
+  what the model made of the new warnings ("nothing unusual", "3 new patterns,
+  likely harmless"), or one line when a check was skipped (busy-router pause, no
+  model yet) or failed. Same access as `corona`; not listed on the Notifications
+  page. Flare and aurora alerts are unchanged. On by default; turn it off under
+  Advanced → AI log triage → "Send each run's verdict". Subscribe to `photon` on
+  your own phone to read it.
 - Passkey sign-in: your own name for the sign-in page (Let's Encrypt, nothing to
   install) is set in Photosphere → Advanced → Passkey sign-in: name, DNS provider
   (Cloudflare or deSEC) and optional e-mail, applied with the usual confirm or
@@ -148,8 +156,40 @@ track `main` through the flake, and the commit hash is the version.
 - One installer image: the netinstall image is gone. The offline image installs with
   no network as before and, when it finds internet, offers to download updates
   (newest HeliOS and NixOS) during the install.
+- Heliopause's trap no longer sends a critical Flare when a device on a
+  non-admin network tries the router's web ports once, such as a tablet app's
+  connectivity check on port 80. A lone hit on 80, 443 or an AdGuard or DNS web
+  port is now a "knock": still dropped, and sent to the informational Aurora
+  topic ("notable log events") instead of Flare. Admin ports (SSH, Cockpit,
+  Telnet and the rest) still raise a critical Flare at once, and so does a
+  device that tries a third distinct trapped port within the hour or more than
+  ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Log AI no longer reports `helios-admin@… Failed with result 'exit-code'`
+  when a Photosphere request ends early, for example when you close the page or
+  the sign-in ends while a request is running. The admin service crashed because
+  there was no one left to answer. It now notes that the caller went away and
+  ends normally. Refusals are still logged as warnings, and real errors still
+  fail the service.
+- Flare no longer sends "high log warning" alerts for AdGuard Home's routine
+  info lines, such as "filtering: updated filter" after a blocklist update.
+  Podman files every line a container writes to stderr as an error, so Log AI
+  saw AdGuard's `[info]` lines as errors. Log AI now goes by the level a message
+  names itself (`[info]`, `[debug]`, `level=info`, ...) and skips info and debug
+  lines, unless they still report a problem ("failed", "error") once phrases
+  such as "no errors" or "0 errors" are set aside. Real errors (`[error]`,
+  critical priority, failures) still alert.
+- Flare no longer alerts when a device drops its DNS-over-TCP connection to
+  AdGuard Home ("DNS connection reset by peer"). AdGuard tags a client hanging up
+  (`dnsproxy: reading msg` / `writing msg` with "connection reset by peer",
+  "broken pipe", "i/o timeout" or "EOF") as an error. Log AI now skips these
+  lines for every AdGuard instance. Upstream failures and config or filter errors
+  still alert.
+- WAN: a DHCP lease that carries a hostname no longer raises a Flare about
+  `systemd-networkd: Could not set hostname: Access denied`. networkd tried to
+  rename the router to the name the ISP sent, which is refused. The WAN now
+  ignores hostnames from DHCP (IPv4 and IPv6); the router keeps its HeliOS name.
 - A Cockpit sign-in ended at the admin session maximum
   (`helios.admin.session.maxMinutes`) no longer raises an urgent alert. The limit
   killed the sign-in outright, systemd marked its `cockpit-session@` unit failed,
@@ -174,6 +214,11 @@ track `main` through the flake, and the commit hash is the version.
   fell back to Cockpit's administrative access, and the session's maximum length
   stopped applying to it. Sign-ins now carry on through an update, and so does
   Cockpit's other per-connection unit, `cockpit-wsinstance-https-factory@`.
+- QoS: changing QoS settings (or anything else that restarts SQM) no longer
+  raises a Flare about `systemd-udevd: Could not set Alias=, MACAddress=...` for
+  `ifb4wan`. udev applied its default network settings to the download-shaping
+  IFB device, which can't take them. IFB devices now get their own udev link
+  file that leaves them alone.
 - UPnP (miniupnpd) no longer fails its first start, and raises no false alert,
   when udev is slow to hand over the LAN VLANs at boot. networkd only sets up a
   link after udev has processed it, which on a busy machine took up to 110 s, so

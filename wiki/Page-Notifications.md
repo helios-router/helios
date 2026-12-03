@@ -4,15 +4,16 @@ The Notifications section (System tab) sets up and tests push notifications from
 
 Related pages: [Overview](Page-Overview), [Hardware](Page-Hardware) (UPS alerts).
 
-## Two topics
+## Topics
 
-Messages go to one of two topics. Subscribe to both on your phone.
+Messages go to one of these topics. Subscribe to flare and aurora on your phone; the admin-only ones on your own phone only.
 
 | Topic | Name (default) | Used for |
 | --- | --- | --- |
 | Flare | `flare` | Urgent things: a service that stopped or stays down, critical log events, new serious security findings, UPS trouble. Sent at high priority. |
 | Aurora | `aurora` | Information: internet is back, a service recovered, a reboot is needed or about to happen, AI log summaries, a finished security scan, normal UPS events. Sent at default priority. |
 | Corona | `corona` | Admin only: the passkey sign-in page's one-time codes, and an alert each time someone asks for one (which means the admin password was used). Sent at high priority. Subscribe on your own phone only; it isn't listed on this page. |
+| Photon | `photon` | Admin only, optional: Log AI's own verdict after every check ("nothing unusual", "3 new patterns: sshd noisy, likely harmless"), or one line when a check was skipped (busy-router pause, model not downloaded yet) or failed. Sent at low priority, so the phone doesn't ping. Same access as corona; not listed on this page. Turn it off under Advanced → AI log triage → "Send each run's verdict". |
 
 The topic names can be changed in the site configuration (`helios.solarWind.topics`). The page shows the real names.
 
@@ -27,6 +28,7 @@ If notifications are switched off in the site configuration, the tab shows one c
 The messages from the last 72 hours, newest first, up to 40, from both topics. Each row has a coloured pill (red flare, blue aurora), a title, the message (shortened after 220 characters) and how long ago it was sent. If there are none: "Nothing sent yet. Use Send test to try it."
 
 The server only keeps messages for 72 hours.
+
 
 ### Notifications
 
@@ -72,8 +74,10 @@ The card also shows the server address (with **Copy**), the username, and the pa
 | UPS: back on mains, communication restored | aurora |
 | Weekly security scan finds new critical or high findings | flare |
 | Weekly security scan finishes with only lower findings | aurora |
-| AI log triage: critical log events (including repeated hits of the router's admin-port trap and every successful SSH login), warnings it summarises | flare or aurora |
+| AI log triage: critical log events (including the router's trap: any try on an admin port, a third distinct trapped port, or repeated web-port tries from one device; and every successful SSH login), warnings it summarises | flare or aurora |
+| Router trap knock: a single try on the router's web ports (80, 443, an AdGuard or DNS web port) from a network without admin access, such as a tablet app checking its connection ("notable log events"; the try was dropped) | aurora |
 | AI log triage paused or resumed because the router was busy | aurora |
+| AI log triage: the model's verdict on every check, or why a check was skipped or failed | photon (low priority) |
 
 The log-based alerts need the optional log watcher service to be on (Advanced tab, Services). The other alerts need only notifications to be on.
 

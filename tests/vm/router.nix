@@ -20,6 +20,8 @@ let common = import ./common.nix; in
       imports = [ (common.router self) ];
       helios.dns.networkTiers = { iot = "lab"; trusted = "public"; };
       helios.state = lib.mkOverride 40 ((builtins.fromJSON (builtins.readFile ../../templates/state.json)) // {
+        # Generous rates: SQM (and its ifb4wan) runs without slowing the tests.
+        qos = { enabled = true; down = "1gbit"; up = "1gbit"; };
         dnsTiers = {
           lab = { label = "Lab"; resolver = "adguard"; slot = 1; };
           public = { label = "Public"; resolver = "quad9"; slot = 2; };
@@ -108,6 +110,19 @@ let common = import ./common.nix; in
         assert ran in ("", "0"), f"helios-unit-failed ran for miniupnpd (started at {ran})"
         # ...and the old symptom never appears in miniupnpd's log
         router.fail("journalctl -b --no-pager -o cat -u miniupnpd.service | grep -Eqi 'is down|valid interface name'")
+
+    with subtest("WAN DHCP doesn't rename the router (ISP lease carries a hostname)"):
+        assert router.succeed("hostname").strip() == "router"
+        router.fail("journalctl -b --no-pager -o cat -u systemd-networkd.service | grep -qi 'could not set hostname'")
+
+    with subtest("SQM: ifb4wan comes up without udev link warnings, also on restart"):
+        router.wait_for_unit("helios-sqm.service")
+        router.succeed("tc qdisc show dev ifb4wan | grep -q cake")
+        # A QoS edit restarts helios-sqm, which deletes and re-adds ifb4wan
+        router.succeed("systemctl restart helios-sqm.service")
+        router.succeed("ip link show ifb4wan && udevadm settle")
+        router.succeed("udevadm info /sys/class/net/ifb4wan | grep -q 'ID_NET_LINK_FILE=.*10-ifb.link'")
+        router.fail("journalctl -b --no-pager -o cat -u systemd-udevd.service | grep -E 'ifb[0-9]*wan' | grep -Eqi 'could not set|failed to set'")
 
     with subtest("DHCP on trusted and iot"):
         trusted_ip = lease(trusted, "vlan20", "10.20.0")
@@ -202,6 +217,22 @@ let common = import ./common.nix; in
     with subtest("isolation: iot cannot reach trusted, trusted reaches iot"):
         trusted.succeed(f"ping -c 2 -W 2 {iot_ip}")
         iot.fail(f"ping -c 2 -W 2 {trusted_ip}")
+
+    with subtest("trap: a lone web-port hit is a knock, an admin port is critical"):
+        # Start clean: earlier subtests poked trapped ports from iot too
+        for s in ("trapped", "knocked", "knock_ports", "knock_two", "knock_rate", "knock_seen"):
+            router.succeed(f"nft flush set inet heliopause {s}")
+        trap = lambda kind, port: f"journalctl -k -o cat | grep -q 'heliopause-{kind}: .*SRC={iot_ip} .*DPT={port} '"
+        iot.fail("nc -z -w 2 10.40.0.1 80")
+        router.wait_until_succeeds(trap("knock", 80), timeout=10)
+        router.fail(trap("trap", 80))
+        # Logged at warning, where logwatch reads (it sends knocks to aurora, traps to flare)
+        router.succeed(f"journalctl -k -p warning -o cat | grep -q 'heliopause-knock: .*SRC={iot_ip} .*DPT=80 '")
+        router.fail(f"nft list set inet heliopause trapped | grep -qF {iot_ip}")
+        iot.fail("nc -z -w 2 10.40.0.1 22")
+        router.wait_until_succeeds(trap("trap", 22), timeout=10)
+        router.succeed(f"journalctl -k -p warning -o cat | grep -q 'heliopause-trap: .*SRC={iot_ip} .*DPT=22 '")
+        router.succeed(f"nft list set inet heliopause trapped | grep -qF {iot_ip}")
 
     with subtest("admin access: SSH from trusted only"):
         router.wait_for_unit("sshd.service")

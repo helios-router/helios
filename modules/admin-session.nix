@@ -70,8 +70,17 @@ let
     import json, os, pwd, socket, struct, subprocess, sys, syslog
     ${sessionOf}
     sock = socket.socket(fileno=0)
+    # Exits 0 for every expected outcome (answered, refused, caller gone), so the
+    # unit only fails on a real error (a traceback in its journal)
+    def gone(why):
+        # The caller ended first (page closed, sign-in ended): nobody to answer
+        syslog.syslog(syslog.LOG_INFO, f"caller went away: {why}")
+        sys.exit(0)
     def reply(code, out="", err=""):
-        sock.sendall(json.dumps({"code": code, "stdout": out, "stderr": err}).encode())
+        try:
+            sock.sendall(json.dumps({"code": code, "stdout": out, "stderr": err}).encode())
+        except (BrokenPipeError, ConnectionResetError) as e:
+            gone(f"no one to answer ({e.strerror})")
         sys.exit(0)
     def refuse(why):
         syslog.syslog(syslog.LOG_WARNING, f"refused: {why}")
@@ -79,20 +88,32 @@ let
     pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     # Read the request first: closing with it unread resets the connection, and the
     # caller would never see the refusal
-    data = b"".join(iter(lambda: sock.recv(65536), b""))
+    try:
+        data = b"".join(iter(lambda: sock.recv(65536), b""))
+    except ConnectionResetError:
+        gone("connection reset")
     try:
         admin = pwd.getpwnam("${s.user}").pw_uid
     except KeyError:
         refuse("no admin account")
     if uid != admin:
         refuse(f"uid {uid} is not the admin account")
-    session, age = cockpit_session(pid)
+    try:
+        session, age = cockpit_session(pid)
+    except (FileNotFoundError, ProcessLookupError):
+        # A process on the way up ended mid-check: no proof of a sign-in
+        if not os.path.exists(f"/proc/{pid}"):
+            gone("ended before it could be checked")
+        session = None
     if session is None:
         refuse("not signed in to Cockpit")
     if age >= ${toString maxSeconds}:
         refuse("the sign-in has expired")
     header, _, stdin = data.partition(b"\n")
-    args = json.loads(header).get("args")
+    try:
+        args = json.loads(header).get("args")
+    except (ValueError, AttributeError):
+        args = None
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
         refuse("bad request")
     syslog.syslog(f"helios-ctl {args[0] if args else '''} for Cockpit session {session}")

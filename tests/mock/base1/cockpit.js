@@ -1055,7 +1055,7 @@
       case "history": return { ok: true, commits, generations: [43, 42, 41, 40, 39, 38].map((g, i) => ({ gen: g, date: new Date((now0 - i * 86400 * 0.9 - 3000) * 1000).toISOString().slice(0, 16).replace("T", " "), current: i === 0 })),
         backup: { time: now0 - 3600 * 20, changed: true, pushed: true }, outages: outages.slice().reverse() };
       case "notify-info": return { ok: true, enabled: true, exposure: "proxy", url: "https://alerts.example.com",
-        topics: { flare: "flare", aurora: "aurora" }, user: phone.user, password: rest.includes("--reveal") ? phone.password : null, configured: true };
+        topics: { flare: "flare", aurora: "aurora", logwatch: "photon" }, user: phone.user, password: rest.includes("--reveal") ? phone.password : null, configured: true };
       case "notify-credentials": {
         const user = rest[rest.indexOf("--user") + 1] || "", pw = (stdin || "").replace(/[\r\n]+$/, "");
         if (!/^[a-z][a-z0-9_-]{2,31}$/.test(user)) return { ok: false, error: "Username must be 3-32 characters: lowercase letters, digits, - or _, starting with a letter" };
@@ -1072,6 +1072,7 @@
       case "notify-test": return { ok: true };
       case "notify-recent": return { ok: true, messages: [
         { kind: "aurora", time: t - 600, title: "Test from helios", message: "This is a test aurora notification from HeliOS.", priority: 3 },
+        { kind: "aurora", time: t - 3600 * 2, title: "helios: notable log events", message: "kernel: heliopause-knock: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=80", priority: 3 },
         { kind: "flare", time: t - 3600 * 3, title: "helios: critical log events", message: "kernel: heliopause-trap: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=22", priority: 5 },
         { kind: "aurora", time: t - 3600 * 6 + 187, title: "Internet is back", message: "helios: internet was down for 3m 7s (from 16:11).", priority: 3 },
         { kind: "aurora", time: t - 3600 * 20, title: "helios: medium log warning", message: "kea-dhcp4-server reported repeated DHCPDECLINE messages from one IoT device — likely an IP conflict.", priority: 3 },

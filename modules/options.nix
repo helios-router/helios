@@ -286,6 +286,7 @@ in
         flare = mkOption { type = types.str; default = "flare"; description = "Urgent topic: critical logs, trap hits, failures."; };
         aurora = mkOption { type = types.str; default = "aurora"; description = "Informational topic: internet back, AI log summaries, backups."; };
         admin = mkOption { type = types.str; default = "corona"; description = "Admin-only topic: sign-in codes and alerts from the passkey gate. Only the router (write) and the admin's phone login (read) have access; don't share that login with family phones."; };
+        logwatch = mkOption { type = types.str; default = "photon"; description = "Admin-only, low-priority topic: Log AI's own verdict after every run (\"nothing unusual\", \"3 new patterns, likely harmless\"), or a one-line status when a run fails or is skipped. Same access as the admin topic. Turn it off in Photosphere → Log AI (\"Send each run's verdict\")."; };
       };
     };
 

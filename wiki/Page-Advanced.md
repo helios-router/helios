@@ -171,6 +171,7 @@ Apply the change in Photosphere to switch images. The first run with a downloade
 | CPU limit (%) | 150 | 25 to 6400 (100% = one core) |
 | Memory cap (MB) | empty (what the model needs) | 512 and up |
 | Keep the model loaded | off | Faster checks but holds memory all the time; off loads it for each check. |
+| Send each run's verdict | on | After every check, a short low-priority message on the admin-only Log AI topic (`photon` by default): what the model made of the new warnings ("nothing unusual", "3 new patterns, likely harmless"), or one line saying why the check was skipped or failed. It never goes to Flare. |
 
 ### Protection
 

@@ -80,14 +80,21 @@ let
     "nftables.*(error|failed)" "kea-dhcp4.*(ERROR|FATAL)"
     "Failed to start" "entered failed state"
     "Accepted (password|publickey) for"          # any successful SSH login
-    "heliopause-trap: "                          # LAN device probing the router's admin ports
+    "heliopause-trap: "                          # admin port, or a sweep of the web ports (heliopause.nix)
+  ];
+  # Lines matching these go straight to the informational topic (aurora), no AI
+  # involved, and are kept out of the model's triage
+  notable = [
+    "heliopause-knock: "                         # a lone web-port hit on the trap (heliopause.nix)
   ];
   toFile = name: lines: pkgs.writeText name (lib.concatStringsSep "\n" lines + "\n");
 
   logwatch = pkgs.writeShellApplication {
     name = "logwatch";
     runtimeInputs = with pkgs; [ jq curl gnugrep gnused gawk coreutils inetutils ];
-    text = builtins.readFile ../pkgs/logwatch.sh;
+    text = ''
+      LOGWATCH_FILTER=${../pkgs/logwatch-filter.jq}
+    '' + builtins.readFile ../pkgs/logwatch.sh;
   };
   logwatchTag = builtins.substring 0 16 (builtins.hashString "sha256" (toString logwatch));
   logwatchImage = "localhost/helios-logwatch:${logwatchTag}";
@@ -167,10 +174,10 @@ let
         podman run --rm --interactive --name helios-logwatch --replace --pull=never \
           --network=host --uts=host --cgroups=disabled --read-only --cap-drop=all \
           --security-opt=no-new-privileges \
-          --env STATE_DIR=/work --env LLM_URL --env NOISE_FILE --env CRITICAL_FILE \
+          --env STATE_DIR=/work --env LLM_URL --env NOISE_FILE --env CRITICAL_FILE --env NOTABLE_FILE \
           --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES \
           --volume "$worker:/work" --volume "$NOISE_FILE:$NOISE_FILE:ro" \
-          --volume "$CRITICAL_FILE:$CRITICAL_FILE:ro" "''${credentials[@]}" ${logwatchImage}
+          --volume "$CRITICAL_FILE:$CRITICAL_FILE:ro" --volume "$NOTABLE_FILE:$NOTABLE_FILE:ro" "''${credentials[@]}" ${logwatchImage}
       mv "$next_cursor" "$cursor"
     '';
   };
@@ -347,6 +354,7 @@ lib.mkMerge [
       LLM_URL = llmUrl;
       NOISE_FILE = toString (toFile "logwatch-noise" noise);
       CRITICAL_FILE = toString (toFile "logwatch-critical" critical);
+      NOTABLE_FILE = toString (toFile "logwatch-notable" notable);
       NTFY_BASE = if cfg.internal.on "notifications" then cfg.internal.solarWindUrl else "";
       TOPIC_FLARE = sw.topics.flare;
       TOPIC_AURORA = sw.topics.aurora;
@@ -364,7 +372,12 @@ lib.mkMerge [
       # Wait (up to 3 min) for the model to load when it's started on demand
       ExecStartPre = lib.mkIf local "${pkgs.bash}/bin/bash -c 'for i in $(seq 90); do ${pkgs.curl}/bin/curl -fsS -m 2 ${llmUrl}/health >/dev/null 2>&1 && exit 0; sleep 2; done; echo model did not load; exit 1'";
       ExecStart = lib.getExe runLogwatch;
-      ExecStopPost = lib.mkIf (local && !st.keepLoaded) "+${pkgs.systemd}/bin/systemctl stop llama-cpp.service";
+      # Unload the model, then post the run's verdict (or why there was none) to the
+      # admin-only Log AI topic. ExecStopPost also runs after a skipped ExecCondition
+      # ($SERVICE_RESULT=exec-condition) or a failed run, so every timer run gets one line.
+      # With notifications off it only logs the line to the journal.
+      ExecStopPost = lib.optional (local && !st.keepLoaded) "+${pkgs.systemd}/bin/systemctl stop llama-cpp.service"
+        ++ lib.optional st.verdicts "-${ctl} logwatch-report";
       StateDirectory = "logwatch";
       StateDirectoryMode = "0700";
       # Pass the publish token via a read-only systemd credential mount.

@@ -93,6 +93,14 @@ async function checkUpdate(page) {
   if (await updates.getByRole("button", { name: "Install update" }).count()) throw new Error("Install update still offered after confirming");
 }
 
+// Notifications: the admin-only Log AI topic is offered for the admin's own phone
+async function checkNotifyTopics(page) {
+  await page.goto(url + "#notifications");
+  const sub = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Subscribe on your phone", exact: true }) });
+  await sub.getByText("photon", { exact: true }).waitFor();
+  await sub.getByText(/Log AI's verdict after every check/).waitFor();
+}
+
 async function checkFirewall(page, size) {
   const button = name => page.getByRole("button", { name, exact: true });
   const heading = name => page.getByRole("heading", { name, exact: true });
@@ -468,6 +476,7 @@ async function run(engine, size) {
     await page.locator("#dns-health").getByText(/connection reset by peer/).waitFor();
     await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
+  await checkNotifyTopics(page).catch(error => fail(`notification topics: ${error.message}`));
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   // Last: it leaves pending changes (the gate turned on), which hold back Install update
   await checkPasskeyName(page).catch(error => fail(`passkey sign-in name: ${error.message}`));
