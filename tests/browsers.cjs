@@ -1,7 +1,8 @@
 // Cross-browser smoke test for the Photosphere demo (Playwright).
 //   NODE_PATH=<dir with node_modules/playwright> node tests/browsers.cjs <demo-url> <out-dir> [firefox,webkit,chromium]
 // e.g. tests/demo.sh 8765 &  then  node tests/browsers.cjs http://127.0.0.1:8765/photosphere/index.html /tmp/shots firefox
-// For each engine, at phone and desktop size: every page loads without JS errors,
+// For each engine, at phone and desktop size: every page loads without JS errors
+// (or Cockpit's Oops after a backend restart),
 // the bottom tab bar shows (and navigates) on phones, the tab rows show on desktops.
 // Screenshots of every page go to <out-dir>/<engine>-<size>-<tab>.png.
 "use strict";
@@ -91,6 +92,42 @@ async function checkUpdate(page) {
   await applying.waitFor({ state: "detached" });
   await updates.getByText("Up to date", { exact: true }).waitFor();
   if (await updates.getByRole("button", { name: "Install update" }).count()) throw new Error("Install update still offered after confirming");
+}
+
+// A backend restart under the page (problem "terminated"/"disconnected"): no uncaught
+// error (Cockpit's Oops), no error toast, a quiet note, then the frame reloads by itself.
+// Other failures still show as errors.
+async function checkRestart(page, errors) {
+  const before = errors.length;
+  const note = page.locator("#restart-note");
+  const reloaded = async () => {
+    await page.evaluate(() => { window.__notReloaded = true; });
+    return () => page.waitForFunction(() => !window.__notReloaded && document.querySelector("#view .card, #view .tile"), null, { timeout: 15000 });
+  };
+  // A background poll (the 2 s traffic sampler) hits it
+  await page.goto(url + "#overview");
+  await page.locator(".tiles .tile").first().waitFor();
+  let waitReload = await reloaded();
+  await page.evaluate(() => window.__solMock.failNext("terminated"));
+  await note.getByText("Router services restarted, refreshing…", { exact: true }).waitFor();
+  await waitReload();
+  if (await note.isVisible()) throw new Error("restart note still shown after the reload");
+  // A button's call hits it: the note, not an error toast
+  await page.goto(url + "#history");
+  const backups = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Backups", exact: true }) });
+  await backups.getByRole("button", { name: "Back up now", exact: true }).waitFor();
+  waitReload = await reloaded();
+  await page.evaluate(() => window.__solMock.failNext("disconnected", "backup"));
+  await backups.getByRole("button", { name: "Back up now", exact: true }).click();
+  await note.waitFor();
+  if (await page.locator(".toast.bad").count()) throw new Error("a restart showed an error toast");
+  await waitReload();
+  // Anything else is still an error the user sees, and no note
+  await page.evaluate(() => window.__solMock.failNext("internal-error", "backup"));
+  await backups.getByRole("button", { name: "Back up now", exact: true }).click();
+  await page.locator(".toast.bad").getByText("internal-error").waitFor();
+  if (await note.isVisible()) throw new Error("an ordinary error showed the restart note");
+  if (errors.length > before) throw new Error(`uncaught: ${errors.slice(before).join(" | ")}`);
 }
 
 // Notifications: the admin-only Log AI topic is offered for the admin's own phone
@@ -477,6 +514,7 @@ async function run(engine, size) {
     await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   await checkNotifyTopics(page).catch(error => fail(`notification topics: ${error.message}`));
+  await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   // Last: it leaves pending changes (the gate turned on), which hold back Install update
   await checkPasskeyName(page).catch(error => fail(`passkey sign-in name: ${error.message}`));

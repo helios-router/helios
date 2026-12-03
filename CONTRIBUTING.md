@@ -30,6 +30,11 @@ not only what.
   Firewall, networking or service changes should keep the NixOS VM test
   (`tests/vm/`) passing, and extend it when they change what's isolated from what.
   Photosphere changes must keep working in the browser test (`tests/browsers.cjs`).
+  Photosphere calls Cockpit only through `spawn()`/`api()` in `photosphere.js`:
+  `cockpit.spawn()` returns Cockpit's own promise, which rethrows an exception in a
+  `.then()` handler as an uncaught error (Cockpit's "Oops") instead of rejecting.
+  The mock (`tests/mock/base1/cockpit.js`) behaves the same way, and
+  `__solMock.failNext(problem, cmd)` fails one call as a restarted backend would.
 - **Security fixes come with a regression test** that fails without the fix.
 - **No new dependencies without a reason.** Flake inputs, fetchers and CI actions
   are checked by the PR guard (`.github/scripts/pr-guard.py`); actions are pinned to

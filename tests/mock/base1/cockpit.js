@@ -1155,14 +1155,53 @@
     }
   }
 
+  // Like Cockpit's own promise (pkg/lib/cockpit/_internal/deferred.js): handlers run
+  // from a timer, and an exception in one is NOT a rejection. It escapes to
+  // window.onerror, which is what shows Cockpit's red "Oops" on a real router.
+  function cockpitPromise(executor) {
+    let state = 0, value, queue = [];
+    const settle = (st, v) => {
+      if (state) return;
+      if (st === 1 && v && typeof v.then === "function") { v.then(x => settle(1, x), e => settle(2, e)); return; }
+      state = st; value = v; setTimeout(drain, 0);
+    };
+    const drain = () => { const q = queue; queue = []; q.forEach(run); };
+    const run = ([next, ok, bad]) => {
+      const fn = state === 1 ? ok : bad;
+      if (typeof fn === "function") next.resolve(fn(value));   // no try: exceptions escape
+      else if (state === 1) next.resolve(value); else next.reject(value);
+    };
+    const self = {
+      then(ok, bad) {
+        let resolve, reject;
+        const next = cockpitPromise((res, rej) => { resolve = res; reject = rej; });
+        queue.push([{ resolve, reject }, ok, bad]);
+        if (state) setTimeout(drain, 0);
+        return next;
+      },
+      catch(bad) { return self.then(null, bad); },
+      finally(fn) { return self.then(v => { fn(); return v; }, e => { fn(); throw e; }); },
+    };
+    executor(v => settle(1, v), e => settle(2, e));
+    return self;
+  }
+
+  // Browser test: the next helios-ctl call (or the next one for `cmd`) fails the way a
+  // restarted backend does, e.g. __solMock.failNext("terminated", "counters")
+  let failNext = null;
   function spawn(args, opts) {
     let stdin = "";
-    const p = new Promise(res => setTimeout(() => {   // .input() is called synchronously, before this fires
+    const p = cockpitPromise((res, rej) => setTimeout(() => {   // .input() is called synchronously, before this fires
       if (!args[0].endsWith("helios-ctl") && !args[0].endsWith("helios-admin")) return res("");
+      if (failNext && (!failNext.cmd || failNext.cmd === args[1])) {
+        const problem = failNext.problem; failNext = null;
+        return rej({ problem, exit_status: null, exit_signal: null, message: problem });
+      }
       Promise.resolve(solctl(args.slice(1), stdin)).then(r => res(JSON.stringify(r)));
     }, 30));
     p.input = data => { stdin += data; return p; };
     return p;
   }
+  window.__solMock.failNext = (problem, cmd = null) => { failNext = { problem, cmd }; };
   window.cockpit = { spawn, location: { path: [], go() {} } };
 })();
