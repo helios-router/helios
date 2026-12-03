@@ -1499,26 +1499,24 @@ class HeliosCtl(unittest.TestCase):
     def test_logwatch_trap_is_flare_knock_is_aurora(self):
         if not (shutil.which("jq") and shutil.which("curl")):
             self.skipTest("needs jq and curl")
-        nix = read_file(os.path.join(HERE, "..", "modules", "discovery.nix"))
-
-        def patterns(name):   # the noise / critical / notable lists as the unit writes them
-            block = re.search(rf"^  {name} = \[\n(.*?)^  \];", nix, re.S | re.M).group(1)
-            return [m.replace("\\\\", "\\") for m in re.findall(r'"((?:[^"\\]|\\.)*)"', block)]
-        files = {}
-        for name in ("noise", "critical", "notable"):
-            files[name] = os.path.join(self.tmp, name)
-            write_file(files[name], "\n".join(patterns(name)) + "\n")
-        self.assertIn("heliopause-trap: ", patterns("critical"))
-        self.assertIn("heliopause-knock: ", patterns("notable"))
+        # The lists as the unit writes them (pkgs/logwatch-mutes.json), and the mutes as
+        # helios-ctl hands them to each run
+        files = {name: os.path.join(self.tmp, name) for name in ("severe", "watch", "mutes")}
+        for name in ("severe", "watch"):
+            write_file(files[name], "\n".join(LOGWATCH_MUTES[name]) + "\n")
+        self.assertIn("heliopause-trap: ", LOGWATCH_MUTES["severe"])
+        r = subprocess.run([sys.executable, CTL, "logwatch-mutes", "--tsv"], env=self.env, capture_output=True, text=True, check=True)
+        write_file(files["mutes"], r.stdout)
+        self.assertIn("heliopause-knock\taurora\t\theliopause-knock: \n", r.stdout)
         bindir = os.path.join(self.tmp, "logwatch-bin")
         os.makedirs(bindir)
         write_file(os.path.join(bindir, "hostname"), "#!/bin/sh\necho router1\n")
         os.chmod(os.path.join(bindir, "hostname"), 0o700)
         # Topic names come from the site's solarWind.topics: use non-default ones
         env = dict(self.env, PATH=bindir + ":" + self.env["PATH"], STATE_DIR=self.tmp, LLM_URL="http://127.0.0.1:9",
-                   NOISE_FILE=files["noise"], CRITICAL_FILE=files["critical"], NOTABLE_FILE=files["notable"], MAX_LINES="40",
+                   MUTES_FILE=files["mutes"], SEVERE_FILE=files["severe"], WATCH_FILE=files["watch"], MAX_LINES="40",
                    NTFY_BASE=f"http://127.0.0.1:{self.srv.server_port}", TOPIC_FLARE="alerts-x", TOPIC_AURORA="info-x",
-                   LOGWATCH_FILTER=os.path.join(HERE, "..", "pkgs", "logwatch-filter.jq"))
+                   LOGWATCH_FILTER=LOGWATCH_FILTER, LOGWATCH_AWK=LOGWATCH_AWK)
 
         def logwatch(*entries):   # the LLM is unreachable here: only the hard rules can alert
             NTFY["posts"] = []
@@ -1532,7 +1530,8 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in posts], [("info-x", "default", "router1: notable log events")])
         self.assertIn("heliopause-knock: IN=iot", posts[0]["body"])
         self.assertNotIn("LLM unreachable", err)              # a knock alone never reaches the model
-        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "notable", "critical": 0, "notable": 1})
+        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")),
+                         {"result": "handled", "critical": 0, "muted": 1, "escalated": 0, "watching": 0})
         posts, _ = logwatch(knock, trap)
         self.assertEqual([(p["topic"], p["priority"]) for p in posts], [("alerts-x", "urgent"), ("info-x", "default")])
         self.assertIn("heliopause-trap: IN=iot", posts[0]["body"])
@@ -3023,6 +3022,148 @@ class HeliosCtl(unittest.TestCase):
             self.assertLessEqual(b.count("\n"), 0)
 
 
+    # ------------------------------------------------------------ Flare mutes
+    def lw_state(self):
+        return load_json(os.path.join(self.cfg, "state.json")).get("logwatch")
+
+    def mutes_tsv(self):
+        return subprocess.run([sys.executable, CTL, "logwatch-mutes", "--tsv"], env=self.env, capture_output=True,
+                              text=True, check=True).stdout
+
+    def test_logwatch_mutes_add_remove_and_defaults(self):
+        r = self.helios("logwatch-mutes")
+        self.assertEqual([d["id"] for d in r["defaults"]], [d["id"] for d in LOGWATCH_MUTES["defaults"]])
+        self.assertTrue(all(d["enabled"] and d["default"] for d in r["defaults"]))
+        self.assertEqual((r["mutes"], r["invalid"], r["patterns"]), ([], [], []))
+        self.assertEqual(r["warmup"], {"enabled": True, "windowMinutes": 360, "count": 5, "runs": 3, "growth": 3})
+        self.helios("pending")
+        # A mute of the user's own: in state.json, used from the next run (no rebuild), and
+        # committed on its own when nothing else is pending, like pausing a device
+        r = self.helios("logwatch-mute-add", json.dumps({"unit": "kernel", "message": "fan# speed [a-z]+ low",
+                                                         "action": "aurora", "reason": " The case fan is fine. "}))
+        mid = r["added"]["id"]
+        self.assertRegex(mid, r"^m-[0-9a-f]{8}$")
+        self.assertEqual(r["added"]["reason"], "The case fan is fine.")
+        self.assertFalse(r["dirty"])
+        self.assertEqual(self.helios("pending")["changes"], [])
+        self.assertEqual([m["id"] for m in self.lw_state()["mutes"]], [mid])
+        self.assertEqual([m["id"] for m in self.helios("logwatch-mutes")["mutes"]], [mid])
+        tsv = self.mutes_tsv().splitlines()
+        self.assertEqual(tsv[0], mid + "\taurora\tkernel\tfan# speed [a-z]+ low")        # the user's first
+        self.assertEqual(len(tsv), 1 + len(LOGWATCH_MUTES["defaults"]))
+        self.assertIn("heliopause-knock\taurora\t\theliopause-knock: ", tsv)
+        # The same line twice, or a default's id: refused
+        self.assertIn("already muted", self.helios("logwatch-mute-add", json.dumps({"unit": "kernel", "message": "fan# speed [a-z]+ low"}), ok=False)["error"])
+        self.assertIn("already a mute called avahi", self.helios("logwatch-mute-add", json.dumps({"id": "avahi", "message": "something specific"}), ok=False)["error"])
+        # Switch a default off and on
+        r = self.helios("logwatch-mute-disable", "avahi")
+        self.assertFalse(next(d for d in r["defaults"] if d["id"] == "avahi")["enabled"])
+        self.assertEqual(self.lw_state()["disabledMutes"], ["avahi"])
+        self.assertFalse(any(l.startswith("avahi\t") for l in self.mutes_tsv().splitlines()))
+        self.helios("logwatch-mute-enable", "avahi")
+        self.assertNotIn("disabledMutes", self.lw_state())
+        self.assertTrue(any(l.startswith("avahi\t") for l in self.mutes_tsv().splitlines()))
+        self.assertIn("is a default", self.helios("logwatch-mute-remove", "avahi", ok=False)["error"])
+        self.assertIn("no default mute", self.helios("logwatch-mute-disable", "m-12345678", ok=False)["error"])
+        # Remove: back to no logwatch section at all, still nothing pending
+        self.helios("logwatch-mute-remove", mid)
+        self.assertIsNone(self.lw_state())
+        self.assertEqual(self.helios("pending")["changes"], [])
+        self.assertIn("no mute called", self.helios("logwatch-mute-remove", mid, ok=False)["error"])
+
+    def test_logwatch_mute_with_other_changes_pending(self):
+        self.helios("pending")
+        self.helios("settings-set", "--qos", "off")
+        r = self.helios("logwatch-mute-add", json.dumps({"message": "Wireguard handshake did not complete"}))
+        self.assertTrue(r["dirty"])                         # not committed with someone else's change
+        self.assertIn("Change Flare mutes (in use from the next Log AI run)", self.helios("pending")["changes"])
+        self.assertNotIn("Change AI log triage settings", self.helios("pending")["changes"])
+
+    def test_logwatch_mute_validation_matches_the_shared_cases(self):
+        # The same cases the flake check (logwatch-mutes) runs through pkgs/logwatch-mutes.nix
+        cases = load_json(os.path.join(HERE, "fixtures", "logwatch-mute-cases.json"))
+        import importlib.util
+        saved = dict(os.environ)
+        os.environ["HELIOS_CONFIG"] = self.conf_path
+        try:
+            spec = importlib.util.spec_from_file_location("helios_ctl_mutes", CTL)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        for m in cases["valid"]:
+            self.assertIsNone(mod.lw_mute_problem(m), m)
+        for m in cases["invalid"]:
+            self.assertTrue(mod.lw_mute_problem(m), m)
+        self.assertEqual([d["id"] for d in LOGWATCH_MUTES["defaults"] if mod.lw_mute_problem(d)], [])
+        # Through the command: the valid ones are saved, the others refused
+        for m in cases["valid"]:
+            self.helios("logwatch-mute-add", json.dumps({k: v for k, v in m.items() if k != "added"}))
+        for m in cases["invalid"]:
+            if "added" not in m:
+                self.assertTrue(self.helios("logwatch-mute-add", json.dumps(m), ok=False)["error"], m)
+        self.assertEqual(len(self.lw_state()["mutes"]), len(cases["valid"]))
+        self.assertIn("would hide a line that always alerts", self.helios(
+            "logwatch-mute-add", json.dumps({"unit": "kernel", "message": "Killed process"}), ok=False)["error"])
+        self.assertIn("matches every line from kernel", self.helios(
+            "logwatch-mute-add", json.dumps({"unit": "kernel", "message": ".*"}), ok=False)["error"])
+        # A hand-edited state.json: the bad mute is left out (with the reason), the rest still apply
+        st = load_json(os.path.join(self.cfg, "state.json"))
+        st["logwatch"]["mutes"].append({"id": "u-hand", "message": "(broken"})
+        write_json(os.path.join(self.cfg, "state.json"), st)
+        r = self.helios("logwatch-mutes")
+        self.assertEqual([x["id"] for x in r["invalid"]], ["u-hand"])
+        self.assertNotIn("u-hand", self.mutes_tsv())
+        # At most limits.userMutes of the user's own
+        st["logwatch"]["mutes"] = [{"id": f"u-{i}", "message": f"line number {i} x"} for i in range(100)]
+        write_json(os.path.join(self.cfg, "state.json"), st)
+        self.assertIn("at most 100", self.helios("logwatch-mute-add", json.dumps({"message": "one more line"}), ok=False)["error"])
+
+    def test_logwatch_mute_page_looks_up_patterns(self):
+        worker = os.path.join(self.tmp, "worker")
+        os.makedirs(worker)
+        t = int(time.time())
+        rows = [(t - 60, "a" * 16, "high", "warm", "adguardhome-kids#.service: [error] dnsproxy: upstream (x) failed: i/o timeout", "AdGuard can't reach its upstream."),
+                (t - 30, "b" * 16, "watch", "flare", "avahi-daemon.service: Invalid response packet from host #.#.#.#.", ""),
+                (t - 90, "c" * 16, "high", "quiet", "kernel: something else", "")]
+        write_file(os.path.join(worker, "seen.tsv"), "".join(
+            f"{ts}\t{h}\t{sev}\t{st}\t{ts}\t1\t1\t1\t{ts}\t{pat}\t{summ}\n" for ts, h, sev, st, pat, summ in rows) + f"{t}\t{'d' * 16}\n")
+        write_file(os.path.join(worker, "mute-hits.tsv"), f"avahi\t{t}\t42\n")
+        self.env["STATE_DIR"] = self.tmp
+        r = self.helios("logwatch-mutes", "--patterns", "-".join(("a" * 16, "b" * 16, "d" * 16, "e" * 16)))
+        a, b, d, e = r["patterns"]
+        self.assertEqual((a["found"], a["state"], a["severe"], a["mutedBy"], a["summary"]), (True, "warm", False, None, "AdGuard can't reach its upstream."))
+        self.assertEqual(a["suggestion"], {"unit": "adguardhome-kids#\\.service",
+                                           "message": "\\[error[]] dnsproxy: upstream \\(x\\) failed: i/o timeout"})
+        self.assertEqual(b["mutedBy"], "avahi")
+        self.assertEqual((d["found"], e["found"]), (False, False))     # a row from before the warm-up; unknown
+        self.assertEqual(next(x for x in r["defaults"] if x["id"] == "avahi")["hits"], {"last": t, "lines": 42})
+        # Without the ids (a sign-in can drop them from the link): what alerted lately, newest first
+        self.assertEqual([x["hash"] for x in r["recent"]], ["b" * 16, "a" * 16])
+        # The suggestion is a valid mute, and then the pattern shows as muted
+        self.helios("logwatch-mute-add", json.dumps({**a["suggestion"], "action": "ignore"}))
+        self.assertTrue(self.helios("logwatch-mutes", "--patterns", "a" * 16)["patterns"][0]["mutedBy"].startswith("m-"))
+        # Severe lines: shown, but not offered for muting
+        with open(os.path.join(worker, "seen.tsv"), "a") as f:
+            f.write(f"{t}\t{'f' * 16}\tsevere\tflare\t{t}\t1\t1\t1\t{t}\tkernel: Out of memory: Killed process # (kea-dhcp#)\t\n")
+        f_ = self.helios("logwatch-mutes", "--patterns", "f" * 16)["patterns"][0]
+        self.assertEqual((f_["severe"], f_["suggestion"]), (True, None))
+        self.assertIn("16-character", self.helios("logwatch-mutes", "--patterns", "$(reboot)", ok=False)["error"])
+
+    def test_logwatch_warmup_settings_and_reset_keeps_mutes(self):
+        self.helios("logwatch-mute-add", json.dumps({"message": "Wireguard handshake did not complete"}))
+        self.assertIn("warmup.count must be a whole number from 2 to 1000",
+                      self.helios("logwatch-set", json.dumps({"warmup": {"count": 1}}), ok=False)["error"])
+        self.assertIn("warmup takes", self.helios("logwatch-set", json.dumps({"warmup": {"often": 2}}), ok=False)["error"])
+        r = self.helios("logwatch-set", json.dumps({"warmup": {"count": 10}}))
+        self.assertEqual(r["settings"]["warmup"], {"enabled": True, "windowMinutes": 360, "count": 10, "runs": 3, "growth": 3})
+        self.assertNotIn("mutes", r["settings"])               # Photosphere saves settings back: mutes aren't one
+        self.assertNotIn("mutes", self.helios("logwatch")["settings"])
+        self.helios("logwatch-reset")
+        lw = self.lw_state()
+        self.assertEqual(list(lw), ["mutes"])
+
     def test_authelia_export_parser(self):
         import importlib.util
         saved = dict(os.environ)
@@ -3131,6 +3272,8 @@ class HeliosCtl(unittest.TestCase):
 
 LOGWATCH_SH = os.path.join(HERE, "..", "pkgs", "logwatch.sh")
 LOGWATCH_FILTER = os.path.join(HERE, "..", "pkgs", "logwatch-filter.jq")
+LOGWATCH_AWK = os.path.join(HERE, "..", "pkgs", "logwatch.awk")
+LOGWATCH_MUTES = load_json(os.path.join(HERE, "..", "pkgs", "logwatch-mutes.json"))
 ADGUARD_UPDATED = "2026/12/03 04:00:01.123456 [info] filtering: updated filter id=1 rules_count=152043 prev_rules_count=151877"
 ADGUARD_NO_ERRORS = "2026/12/03 04:00:01.234567 [info] Filtering operations completed with no errors"
 ADGUARD_ERROR = "2026/12/03 04:00:02.000001 [error] filtering: updating filter id=3: dial tcp: lookup example.com: no such host"
@@ -3188,13 +3331,24 @@ class LogwatchScript(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp)
         self.prompts = []
-        prompts = self.prompts
+        self.pushes = []
+        self.verdict = {"alert": True, "severity": "high", "summary": "adguardhome.service: something broke"}
+        prompts, pushes, test = self.prompts, self.pushes, self
 
         class LLM(BaseHTTPRequestHandler):
             def do_POST(self):
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                prompts.append(body["messages"][1]["content"])
-                verdict = {"alert": True, "severity": "high", "summary": "adguardhome.service: something broke"}
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path.startswith("/ntfy/"):
+                    # Solar Wind (ntfy): what each notification looked like
+                    pushes.append({"topic": self.path[len("/ntfy/"):], "title": self.headers["Title"],
+                                   "priority": self.headers["Priority"], "actions": self.headers.get("Actions"),
+                                   "auth": self.headers.get("Authorization"), "body": body.decode()})
+                    self.send_response(200)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                prompts.append(json.loads(body)["messages"][1]["content"])
+                verdict = test.verdict
                 out = json.dumps({"choices": [{"message": {"content": json.dumps(verdict)}}]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -3209,50 +3363,179 @@ class LogwatchScript(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
-        for name, line in (("noise", "avahi-daemon.*: .*"), ("critical", "Failed to start")):
-            write_file(os.path.join(self.tmp, name), line + "\n")
+        write_file(os.path.join(self.tmp, "severe"), "\n".join(LOGWATCH_MUTES["severe"]) + "\n")
+        write_file(os.path.join(self.tmp, "watch"), "\n".join(LOGWATCH_MUTES["watch"]) + "\n")
+        self.write_mutes(LOGWATCH_MUTES["defaults"])
         bin_dir = os.path.join(self.tmp, "bin")
         os.mkdir(bin_dir)
         write_file(os.path.join(bin_dir, "hostname"), "#!/bin/sh\necho router1\n")
         os.chmod(os.path.join(bin_dir, "hostname"), 0o700)
         self.env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"], STATE_DIR=self.tmp, LLM_URL="http://127.0.0.1:%d" % srv.server_port,
-                        NOISE_FILE=os.path.join(self.tmp, "noise"), CRITICAL_FILE=os.path.join(self.tmp, "critical"),
+                        MUTES_FILE=os.path.join(self.tmp, "mutes.tsv"), SEVERE_FILE=os.path.join(self.tmp, "severe"),
+                        WATCH_FILE=os.path.join(self.tmp, "watch"),
                         NTFY_BASE="", TOPIC_FLARE="flare", TOPIC_AURORA="aurora", MAX_LINES="40",
-                        LOGWATCH_FILTER=LOGWATCH_FILTER)
+                        LOGWATCH_FILTER=LOGWATCH_FILTER, LOGWATCH_AWK=LOGWATCH_AWK,
+                        MUTE_URL="https://router1.example.com:9090/photosphere#mutes/",
+                        WARMUP="on", WARMUP_WINDOW="360", WARMUP_COUNT="5", WARMUP_RUNS="3", WARMUP_GROWTH="3")
+        self.ntfy = "http://127.0.0.1:%d/ntfy" % srv.server_port
 
-    def run_logwatch(self, *entries):
+    def write_mutes(self, mutes):
+        write_file(os.path.join(self.tmp, "mutes.tsv"), "".join(
+            "%s\t%s\t%s\t%s\n" % (m["id"], m.get("action", "ignore"), m.get("unit") or "", m["message"]) for m in mutes))
+
+    def run_logwatch(self, *entries, **env):
         return subprocess.run(["bash", "-euo", "pipefail", LOGWATCH_SH], input="\n".join(entries) + "\n",
-                              env=self.env, capture_output=True, text=True, check=True, timeout=60)
+                              env={**self.env, **env}, capture_output=True, text=True, check=True, timeout=60)
+
+    def last_run(self):
+        return load_json(os.path.join(self.tmp, "last-run.json"))
+
+    def seen(self):
+        return [line.split("\t") for line in read_file(os.path.join(self.tmp, "seen.tsv")).splitlines()]
+
+    def push(self, *entries, **env):   # with the stub ntfy: the notifications this run sent
+        del self.pushes[:]
+        self.run_logwatch(*entries, NTFY_BASE=self.ntfy, **env)
+        return list(self.pushes)
 
     def test_adguard_info_lines_never_reach_flare(self):
         r = self.run_logwatch(journal(ADGUARD_UPDATED), journal(ADGUARD_NO_ERRORS))
         self.assertEqual(self.prompts, [])
         self.assertNotIn("log warning", r.stderr)
         # Still a verdict for the Log AI topic: nothing unusual
-        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "quiet", "critical": 0})
+        self.assertEqual(self.last_run(), {"result": "quiet", "critical": 0, "muted": 0, "escalated": 0, "watching": 0})
 
     def test_records_the_run_for_the_verdict(self):
         self.run_logwatch(journal(ADGUARD_ERROR), journal("Failed to start foo.service"))
-        rec = load_json(os.path.join(self.tmp, "last-run.json"))
-        self.assertEqual((rec["result"], rec["new"], rec["alert"], rec["severity"], rec["sent"], rec["critical"]),
-                         ("verdict", 2, True, "high", "flare", 1))
+        rec = self.last_run()
+        # The model's high goes to Aurora first (warm-up); the watch line skips the model
+        self.assertEqual((rec["result"], rec["new"], rec["alert"], rec["severity"], rec["sent"], rec["critical"], rec["watching"]),
+                         ("verdict", 1, True, "high", "aurora", 0, 1))
         self.assertEqual(rec["summary"], "adguardhome.service: something broke")
         self.assertIn("filtering: updating filter", rec["top"])
-        # The same lines again: seen in the last 7 days, no model call
+        self.assertNotIn("Failed to start", self.prompts[0])
+        # The same line again: seen before, no model call (it's warming up)
         self.run_logwatch(journal(ADGUARD_ERROR))
         self.assertEqual(len(self.prompts), 1)
-        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "known", "critical": 0, "patterns": 1})
+        self.assertEqual(self.last_run(), {"result": "known", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "patterns": 1})
         # The model unreachable: recorded, so the verdict says so
         self.env["LLM_URL"] = "http://127.0.0.1:1"
         self.run_logwatch(journal("something new went wrong"))
-        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "unreachable", "critical": 0, "new": 1})
+        self.assertEqual(self.last_run(), {"result": "unreachable", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "new": 1})
 
-    def test_adguard_error_line_flares(self):
+    def test_adguard_error_line_warms_up_then_flares(self):
         r = self.run_logwatch(journal(ADGUARD_UPDATED), journal(ADGUARD_ERROR))
         self.assertEqual(len(self.prompts), 1)
         self.assertIn("[error] filtering: updating filter", self.prompts[0])
         self.assertNotIn("updated filter", self.prompts[0])
-        self.assertIn("high log warning", r.stderr)
+        self.assertIn("router1: new log warning", r.stderr)            # Aurora, not Flare
+        self.assertNotIn("high log warning", r.stderr)
+        r = self.run_logwatch(journal(ADGUARD_ERROR))
+        self.assertNotIn("log warning", r.stderr)                       # 2 checks: still warming up
+        r = self.run_logwatch(journal(ADGUARD_ERROR))
+        self.assertIn("router1: recurring log warning", r.stderr)      # 3rd check in the window: Flare
+        self.assertEqual(self.last_run()["escalated"], 1)
+        r = self.run_logwatch(journal(ADGUARD_ERROR))
+        self.assertNotIn("log warning", r.stderr)                       # once is enough
+        self.assertEqual(len(self.prompts), 1)
+
+    def test_warmup_count_in_one_run_flares_at_once(self):
+        r = self.run_logwatch(*(journal(ADGUARD_ERROR.replace("id=3", "id=%d" % i)) for i in range(5)))
+        self.assertIn("router1: high log warning", r.stderr)
+        self.assertEqual(self.last_run()["sent"], "flare")
+
+    def test_warmup_off_flares_at_once(self):
+        r = self.run_logwatch(journal(ADGUARD_ERROR), journal("Failed to start foo.service"), WARMUP="off")
+        self.assertIn("router1: high log warning", r.stderr)
+        self.assertIn("router1: recurring log warning", r.stderr)      # the watch line: no warm-up either
+        self.assertNotIn("new log warning", r.stderr)
+
+    def test_warmup_growth_escalates(self):
+        self.run_logwatch(journal("Failed to start foo.service"))
+        r = self.run_logwatch(*[journal("Failed to start foo.service")] * 3)   # 1 -> 3 lines: it's growing
+        self.assertIn("recurring log warning", r.stderr)
+
+    def test_warmup_stays_in_aurora_when_it_doesnt_come_back(self):
+        r = self.run_logwatch(journal("Failed to start foo.service"))
+        self.assertIn("router1: new log warning", r.stderr)
+        self.assertEqual(self.prompts, [])
+        row = self.seen()[0]
+        self.assertEqual((row[2], row[3], row[9]), ("watch", "warm", "adguardhome.service: Failed to start foo.service"))
+        # Back once more, but after the window: it starts counting again
+        rows = self.seen()
+        rows[0][4] = str(int(rows[0][4]) - 7 * 3600)
+        write_file(os.path.join(self.tmp, "seen.tsv"), "".join("\t".join(r) + "\n" for r in rows))
+        r = self.run_logwatch(journal("Failed to start foo.service"))
+        self.assertNotIn("log warning", r.stderr)
+        self.assertEqual((self.seen()[0][3], self.seen()[0][6]), ("warm", "1"))   # still warm; 1 check in the new window
+
+    def test_severe_lines_flare_at_once_and_mutes_cant_hide_them(self):
+        # Even a mute that matches it (written straight to the file, past the checks)
+        self.write_mutes([{"id": "bad", "message": "Killed process"}] + LOGWATCH_MUTES["defaults"])
+        oom = json.dumps({"SYSLOG_IDENTIFIER": "kernel", "PRIORITY": "3",
+                          "MESSAGE": "Out of memory: Killed process 4242 (kea-dhcp4) total-vm:1024kB"})
+        pushes = self.push(oom)
+        self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in pushes], [("flare", "urgent", "router1: critical log events")])
+        self.assertIn("Killed process 4242", pushes[0]["body"])
+        self.assertIsNone(pushes[0]["actions"])            # severe lines can't be muted: no button
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.last_run()["result"], "handled")
+
+    def test_default_mutes_drop_lines_and_count_hits(self):
+        avahi = json.dumps({"_SYSTEMD_UNIT": "avahi-daemon.service", "PRIORITY": "4", "MESSAGE": "Invalid response packet from host 192.0.2.7."})
+        hangup = journal('2026/12/03 10:15:42.1 [error] dnsproxy: reading msg proto=tcp err="reading len: read tcp '
+                         '192.0.2.1:53->192.0.2.50:51234: read: connection reset by peer"', unit="adguardhome-kids2.service")
+        pushes = self.push(avahi, avahi, hangup)
+        self.assertEqual(pushes, [])
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.last_run(), {"result": "handled", "critical": 0, "muted": 3, "escalated": 0, "watching": 0})
+        hits = {r[0]: r for r in (l.split("\t") for l in read_file(os.path.join(self.tmp, "mute-hits.tsv")).splitlines())}
+        self.assertEqual((hits["avahi"][2], hits["adguard-client-hangup"][2]), ("2", "1"))
+        self.push(avahi)
+        hits = {r[0]: r for r in (l.split("\t") for l in read_file(os.path.join(self.tmp, "mute-hits.tsv")).splitlines())}
+        self.assertEqual(hits["avahi"][2], "3")
+
+    def test_user_mute_to_aurora_and_a_disabled_default(self):
+        fan = journal("fan2 speed very low", unit="kernel")
+        avahi = json.dumps({"_SYSTEMD_UNIT": "avahi-daemon.service", "PRIORITY": "4", "MESSAGE": "Invalid response packet."})
+        # What helios-ctl writes: the user's mutes first, then the defaults still on (avahi off)
+        self.write_mutes([{"id": "u-fan", "unit": "kernel", "message": "fan# speed [a-z]+ low", "action": "aurora"}]
+                         + [d for d in LOGWATCH_MUTES["defaults"] if d["id"] != "avahi"])
+        pushes = self.push(fan, avahi)
+        self.assertEqual(pushes[0]["topic"], "aurora")
+        self.assertEqual(pushes[0]["title"], "router1: notable log events")
+        self.assertIn("fan2 speed very low", pushes[0]["body"])
+        self.assertEqual(len(self.prompts), 1)                    # avahi reached the model
+        self.assertIn("avahi-daemon.service: Invalid response packet.", self.prompts[0])
+        self.assertNotIn("fan", self.prompts[0])
+
+    def test_flare_has_a_mute_button_and_no_credential(self):
+        creds = os.path.join(self.tmp, "creds")
+        os.mkdir(creds)
+        write_file(os.path.join(creds, "ntfy-token"), "tk_secret123")
+        for _ in range(2):
+            self.push(journal(ADGUARD_ERROR), journal("Failed to start foo.service"), CREDENTIALS_DIRECTORY=creds)
+        pushes = self.push(journal(ADGUARD_ERROR), journal("Failed to start foo.service"), CREDENTIALS_DIRECTORY=creds)
+        self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in pushes], [("flare", "high", "router1: recurring log warning")])
+        flare = pushes[0]
+        ids = sorted(r[1] for r in self.seen())                         # both patterns
+        self.assertEqual(len(ids), 2)
+        m = re.fullmatch(r"view, Mute, https://router1\.example\.com:9090/photosphere#mutes/([0-9a-f]{16}(?:-[0-9a-f]{16})*), clear=true", flare["actions"])
+        self.assertIsNotNone(m, flare["actions"])
+        self.assertEqual(sorted(m.group(1).split("-")), ids)
+        self.assertEqual(flare["auth"], "Bearer tk_secret123")          # the router's own publish token...
+        self.assertNotIn("tk_", flare["actions"])                       # ...never in what the reader sees
+        self.assertNotIn("tk_", flare["body"])
+        self.assertIn("(3 times in 3 checks)", flare["body"])
+        self.assertIn("adguardhome.service: something broke", flare["body"])    # the model's summary from the first sighting
+        # The first sighting went to Aurora, with the same button
+        del self.pushes[:]
+        pushes = self.push(journal("Failed to start bar.service"))
+        self.assertEqual((pushes[0]["topic"], pushes[0]["title"]), ("aurora", "router1: new log warning"))
+        self.assertRegex(pushes[0]["actions"], r"^view, Mute, https://router1\.example\.com:9090/photosphere#mutes/[0-9a-f]{16}, clear=true$")
+        self.assertIn("Goes to Flare if it comes back: 5 times or in 3 checks within 6h.", pushes[0]["body"])
+        # No MUTE_URL: no button
+        self.assertIsNone(self.push(journal("Failed to start baz.service"), MUTE_URL="")[0]["actions"])
 
 
 if __name__ == "__main__":
