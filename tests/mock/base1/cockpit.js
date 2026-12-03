@@ -830,7 +830,23 @@
         "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
         "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
         ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] };
-      case "update-status": return { ok: true, supported: true, ...heliosUpdate };
+      case "update-status": {
+        // a check "runs" for about 4 s, one nix log line at a time
+        const CHECK_LOG = ["$ nix flake archive --json", "copying '/nix/store/4f1c…-source' to the store", "$ nix flake update helios",
+          "downloading 'https://api.github.com/repos/helios-router/helios/commits/HEAD'", "downloading 'https://github.com/helios-router/helios/archive/9d3b7a1c.tar.gz'",
+          "Found 9d3b7a1. Fetching it …", "$ nix flake archive --json", "Update available: 9d3b7a1, 3 changelog entries."];
+        const run = heliosUpdate.checkRun;
+        if (run && run.state === "running" && t - run.started >= 4) {
+          heliosUpdate = { ...heliosUpdate, checked: Math.floor(t), available: UPDATE_TO, entries: UPDATE_ENTRIES, truncated: false, checkRun: { ...run, state: "done", finished: t } };
+        }
+        const now = heliosUpdate.checkRun;
+        const log = now && now.state === "running" ? CHECK_LOG.slice(0, 1 + Math.floor((t - now.started) * 2)).map(l => `[10:41:0${Math.min(9, Math.floor(t - now.started))}] ${l}`) : [];
+        return { ok: true, supported: true, ...heliosUpdate, log };
+      }
+      case "update-check-start":
+        if (["running", "confirm"].includes(apply.state)) return { ok: false, error: `an apply is already ${apply.state}` };
+        heliosUpdate = { ...heliosUpdate, checkRun: { state: "running", started: t, finished: null, error: null } };
+        return { ok: true, state: "running" };
       case "update": {
         if (["running", "confirm"].includes(apply.state)) return { ok: false, error: `an apply is already ${apply.state}` };
         if (rest[0] === "--check") {
@@ -845,7 +861,7 @@
         return { ok: true, state: "running", changes: apply.changes };
       }
       case "confirm": if (apply.kind === "update") {
-          heliosUpdate = { current: heliosUpdate.available, available: null, checked: heliosUpdate.checked, entries: [] };
+          heliosUpdate = { current: heliosUpdate.available, available: null, checked: heliosUpdate.checked, entries: [], checkRun: heliosUpdate.checkRun };
           apply = { state: "done", kind: "update" }; return { ok: true };
         }
         firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };

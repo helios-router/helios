@@ -978,6 +978,7 @@ class HeliosCtl(unittest.TestCase):
                 "helios": {"locked": {"type": "github", "owner": "helios-router", "repo": "helios", "rev": rev,
                                       "lastModified": 1764633600}, "inputs": {"nixpkgs": ["nixpkgs"]}}}}
         self.lock_path = os.path.join(self.cfg, "flake.lock")
+        write_file(os.path.join(self.cfg, "flake.nix"), '{ inputs.helios.url = "github:helios-router/helios"; outputs = _: { }; }\n')
         write_json(self.lock_path, lock(self.OLD_REV))
         self.old_lock = read_file(self.lock_path)
         new_lock = os.path.join(self.tmp, "new-flake.lock")
@@ -1017,6 +1018,33 @@ class HeliosCtl(unittest.TestCase):
         self.assertTrue(status["supported"])
         self.assertEqual(status["available"]["rev"], self.NEW_REV)
         self.assertEqual(len(status["entries"]), 1)
+
+    def wait_check(self, want, timeout=10):
+        for _ in range(timeout * 10):
+            st = self.helios("update-status")
+            if (st.get("checkRun") or {}).get("state") == want:
+                return st
+            time.sleep(0.1)
+        raise self.failureException(f"check never reached {want}: {st}")
+
+    def test_background_update_check_shows_what_nix_is_doing(self):
+        self.setup_update()
+        self.assertEqual(self.helios("update-check-start")["state"], "running")
+        st = self.wait_check("done")
+        self.assertEqual(st["available"]["rev"], self.NEW_REV)
+        self.assertEqual(st["log"], [])                       # the log is shown while running or after a failure
+        log = read_file(os.path.join(self.data, "update-check.log"))
+        self.assertIn("$ nix flake update helios", log)
+        self.assertIn("downloading 'https://github.com/helios-router/helios'", log)
+        self.assertIn("] warning: Git tree is dirty", log)    # colour codes stripped
+        self.assertIn("Update available: bbbbbbb, 1 changelog entries.", log)
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        self.env["STUB_NIX_FAIL"] = "1"
+        self.helios("update-check-start")
+        st = self.wait_check("failed")
+        self.assertIn("Could not resolve host", st["checkRun"]["error"])
+        self.assertTrue(any("Could not resolve host" in line for line in st["log"]))
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
 
     def test_update_is_tested_then_made_the_boot_default_on_confirm(self):
         self.setup_update()

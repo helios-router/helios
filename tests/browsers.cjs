@@ -76,7 +76,11 @@ async function checkUpdate(page) {
   const updates = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "HeliOS updates", exact: true }) });
   await updates.getByText("Never", { exact: true }).waitFor();
   await updates.getByRole("button", { name: "Check for updates", exact: true }).click();
+  // the running check shows what nix is doing
+  await updates.getByText("Checking for updates…").waitFor();
+  await updates.getByLabel("Update check log").getByText(/downloading 'https:\/\/github.com\/helios-router\/helios/).waitFor();
   await updates.getByText("What's new", { exact: true }).waitFor();
+  if (await updates.getByLabel("Update check log").count()) throw new Error("check log still shown after the check finished");
   await updates.getByText(/same two-minute confirm-or-rollback window/).waitFor();
   await updates.getByRole("button", { name: "Install update", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /^Install HeliOS 9d3b7a1/ });

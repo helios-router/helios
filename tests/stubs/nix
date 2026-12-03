@@ -5,6 +5,8 @@
 import json, os, shutil, sys
 
 args = sys.argv[1:]
+while args and args[0].startswith("-"):   # --log-format internal-json -v
+    args = args[2:] if args[0] == "--log-format" else args[1:]
 with open(os.environ["STUB_LOG"], "a") as f:
     f.write("nix " + " ".join(args) + "\n")
 if args[:2] == ["flake", "update"]:
@@ -13,6 +15,8 @@ if args[:2] == ["flake", "update"]:
         sys.exit(1)
     if os.environ.get("STUB_NIX_NEW_LOCK"):
         shutil.copy(os.environ["STUB_NIX_NEW_LOCK"], "flake.lock")
+    print('@nix {"action":"start","id":1,"level":4,"text":"downloading \'https://github.com/helios-router/helios\'","type":101}', file=sys.stderr)
+    print('@nix {"action":"msg","level":1,"msg":"\\u001b[35;1mwarning:\\u001b[0m Git tree is dirty"}', file=sys.stderr)
 elif args[:3] == ["flake", "archive", "--json"]:
     with open("flake.lock") as f:
         lock = json.load(f)

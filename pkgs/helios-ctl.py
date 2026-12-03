@@ -39,6 +39,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -1554,12 +1555,16 @@ def cmd_apply_start(a):
 
 
 def start_apply_run():
-    self_cmd = self_exe() + ["apply-run"]
+    start_detached("helios-apply", "apply-run")
+
+
+def start_detached(unit, *args):
+    self_cmd = self_exe() + list(args)
     if os.environ.get("HELIOS_NO_SYSTEMD"):
         subprocess.Popen(self_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     else:
         # Detached from the Cockpit session, so closing the browser can't kill a rebuild
-        run(["systemd-run", "--unit=helios-apply", "--collect", "--quiet", "--property=Type=exec", *self_cmd], check=True)
+        run(["systemd-run", f"--unit={unit}", "--collect", "--quiet", "--property=Type=exec", *self_cmd], check=True)
 
 
 def cmd_apply_run(a):
@@ -1691,14 +1696,76 @@ def cmd_apply_dismiss(a):
 # only a confirm runs `nixos-rebuild boot` and commits flake.lock. No confirm
 # within CONFIRM_SECONDS: the old system is switched back in and flake.lock restored.
 UPDATE_CHECK = os.path.join(DATA_DIR, "update.json")
+UPDATE_RUN = os.path.join(DATA_DIR, "update-check-run.json")   # a background check: running/done/failed
+UPDATE_LOG = os.path.join(DATA_DIR, "update-check.log")
 LOCK_NAME = "flake.lock"
 UPDATE_INPUT = "helios"
 UPDATE_CHECK_FRESH = 3600   # a reviewed check older than this is fetched again
 CHANGELOG_MAX = 300
 
 
-def nix(*args, timeout=900):
-    return run([*shlex.split(os.environ.get("HELIOS_NIX", "nix")), *args], timeout=timeout, cwd=CONFIG_DIR)
+class UpdateError(Exception):
+    pass
+
+
+def check_log(line):
+    with open(UPDATE_LOG, "a") as f:
+        f.write(f"[{dt.datetime.now().strftime('%H:%M:%S')}] {line}\n")
+    if sys.stderr.isatty():   # `helios-ctl update --check` over SSH: show progress as it happens
+        print(line, file=sys.stderr, flush=True)
+
+
+def nix_log_line(line):
+    """nix --log-format internal-json → a readable line (what it fetches, copies, warns), or None."""
+    if not line.startswith("@nix "):
+        return line.rstrip() or None
+    try:
+        ev = json.loads(line[5:])
+    except ValueError:
+        return None
+    if ev.get("action") == "msg" and ev.get("level", 9) <= 3:
+        text = ev.get("msg", "")
+    elif ev.get("action") == "start":
+        text = ev.get("text", "")
+    else:
+        return None
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text).strip() or None
+
+
+def nix(*args, cwd, timeout=900):
+    """Run nix in `cwd`, writing what it does to UPDATE_LOG as it goes. stdout is returned."""
+    cmd = [*shlex.split(os.environ.get("HELIOS_NIX", "nix")), "--log-format", "internal-json", "-v", *args]
+    check_log("$ nix " + " ".join(args))
+    with tempfile.TemporaryFile("w+") as stdout:
+        try:
+            proc = subprocess.Popen(cmd, cwd=cwd, stdout=stdout, stderr=subprocess.PIPE, text=True)
+        except OSError as e:
+            raise UpdateError(f"can't run nix: {e}")
+        killer = threading.Timer(timeout, proc.kill)
+        killer.start()
+        last = None
+        try:
+            for raw in proc.stderr:
+                line = nix_log_line(raw)
+                if line and line != last:
+                    check_log(line)
+                    last = line
+            code = proc.wait()
+        finally:
+            killer.cancel()
+        if code:
+            raise UpdateError(f"nix {args[0]} {args[1]} failed" + (" (took too long)" if code == -9 else "") + ": " + last_error())
+        stdout.seek(0)
+        return stdout.read()
+
+
+def last_error():
+    try:
+        with open(UPDATE_LOG) as f:
+            lines = [l.split("] ", 1)[-1] for l in f.read().splitlines()]
+    except OSError:
+        return "see the log"
+    return next((l for l in reversed(lines) if l.startswith("error")), lines[-1] if lines else "see the log")
 
 
 def rebuild_cmd(action):
@@ -1744,14 +1811,14 @@ def short_rev(info):
     return (info or {}).get("rev", "")[:7] or "unknown"
 
 
-def input_source():
-    """Store path of the helios input as flake.lock pins it now (fetched if needed)."""
-    r = nix("flake", "archive", "--json")
-    if r.returncode:
-        raise RuntimeError("couldn't fetch HeliOS: " + (r.stderr.strip().splitlines() or ["nix flake archive failed"])[-1])
-    path = ((json.loads(r.stdout).get("inputs") or {}).get(UPDATE_INPUT) or {}).get("path")
+def input_source(flake):
+    """Store path of the helios input as flake/flake.lock pins it (fetched if needed)."""
+    try:
+        path = ((json.loads(nix("flake", "archive", "--json", cwd=flake)).get("inputs") or {}).get(UPDATE_INPUT) or {}).get("path")
+    except ValueError:
+        path = None
     if not path:
-        raise RuntimeError(f"nix flake archive didn't list the {UPDATE_INPUT} input")
+        raise UpdateError(f"nix flake archive didn't list the {UPDATE_INPUT} input")
     return path
 
 
@@ -1794,33 +1861,78 @@ def update_public(chk):
 
 
 def update_check():
-    """Fetch the newest helios input and list what changed. flake.lock is left as it
-    was; the new one is kept in UPDATE_CHECK for `update`. Call with Lock held."""
-    git_ready()
-    old = read_lock_text()
-    if lock_node(old) is None:
-        fail(f"{CONFIG_DIR} has no flake.lock with a {UPDATE_INPUT!r} input: update this setup by hand (see the wiki)")
-    if git("status", "--porcelain", "--", LOCK_NAME, check=False).stdout.strip():
-        fail("flake.lock has changes that aren't committed: commit or revert them first")
+    """Fetch the newest helios input and list what changed. Runs on a scratch copy of
+    flake.nix + flake.lock, so the real ones are never touched and nothing waits on the
+    download; the new lock is kept in UPDATE_CHECK for `update`. Raises UpdateError."""
+    with Lock():
+        git_ready()
+        old = read_lock_text()
+        if lock_node(old) is None:
+            raise UpdateError(f"{CONFIG_DIR} has no flake.lock with a {UPDATE_INPUT!r} input: update this setup by hand (see the wiki)")
+        if git("status", "--porcelain", "--", LOCK_NAME, check=False).stdout.strip():
+            raise UpdateError("flake.lock has changes that aren't committed: commit or revert them first")
+        try:
+            with open(os.path.join(CONFIG_DIR, "flake.nix")) as f:
+                flake_nix = f.read()
+        except OSError as e:
+            raise UpdateError(f"can't read flake.nix: {e}")
+    os.makedirs(DATA_DIR, exist_ok=True)
+    scratch = tempfile.mkdtemp(dir=DATA_DIR, prefix=".update-check-")
     try:
-        old_src = input_source()
-        r = nix("flake", "update", UPDATE_INPUT)
-        if r.returncode:
-            raise RuntimeError("nix flake update failed: " + (r.stderr.strip().splitlines() or ["no output"])[-1])
-        new = read_lock_text()
-        new_src = input_source() if new != old else old_src
-    except (RuntimeError, ValueError) as e:
-        fail(str(e))
+        for name, text in (("flake.nix", flake_nix), (LOCK_NAME, old)):
+            with open(os.path.join(scratch, name), "w") as f:
+                f.write(text)
+        check_log("Fetching the HeliOS you run now (for its changelog) …")
+        old_src = input_source(scratch)
+        check_log("Looking for a newer HeliOS …")
+        nix("flake", "update", UPDATE_INPUT, cwd=scratch)
+        with open(os.path.join(scratch, LOCK_NAME)) as f:
+            new = f.read()
+        if new != old:
+            check_log(f"Found {short_rev(rev_info(lock_node(new) or {}))}. Fetching it …")
+        new_src = input_source(scratch) if new != old else old_src
     finally:
-        if read_lock_text() != old:
-            write_lock_text(old)
+        shutil.rmtree(scratch, ignore_errors=True)
+    if read_lock_text() != old:
+        raise UpdateError("flake.lock changed while checking: check again")
     current, available = rev_info(lock_node(old)), rev_info(lock_node(new) or {})
     entries = changelog_since(read_changelog(old_src), read_changelog(new_src)) if new != old else []
     chk = {"checked": now(), "current": current, "available": available if new != old else None,
            "entries": entries[:CHANGELOG_MAX], "truncated": len(entries) > CHANGELOG_MAX,
            "fromLockHash": text_hash(old), "lock": new if new != old else None}
     write_json(UPDATE_CHECK, chk)
+    check_log(f"Update available: {short_rev(available)}, {len(entries)} changelog entries." if new != old
+              else "HeliOS is up to date.")
     return chk
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def check_run():
+    """The background check's state; a run whose process is gone is reported as failed."""
+    st = read_json(UPDATE_RUN, {}) or {}
+    if st.get("state") == "running":
+        pid = st.get("pid")
+        if (pid and not pid_alive(pid)) or (not pid and now() - st.get("started", 0) > 60):
+            st.update(state="failed", finished=now(), error="the check stopped unexpectedly")
+            write_json(UPDATE_RUN, st)
+    return st
+
+
+def read_check_log():
+    try:
+        with open(UPDATE_LOG) as f:
+            return f.read().splitlines()[-200:]
+    except OSError:
+        return []
 
 
 def cmd_update_status(a):
@@ -1828,22 +1940,72 @@ def cmd_update_status(a):
     locked = lock_node(read_lock_text())
     if chk.get("fromLockHash") != text_hash(read_lock_text()):
         chk = {}   # checked against a flake.lock that has moved on since
+    run_st = check_run()
     out({"ok": True, "supported": locked is not None, "current": rev_info(locked) if locked else None,
-         **{k: v for k, v in update_public(chk).items() if k != "current"}})
+         **{k: v for k, v in update_public(chk).items() if k != "current"},
+         "checkRun": {k: run_st.get(k) for k in ("state", "started", "finished", "error")} if run_st else None,
+         "log": read_check_log() if run_st.get("state") in ("running", "failed") else []})
+
+
+def cmd_update_check_start(a):
+    """Start `update --check` in the background; update-status follows it (state + log)."""
+    with Lock():
+        require_idle_apply()
+        if check_run().get("state") == "running":
+            out({"ok": True, "state": "running"})
+            return
+        open(UPDATE_LOG, "w").close()
+        write_json(UPDATE_RUN, {"state": "running", "started": now(), "pid": None})
+    start_detached("helios-update-check", "update", "--check", "--background")
+    out({"ok": True, "state": "running"})
+
+
+def update_check_background():
+    st = read_json(UPDATE_RUN, {}) or {}
+    st.update(pid=os.getpid())
+    write_json(UPDATE_RUN, st)
+    try:
+        update_check()
+        st.update(state="done", finished=now(), error=None)
+    except UpdateError as e:
+        check_log(f"error: {e}" if not str(e).startswith("error") else str(e))
+        st.update(state="failed", finished=now(), error=str(e))
+    except Exception as e:  # noqa: BLE001
+        check_log(f"error: {e}")
+        st.update(state="failed", finished=now(), error=str(e))
+    write_json(UPDATE_RUN, st)
+    out({"ok": st["state"] == "done", **({"error": st["error"]} if st.get("error") else {})})
 
 
 def cmd_update(a):
+    if a.check and a.background:
+        return update_check_background()
+    if a.check:
+        with Lock():
+            require_idle_apply()
+            if check_run().get("state") == "running":
+                fail("a check is already running (see update-status)")
+            open(UPDATE_LOG, "w").close()
+        try:
+            out({"ok": True, **update_public(update_check())})
+        except UpdateError as e:
+            fail(str(e))
+        return
+    chk = read_json(UPDATE_CHECK, {}) or {}
+    if chk.get("fromLockHash") != text_hash(read_lock_text()) or now() - chk.get("checked", 0) > UPDATE_CHECK_FRESH:
+        try:
+            open(UPDATE_LOG, "w").close()
+            chk = update_check()
+        except UpdateError as e:
+            fail(str(e))
     with Lock():
         require_idle_apply()
-        if a.check:
-            out({"ok": True, **update_public(update_check())})
-            return
         git_ready()
         if state_dirty():
             fail("apply or discard the pending settings changes first")
         chk = read_json(UPDATE_CHECK, {}) or {}
-        if chk.get("fromLockHash") != text_hash(read_lock_text()) or now() - chk.get("checked", 0) > UPDATE_CHECK_FRESH:
-            chk = update_check()
+        if chk.get("fromLockHash") != text_hash(read_lock_text()):
+            fail("flake.lock changed since the check: check again")
         available = chk.get("available")
         if not available or not chk.get("lock"):
             out({"ok": True, "state": "current", **update_public(chk)})
@@ -6722,8 +6884,10 @@ def main():
     x = sub.add_parser("update", help="update the helios flake input with confirm-or-rollback")
     x.add_argument("--check", action="store_true", help="fetch and list what changed, install nothing")
     x.add_argument("--rev", help="install only if the update found is this revision (what you reviewed)")
+    x.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     x.set_defaults(fn=cmd_update)
     sub.add_parser("update-status").set_defaults(fn=cmd_update_status)
+    sub.add_parser("update-check-start").set_defaults(fn=cmd_update_check_start)
     x = sub.add_parser("rollback")
     x.add_argument("--auto", action="store_true")
     x.set_defaults(fn=cmd_rollback)

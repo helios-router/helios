@@ -535,3 +535,4 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .gate-log { white-space: pre-wrap; word-break: break-word; max-height: 8em; overflow: auto; margin: 4px 0 10px; }
 .gate-change { margin-top: 10px; }
 .gate-change > summary { cursor: pointer; }
+.update-progress { display: grid; gap: 6px; margin: 4px 0 10px; }
