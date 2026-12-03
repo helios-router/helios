@@ -555,7 +555,8 @@
           services: [["kea-dhcp4-server", "DHCP"], ["adguardhome", "Magnetosphere (DNS filter)"], ["nftables", "Heliopause (firewall)"], ["helios-sqm", "QoS"], ["miniupnpd", "UPnP"], ["chronyd", "NTP"],
             ["tailscaled", "Tailscale (admin exit)"], ["container@heliosphere", "Heliosphere (family exit)"], ["ntfy-sh", "Notifications (ntfy)"], ["cups", "Printing"], ["llama-cpp", "Log AI"],
             ["logwatch.timer", "Log watcher"], ["helios-uplink.timer", "Outage monitor"], ["helios-backup.timer", "Config backup"]].map(([u, l]) => ({
-            unit: u, label: l, active: "active", sub: u.endsWith(".timer") ? "waiting" : u === "nftables" || u === "helios-sqm" ? "exited" : "running", loaded: true })),
+            unit: u, label: l, loaded: true, ...(u === "llama-cpp" ? { active: "inactive", sub: "idle between runs", idle: true }   // runs only during each logwatch run
+              : { active: "active", sub: u.endsWith(".timer") ? "waiting" : u === "nftables" || u === "helios-sqm" ? "exited" : "running" }) })),
           qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
           pending: changes().length > 0, apply };
       }
