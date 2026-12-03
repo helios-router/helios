@@ -1,0 +1,32 @@
+# logwatch-filter.jq — which journal entries logwatch.sh looks at. Input: `journalctl
+# -p warning -o json`, one entry per line. Output: "unit: message" for the entries kept.
+#
+# The journal priority isn't always the real level. Podman's journald driver files
+# every stderr line of a container at PRIORITY=3, so AdGuard Home's routine
+# "[info] filtering: updated filter ..." lines arrive as errors. Where the message
+# names its own level ("[info]", "level=debug", ...) and that level is info or lower,
+# the message's level wins, unless the text still reports a problem ("failed",
+# "error", ...) once negations such as "no errors" or "0 errors" are taken out.
+# Priority 0-2 (emerg, alert, crit) always stays.
+
+def prio: (.PRIORITY // "6" | tonumber? // 6);
+def msg: (.MESSAGE | tostring);
+
+# The first level tag in the message, lower-cased, or null.
+def tag_level:
+  (first(capture("(?i)(?:\\[|\\blevel=\"?|\\blvl=)(?<l>trace|debug|info|notice|warn|warning|error|err|fatal|crit|critical|panic)(?:\\]|\\b)")) | .l | ascii_downcase) // null;
+
+def quiet: . as $l | ["trace", "debug", "info", "notice"] | index($l) != null;
+
+# "no errors", "0 errors", "without any failures", "errors=0", "failed: 0" ...
+def negations:
+  "(?i)\\b(?:no|zero|0|without(?: any)?)\\s+(?:errors?|failures?)\\b|\\b(?:errors?|failures?|failed)\\s*[=:]\\s*0\\b";
+
+def reports_problem:
+  gsub(negations; "") | test("(?i)\\b(?:errors?|err|fail(?:s|ed|ure|ures)?|fatal|panic|critical)\\b");
+
+def keep:
+  prio <= 2
+  or ((msg | tag_level) as $t | $t == null or ($t | quiet | not) or (msg | reports_problem));
+
+select(keep) | ((._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "kernel") + ": " + msg)

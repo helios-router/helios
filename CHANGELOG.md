@@ -150,6 +150,14 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- Flare no longer sends "high log warning" alerts for AdGuard Home's routine
+  info lines, such as "filtering: updated filter" after a blocklist update.
+  Podman files every line a container writes to stderr as an error, so Log AI
+  saw AdGuard's `[info]` lines as errors. Log AI now goes by the level a message
+  names itself (`[info]`, `[debug]`, `level=info`, ...) and skips info and debug
+  lines, unless they still report a problem ("failed", "error") once phrases
+  such as "no errors" or "0 errors" are set aside. Real errors (`[error]`,
+  critical priority, failures) still alert.
 - WAN: a DHCP lease that carries a hostname no longer raises a Flare about
   `systemd-networkd: Could not set hostname: Access denied`. networkd tried to
   rename the router to the name the ISP sent, which is refused. The WAN now
