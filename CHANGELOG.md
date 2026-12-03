@@ -183,6 +183,9 @@ track `main` through the flake, and the commit hash is the version.
   Cockpit and Photosphere's Services page). Stopping it signalled Podman and
   the container together; Podman then exited 1. It now stops the container
   with `podman stop`, and only Podman gets any signal after that.
+- Overview shows Log AI green, "idle between runs", while llama.cpp waits for
+  the next logwatch run (it was amber, or red after the failed stop). With
+  "keep loaded" on, stopped still shows as a problem.
 - Log AI's memory limit allows for the GPU with a GPU backend: 1.5 GB on top
   of the model's own estimate, for the driver, its shader compiler and the
   weights held in memory while they upload. On an 8 GB router with an Intel

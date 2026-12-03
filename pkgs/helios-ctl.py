@@ -3453,11 +3453,17 @@ def cmd_status(a):
         if l["vlan"] in counts:
             counts[l["vlan"]] += 1
     units = unit_states([u for u, _ in SERVICES])
+    # llama-cpp runs only during each logwatch run (unless "keep loaded"): stopped is
+    # its normal state then, not a problem
+    on_demand = set() if lw_settings(s).get("keepLoaded") else {"llama-cpp"}
     services = []
     for u, label in SERVICES:
         st = units.get(u if "." in u else u + ".service") or units.get(u) or {}
-        services.append({"unit": u, "label": label, "active": st.get("ActiveState", "unknown"),
-                         "sub": st.get("SubState", ""), "loaded": st.get("LoadState", "") == "loaded"})
+        row = {"unit": u, "label": label, "active": st.get("ActiveState", "unknown"),
+               "sub": st.get("SubState", ""), "loaded": st.get("LoadState", "") == "loaded"}
+        if u in on_demand and row["active"] == "inactive":
+            row.update(idle=True, sub="idle between runs")
+        services.append(row)
     up = read("/proc/uptime").split()
     load = read("/proc/loadavg").split()
     ts = run_json(["tailscale", "status", "--json"], default={}) or {}

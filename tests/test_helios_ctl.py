@@ -1204,6 +1204,21 @@ class HeliosCtl(unittest.TestCase):
         svc = {x["unit"]: x for x in s["services"]}
         self.assertEqual(svc["kea-dhcp4-server"]["active"], "active")
         self.assertEqual(svc["miniupnpd"]["active"], "failed")
+        self.assertNotIn("idle", svc["kea-dhcp4-server"])
+        # Log AI's llama-cpp runs only during each logwatch run: stopped is idle (green on
+        # Overview), unless "keep loaded" says it should be up; failed stays failed
+        conf = load_json(self.conf_path)
+        conf["services"] = conf["services"] + [["llama-cpp", "Log AI"]]
+        write_json(self.conf_path, conf)
+        llama = lambda state: next(x for x in json.loads(subprocess.run(
+            [sys.executable, CTL, "status"], capture_output=True, text=True,
+            env=dict(self.env, STUB_LLAMA=state)).stdout)["services"] if x["unit"] == "llama-cpp")
+        self.assertEqual((llama("inactive")["idle"], llama("inactive")["sub"]), (True, "idle between runs"))
+        self.assertNotIn("idle", llama("failed"))
+        self.assertNotIn("idle", llama("active"))
+        self.helios("logwatch-set", json.dumps({"keepLoaded": True}))
+        self.assertNotIn("idle", llama("inactive"))
+        self.helios("logwatch-reset")
         c = self.helios("counters")
         self.assertEqual(c["ifaces"]["wan"]["rx"], 5_000_000_000)
         q = self.helios("qos")

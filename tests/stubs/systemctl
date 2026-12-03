@@ -21,7 +21,7 @@ if [ "$1" = show ]; then
     fi
     case "$u" in
       miniupnpd) a=failed; s=failed;;
-      llama-cpp) a=activating; s=start;;
+      llama-cpp) a=${STUB_LLAMA:-activating}; s=start; [ "$a" = inactive ] && s=dead;;
       *.timer) a=active; s=waiting;;
       *) a=active; s=running;;
     esac
