@@ -158,6 +158,39 @@ track `main` through the flake, and the commit hash is the version.
   lines, unless they still report a problem ("failed", "error") once phrases
   such as "no errors" or "0 errors" are set aside. Real errors (`[error]`,
   critical priority, failures) still alert.
+- WAN: a DHCP lease that carries a hostname no longer raises a Flare about
+  `systemd-networkd: Could not set hostname: Access denied`. networkd tried to
+  rename the router to the name the ISP sent, which is refused. The WAN now
+  ignores hostnames from DHCP (IPv4 and IPv6); the router keeps its HeliOS name.
+- A Cockpit sign-in ended at the admin session maximum
+  (`helios.admin.session.maxMinutes`) no longer raises an urgent alert. The limit
+  killed the sign-in outright, systemd marked its `cockpit-session@` unit failed,
+  and Log AI reported that as a crashing service. Sessions now get a clean
+  sign-out first (SIGTERM, then SIGKILL only if anything is left after 10 s), and
+  a kill at the limit isn't counted as a failure. The session still ends at the
+  maximum.
+- Cockpit sign-ins no longer log `pam_access … access denied` every time. That was
+  the rescue-port rule (skip the code on the physical rescue port) not matching,
+  as expected; it now stays quiet. Who can sign in, and how, is unchanged.
+- Updating HeliOS no longer breaks Photosphere requests in progress, and Log AI
+  no longer reports `helios-admin@… Failed at step SUCCESS spawning … Invalid
+  argument`. The update restarted the per-request admin service. That ended the
+  request, so Photosphere fell back to Cockpit's administrative access. It then
+  started the service again with no request, and systemd refused that. Requests
+  in flight now finish, and the next one uses the updated service.
+- Updating HeliOS no longer cuts the Cockpit sign-in you're using, and Log AI no
+  longer reports `cockpit-session@… Invalid argument` with a burst of
+  `helios-admin … refused: not signed in to Cockpit`. The update restarted the
+  sign-in's `cockpit-session@` unit, the same way as the admin service above. The
+  page kept working, but HeliOS no longer counted it as signed in: Photosphere
+  fell back to Cockpit's administrative access, and the session's maximum length
+  stopped applying to it. Sign-ins now carry on through an update, and so does
+  Cockpit's other per-connection unit, `cockpit-wsinstance-https-factory@`.
+- QoS: changing QoS settings (or anything else that restarts SQM) no longer
+  raises a Flare about `systemd-udevd: Could not set Alias=, MACAddress=...` for
+  `ifb4wan`. udev applied its default network settings to the download-shaping
+  IFB device, which can't take them. IFB devices now get their own udev link
+  file that leaves them alone.
 - UPnP (miniupnpd) no longer fails its first start, and raises no false alert,
   when udev is slow to hand over the LAN VLANs at boot. networkd only sets up a
   link after udev has processed it, which on a busy machine took up to 110 s, so

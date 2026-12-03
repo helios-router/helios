@@ -113,8 +113,12 @@ in
         # don't hand the lease back. Otherwise every apply re-runs DHCP with the
         # ISP, which can take a cable modem minutes.
         networkConfig = { DHCP = "yes"; IPv6AcceptRA = true; KeepConfiguration = "dynamic-on-stop"; };
-        dhcpV4Config.SendRelease = false;
-        dhcpV6Config = { WithoutRA = "solicit"; PrefixDelegationHint = "::/56"; SendRelease = false; };
+        # The router's name is HeliOS's (helios.hostName), never the ISP's. A
+        # lease carrying a hostname made networkd ask hostnamed to rename the
+        # router, which is refused and logged "Could not set hostname: Access
+        # denied" on every lease, including the renewal after an update.
+        dhcpV4Config = { SendRelease = false; UseHostname = false; };
+        dhcpV6Config = { WithoutRA = "solicit"; PrefixDelegationHint = "::/56"; SendRelease = false; UseHostname = false; };
         # Also set here: networkd applies a .network's MAC to a link that already
         # exists, which the netdev's doesn't (an upgrade or an apply keeps wan)
         linkConfig = { RequiredForOnline = "routable"; } // macLink wanMac;
