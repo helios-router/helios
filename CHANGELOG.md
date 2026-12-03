@@ -161,6 +161,12 @@ track `main` through the flake, and the commit hash is the version.
 - Logwatch waits for a missing model with an `ExecCondition` instead of
   `ConditionPathExists`, so its timer keeps running until the model arrives.
   With "keep loaded" on, llama.cpp starts once the model arrives.
+- The logwatch timer could come up with nothing scheduled (`Trigger: n/a`) when
+  started by a rebuild after logwatch hadn't run that boot, so triage never ran.
+  It now always runs 2 minutes after the timer starts, and drops `Persistent=`,
+  which only applies to calendar times and kept systemd from re-running the
+  boot-time run. To get a stuck router going before updating:
+  `sudo systemctl start logwatch`.
 - Log AI models are root's with group `llm`, mode 0640 (were `llm`'s, 0400), so
   llama-cpp can read them but can't change them.
 - Printing works again. Every job failed with "Unable to open print file:

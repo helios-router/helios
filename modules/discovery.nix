@@ -352,7 +352,17 @@ lib.mkMerge [
   };
   systemd.timers.logwatch = {
     wantedBy = [ "timers.target" ];
-    timerConfig = { OnBootSec = "5min"; OnUnitActiveSec = "${toString st.interval}min"; Persistent = true; };
+    # OnActiveSec: a run 2 minutes after the timer itself starts (boot, or the switch
+    # that turns Log AI on). Without it, a timer started when boot+5min is long past
+    # and logwatch hasn't run yet this boot has nothing to schedule: OnUnitActiveSec
+    # counts from logwatch's last run, and a timer that has fired before (systemd
+    # remembered that through Persistent=) treats the past OnBootSec as done. No
+    # Persistent: it only catches up missed OnCalendar times, and this timer has none.
+    timerConfig = {
+      OnBootSec = "5min";
+      OnActiveSec = "2min";
+      OnUnitActiveSec = "${toString st.interval}min";
+    };
   };
 
   # The guard: pauses AI triage when routing is short of CPU or memory
