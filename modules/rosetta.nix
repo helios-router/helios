@@ -67,7 +67,6 @@ in
   systemd.services.helios-detect = {
     description = "HeliOS hardware detection";
     after = [ "network.target" ] ++ lib.optional lldpOn "lldpd.service";
-    path = lib.optional lldpOn pkgs.lldpd;
     serviceConfig = sandbox {
       Type = "oneshot";
       ExecStart = "${ctl} detect";
