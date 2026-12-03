@@ -4250,44 +4250,14 @@ def cmd_notify_test(a):
     out({"ok": True})
 
 
-KNOCK_RE = re.compile(r"heliopause-knock: .*?\bIN=(\S*) .*?\bSRC=([0-9.]+) .*?\bDPT=(\d+)")
-
-
-def trap_knocks(since="-72h", limit=20):
-    """Lone hits on the router's web ports from a non-admin network (modules/heliopause.nix
-    logs them as "heliopause-knock:" at info level, below logwatch's cut, so Flare doesn't push
-    them). Listed with the notifications instead, newest first."""
-    r = run(["journalctl", "-k", "-o", "json", "--no-pager", f"--since={since}", "-g", "heliopause-knock: "], timeout=15)
-    if r.returncode not in (0, 1):   # 1: nothing matched
-        return []
-    names = {d.get("ip"): d.get("name") for d in (read_json(STATE, {}) or {}).get("devices", []) if d.get("ip")}
-    knocks = []
-    for line in r.stdout.splitlines():
-        try:
-            e = json.loads(line)
-            m = KNOCK_RE.search(str(e.get("MESSAGE", "")))
-            when = int(e.get("__REALTIME_TIMESTAMP", 0)) / 1e6
-        except (ValueError, TypeError):
-            continue
-        if not m:
-            continue
-        net, ip, port = m.groups()
-        who = f"{names[ip]} ({ip})" if names.get(ip) else ip
-        knocks.append({"kind": "knock", "time": when, "title": f"Knock on port {port}", "priority": 1,
-                       "message": f"{who} on {net} tried the router's port {port}. Dropped; a single try on a web "
-                                  "port isn't pushed. Repeated or wider tries raise a Flare."})
-    knocks.sort(key=lambda k: k["time"], reverse=True)
-    return knocks[:limit]
-
-
 def cmd_notify_recent(a):
     phone = read_json(SW_PHONE, {}) or {}
     topics = SW.get("topics") or {}
-    msgs = trap_knocks()
     if not phone or not topics:
-        out({"ok": True, "messages": msgs})
+        out({"ok": True, "messages": []})
         return
     auth = base64.b64encode(f"{phone['user']}:{phone['password']}".encode()).decode()
+    msgs = []
     for kind, topic in topics.items():
         if kind == "admin":
             continue   # sign-in codes: on the admin's phone only, not listed here

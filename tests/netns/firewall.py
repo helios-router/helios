@@ -28,7 +28,7 @@ VLAN alias; a query riding a redirect from before the override changed gets no
 answer from the old tier; the anti-bypass rules follow a device's filtering tier.
 
 Trap: iot's tries on the router's admin and web ports are all dropped. A lone
-web-port hit is only a knock (no push); an admin port, a third distinct port, or
+web-port hit is only a knock (aurora, not flare); an admin port, a third distinct port, or
 more than ten tries in a row on the web ports is critical (set "trapped"). SYN
 retries from one source port count once.
 

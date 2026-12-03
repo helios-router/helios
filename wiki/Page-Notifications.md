@@ -24,11 +24,10 @@ If notifications are switched off in the site configuration, the tab shows one c
 
 ### Recent notifications
 
-The messages from the last 72 hours, newest first, up to 40, from both topics. Each row has a coloured pill (red flare, blue aurora, amber knock), a title, the message (shortened after 220 characters) and how long ago it was sent. If there are none: "Nothing sent yet. Use Send test to try it."
+The messages from the last 72 hours, newest first, up to 40, from both topics. Each row has a coloured pill (red flare, blue aurora), a title, the message (shortened after 220 characters) and how long ago it was sent. If there are none: "Nothing sent yet. Use Send test to try it."
 
 The server only keeps messages for 72 hours.
 
-Knocks are listed here but never pushed to a phone. A knock is a single try on one of the router's web ports (80, 443, an AdGuard or DNS web port) from a device on a network without admin access, for example a tablet app checking its connection on port 80. The row names the device (or its address), its network and the port; the try was dropped. Knocks come from the router's kernel log of the last 72 hours (up to 20), so they show even before the phone login is set up. A device that keeps trying, or tries other ports, raises a Flare instead (see [How It Works](How-It-Works)).
 
 ### Notifications
 
@@ -37,7 +36,7 @@ Knocks are listed here but never pushed to a phone. A knock is a single try on o
 | Status | "Ready" once the server's users and tokens exist, otherwise "Starting up". |
 | Reachable | Who can reach the server, from the `exposure` setting: "Home network and Tailscale only" (local), "Public, through your reverse proxy" (proxy) or "Public, through Tailscale Funnel" (funnel). |
 | Server | The address your phone uses: your configured public URL, or `http://<gateway of your first admin network>:2586`. |
-| Topics | The two topic names, plus the knock pill: knocks are listed here only, never pushed. |
+| Topics | The two topic names. |
 | Send test flare / Send test aurora | Sends a real test message to that topic immediately ("Test from <router name>"). The recent list refreshes a moment later. If the server does not accept it you see "The notification server did not accept the message. Is ntfy-sh running?". |
 
 ### Phone login
@@ -75,7 +74,7 @@ The card also shows the server address (with **Copy**), the username, and the pa
 | Weekly security scan finds new critical or high findings | flare |
 | Weekly security scan finishes with only lower findings | aurora |
 | AI log triage: critical log events (including the router's trap: any try on an admin port, a third distinct trapped port, or repeated web-port tries from one device; and every successful SSH login), warnings it summarises | flare or aurora |
-| A single try on the router's web ports from a non-admin network (a knock) | not sent; listed under Recent notifications |
+| Router trap knock: a single try on the router's web ports (80, 443, an AdGuard or DNS web port) from a network without admin access, such as a tablet app checking its connection ("notable log events"; the try was dropped) | aurora |
 | AI log triage paused or resumed because the router was busy | aurora |
 
 The log-based alerts need the optional log watcher service to be on (Advanced tab, Services). The other alerts need only notifications to be on.

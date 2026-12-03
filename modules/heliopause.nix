@@ -182,7 +182,7 @@ let
   # network; only how loudly it reports differs. Real admin ports: critical at
   # once. Web ports, which a phone or tablet may try on its gateway by itself
   # (an app's connectivity check or discovery, someone typing the router's
-  # address): a lone hit is only a knock (no push, listed in Photosphere).
+  # address): a lone hit is only a knock (Solar Wind's aurora topic, not flare).
   adminTrapPorts = [ 22 23 2222 8080 8090 9090 ] ++ lib.optional (I.on "notifications") sw.port;
   knockPorts = [ 80 443 ] ++ map (tier: tier.web) (builtins.attrValues I.adguardTiers)
     ++ lib.mapAttrsToList (_: ports: ports.web) (lib.filterAttrs (_: ports: ports ? web) dnsNetworkPorts);
@@ -264,10 +264,9 @@ in
         set cutoff_mac { type ether_addr; ${lib.optionalString (blockedMacs != [ ]) "elements = { ${lib.concatStringsSep ", " blockedMacs} }"} }
         # Trap: anything on a non-admin network poking the router's admin or web
         # ports is dropped. Critical hits are logged once per hour per device
-        # ("heliopause-trap:", level warn → logwatch → Solar Wind flare); a lone
-        # web-port hit is a knock ("heliopause-knock:", level info, once per
-        # device and port per hour: below logwatch's warning cut, so no push;
-        # Photosphere lists it). DNS/DHCP keep working.
+        # ("heliopause-trap:" → logwatch → Solar Wind flare); a lone web-port
+        # hit is a knock ("heliopause-knock:", once per device and port per
+        # hour → logwatch → aurora, the informational topic). DNS/DHCP keep working.
         set trapped { type ipv4_addr; flags timeout; timeout 1h; }
         # Connection attempts already counted: a SYN that gets no answer is sent
         # again from the same source port, and that is still one attempt
@@ -293,7 +292,7 @@ in
           ip saddr . tcp dport != @knock_ports ip saddr @knock_two add @trapped { ip saddr } log prefix "heliopause-trap: " level warn return
           ip saddr . tcp dport != @knock_ports ip saddr @knocked add @knock_two { ip saddr }
           update @knock_rate { ip saddr limit rate over ${toString knockBurst}/hour burst ${toString knockBurst} packets } add @trapped { ip saddr } log prefix "heliopause-trap: " level warn return
-          ip saddr . tcp dport != @knock_ports log prefix "heliopause-knock: " level info
+          ip saddr . tcp dport != @knock_ports log prefix "heliopause-knock: " level warn
           add @knocked { ip saddr }
           add @knock_ports { ip saddr . tcp dport }
         }

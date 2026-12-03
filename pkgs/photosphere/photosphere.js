@@ -1121,7 +1121,7 @@ function viewSolarWind(root) {
   const host = h("div", { class: "grid g-main" });
   root.append(host);
   let revealed = null;
-  const kindPill = k => h("span", { class: "pill" }, h("i", { class: "swatch", style: `border-radius:50%;background:${k === "flare" ? "var(--bad)" : k === "knock" ? "var(--warn)" : "var(--primary)"}` }), k);
+  const kindPill = k => h("span", { class: "pill" }, h("i", { class: "swatch", style: `border-radius:50%;background:${k === "flare" ? "var(--bad)" : "var(--primary)"}` }), k);
   const load = () => Promise.all([api("notify-info"), api("notify-recent").catch(() => ({ messages: [] }))]).then(([info, recent]) => {
     if (!info.enabled) {
       host.replaceChildren(card("Notifications are off", null, h("p", {}, "Set ", h("span", { class: "mono" }, "helios.solarWind.enable = true"), " in site.nix to get push notifications on your phone.")));
@@ -1144,7 +1144,7 @@ function viewSolarWind(root) {
           h("dl", { class: "kv" },
             h("dt", {}, "Reachable"), h("dd", {}, exposureText),
             h("dt", {}, "Server"), h("dd", { class: "mono" }, info.url || "—"),
-            h("dt", {}, "Topics"), h("dd", {}, kindPill("flare"), " ", h("span", { class: "muted small" }, "urgent"), "  ", kindPill("aurora"), " ", h("span", { class: "muted small" }, "info"), "  ", kindPill("knock"), " ", h("span", { class: "muted small" }, "listed here only, not pushed"))),
+            h("dt", {}, "Topics"), h("dd", {}, kindPill("flare"), " ", h("span", { class: "muted small" }, "urgent"), "  ", kindPill("aurora"), " ", h("span", { class: "muted small" }, "info"))),
           h("div", { style: "display:flex;gap:8px;margin-top:14px;flex-wrap:wrap" },
             h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("notify-test", "flare").then(() => { toast("Flare sent"); setTimeout(load, 800); }).catch(e => toast(e.message, true)) }, "Send test flare"),
             h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("notify-test", "aurora").then(() => { toast("Aurora sent"); setTimeout(load, 800); }).catch(e => toast(e.message, true)) }, "Send test aurora"))),

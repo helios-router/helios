@@ -151,11 +151,11 @@ track `main` through the flake, and the commit hash is the version.
 - Heliopause's trap no longer sends a critical Flare when a device on a
   non-admin network tries the router's web ports once, such as a tablet app's
   connectivity check on port 80. A lone hit on 80, 443 or an AdGuard or DNS web
-  port is now a "knock": still dropped, listed under Recent notifications in
-  Photosphere, and not pushed. Admin ports (SSH, Cockpit, Telnet and the rest)
-  still alert at once, and so does a device that tries a third distinct trapped
-  port within the hour or more than ten web-port connections in a row. Every
-  trapped port is still dropped.
+  port is now a "knock": still dropped, and sent to the informational Aurora
+  topic ("notable log events") instead of Flare. Admin ports (SSH, Cockpit,
+  Telnet and the rest) still raise a critical Flare at once, and so does a
+  device that tries a third distinct trapped port within the hour or more than
+  ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
 - Flare no longer sends "high log warning" alerts for AdGuard Home's routine
