@@ -479,7 +479,7 @@ def trap(res):
 
     load("base")
     srv = Peer("R", "listen", "tcp", "10.40.0.1", 22)
-    res["trap: one try on an admin port (22) is critical, and dropped"] = knock(22) == 0 and holds("trapped") and not holds("knocked")
+    res["trap: one try on an admin port (22) is critical, and dropped"] = knock(22) == 0 and not srv.lines() and holds("trapped") and not holds("knocked")
     stop_traffic()
 
 

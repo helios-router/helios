@@ -1511,7 +1511,7 @@ class HeliosCtl(unittest.TestCase):
         bindir = os.path.join(self.tmp, "logwatch-bin")
         os.makedirs(bindir)
         write_file(os.path.join(bindir, "hostname"), "#!/bin/sh\necho router1\n")
-        os.chmod(os.path.join(bindir, "hostname"), 0o755)
+        os.chmod(os.path.join(bindir, "hostname"), 0o700)
         # Topic names come from the site's solarWind.topics: use non-default ones
         env = dict(self.env, PATH=bindir + ":" + self.env["PATH"], STATE_DIR=self.tmp, LLM_URL="http://127.0.0.1:9",
                    NOISE_FILE=files["noise"], CRITICAL_FILE=files["critical"], NOTABLE_FILE=files["notable"], MAX_LINES="40",
