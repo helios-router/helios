@@ -302,6 +302,10 @@ in
       model = mkOption { type = types.str; default = "/var/lib/llm/model.gguf"; };
       backend = mkOption { type = types.enum [ "vulkan" "cpu" "cuda" "rocm" "remote" ]; default = "vulkan"; description = "Local llama.cpp container backend (Vulkan, CPU, NVIDIA CUDA, or AMD ROCm), or an existing remote server (remoteUrl)."; };
       remoteUrl = mkOption { type = types.nullOr types.str; default = null; description = "llama.cpp server URL when backend = remote."; };
+      photosphereUrl = mkOption {
+        type = types.nullOr types.str; default = null; example = "https://router.example.com:9090";
+        description = "Where the Mute button on a Log AI notification opens Photosphere (no trailing /). Default: the passkey gate's address when it's on, else https://<hostName>.<domain>:9090.";
+      };
       fetch = {
         enable = mkOption {
           type = types.bool; default = true;
@@ -466,6 +470,7 @@ in
         enabled = on "logwatch";
         backend = cfg.internal.logwatchBackend;
         catalog = lib.importJSON ../pkgs/logwatch-models.json;
+        mutes = lib.importJSON ../pkgs/logwatch-mutes.json;
         site = { inherit (cfg.logwatch) backend model remoteUrl; };
       };
       inherit (cfg.interfaces) trunkMac rescueMac;

@@ -171,6 +171,7 @@ Apply the change in Photosphere to switch images. The first run with a downloade
 | CPU limit (%) | 150 | 25 to 6400 (100% = one core) |
 | Memory cap (MB) | empty (what the model needs) | 512 and up |
 | Keep the model loaded | off | Faster checks but holds memory all the time; off loads it for each check. |
+| Shadow mode | on | Each check, the model also says per new warning whether it would go to Flare or Aurora. Only recorded and compared with what you mute ([Mutes](Page-Mutes#log-ai-shadow-check)); it never changes where a notification goes. Makes each answer a little longer. |
 | Send each run's verdict | on | After every check, a short low-priority message on the admin-only Log AI topic (`photon` by default): what the model made of the new warnings ("nothing unusual", "3 new patterns, likely harmless"), or one line saying why the check was skipped or failed. It never goes to Flare. |
 
 ### Protection
@@ -184,7 +185,19 @@ Apply the change in Photosphere to switch images. The first run with a downloade
 
 Pressure is measured on the router's system services (routing, DNS, DHCP and the rest), not on Log AI itself. When it is over a limit, triage and any model download stop, you get a notification, and everything resumes after the pause (another notification). Always on regardless: lowest CPU and disk priority, memory capped, first thing stopped if memory runs out.
 
-Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settings).
+### Warm-up
+
+| Field | Default | Meaning |
+|---|---|---|
+| Warm up new warnings | on | A warning Log AI hasn't seen before goes to Aurora first, and to Flare only if it comes back. Off: straight to Flare. Severe lines always go to Flare at once. |
+| Flare after (times) | 5 | 2 to 1000 lines within the window. |
+| or after (checks) | 3 | 2 to 100 checks it shows up in, within the window. |
+| Window (minutes) | 360 | 30 to 10080. |
+| or growing (×) | 3 | 2 to 100: a check with this many times the lines of the one before. |
+
+A link goes to [Mutes](Page-Mutes), for lines you never want to hear about.
+
+Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settings, but keeps your Flare mutes).
 
 ## System card
 

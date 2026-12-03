@@ -373,8 +373,12 @@ def describe_change(old, new):
     if old.get("maintenance") != new.get("maintenance"):
         w = maint_settings(new)["rebootWindow"]
         msgs.append(f"Reboot window: {', '.join(w['days'])} {w['time']}" if w["enabled"] else "Reboot window off")
-    if old.get("logwatch") != new.get("logwatch"):
-        msgs.append("Change AI log triage settings" if new.get("logwatch") else "AI log triage: back to defaults")
+    lw_old, lw_new = old.get("logwatch") or {}, new.get("logwatch") or {}
+    settings = lambda lw: {k: v for k, v in lw.items() if k not in ("mutes", "disabledMutes")}
+    if settings(lw_old) != settings(lw_new):
+        msgs.append("Change AI log triage settings" if settings(lw_new) else "AI log triage: back to defaults")
+    if (lw_old.get("mutes"), lw_old.get("disabledMutes")) != (lw_new.get("mutes"), lw_new.get("disabledMutes")):
+        msgs.append("Change Flare mutes (in use from the next Log AI run)")
     for name in DRIVERS.get("drivers", {}):
         o, n = driver_state(old, name), driver_state(new, name)
         if o["enabled"] != n["enabled"]:
@@ -2441,13 +2445,17 @@ MODEL_MODE = 0o640                 # models: root's, group llm (llama-cpp reads,
 LW_PAUSE = os.path.join(DATA_DIR, "logwatch-pause.json")
 LW_DOWNLOAD = os.path.join(DATA_DIR, "logwatch-download.json")
 LW_BACKENDS = ("site", "vulkan", "cpu", "cuda", "rocm", "remote")
+# Warm-up: a new pattern goes to Aurora; Flare once it recurs (see logwatch.sh)
+LW_WARMUP_RANGES = {"windowMinutes": (30, 10080), "count": (2, 1000), "runs": (2, 100), "growth": (2, 100)}
 
 
 def lw_settings(s):
     d = json.loads(json.dumps(LW_CATALOG.get("defaults", {})))
     for k, v in (s.get("logwatch") or {}).items():
-        if k == "guard" and isinstance(v, dict):
-            d.setdefault("guard", {}).update(v)
+        if k in ("mutes", "disabledMutes"):
+            continue           # not settings: see logwatch-mutes
+        if k in ("guard", "warmup") and isinstance(v, dict):
+            d.setdefault(k, {}).update(v)
         else:
             d[k] = v
     return d
@@ -2544,7 +2552,7 @@ def cmd_logwatch_set(a):
         elif k == "memoryMB":
             if v is not None:
                 num(k, 512, 262144, v)
-        elif k in ("keepLoaded", "verdicts"):
+        elif k in ("keepLoaded", "verdicts", "shadow"):
             if not isinstance(v, bool):
                 fail(f"{k} must be true or false")
         elif k == "guard":
@@ -2555,12 +2563,21 @@ def cmd_logwatch_set(a):
             for gk, lo, hi in (("cpuPressure", 5, 95), ("memoryPressure", 5, 95), ("pauseHours", 1, 72)):
                 if gk in v:
                     num(f"guard.{gk}", lo, hi, v[gk])
+        elif k == "warmup":
+            # Same ranges as pkgs/logwatch-mutes.nix (warmupProblems)
+            if not isinstance(v, dict) or set(v) - set(LW_WARMUP_RANGES) - {"enabled"}:
+                fail("warmup takes enabled, " + ", ".join(LW_WARMUP_RANGES))
+            if "enabled" in v and not isinstance(v["enabled"], bool):
+                fail("warmup.enabled must be true or false")
+            for wk, (lo, hi) in LW_WARMUP_RANGES.items():
+                if wk in v:
+                    num(f"warmup.{wk}", lo, hi, v[wk])
     with Lock():
         s = load_state()
         cur = dict(s.get("logwatch") or {})
         for k, v in d.items():
-            if k == "guard":
-                cur["guard"] = {**(cur.get("guard") or {}), **v}
+            if k in ("guard", "warmup"):
+                cur[k] = {**(cur.get(k) or {}), **v}
             else:
                 cur[k] = v
         st = {**lw_settings({}), **cur}
@@ -2574,9 +2591,467 @@ def cmd_logwatch_set(a):
 def cmd_logwatch_reset(a):
     with Lock():
         s = load_state()
-        s.pop("logwatch", None)
+        # Mutes aren't settings: they stay (Photosphere → Notifications → Flare mutes)
+        keep = {k: v for k, v in (s.get("logwatch") or {}).items() if k in LW_MUTE_KEYS}
+        if keep:
+            s["logwatch"] = keep
+        else:
+            s.pop("logwatch", None)
         save_state(s)
     out({"ok": True, "settings": lw_settings(s), "dirty": True})
+
+
+# ------------------------------------------------------ Log AI mutes and warm-up
+# pkgs/logwatch-mutes.json ships the defaults; state.json "logwatch" holds the user's
+# own ("mutes") and the defaults they switched off ("disabledMutes"). pkgs/logwatch-mutes.nix
+# checks the same rules when the router is rebuilt. Mute changes apply from the next
+# logwatch run: helios-run-logwatch asks `logwatch-mutes --tsv` for the list each run.
+def _lw_mutes_catalog():
+    if isinstance(LW.get("mutes"), dict):
+        return LW["mutes"]
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logwatch-mutes.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {"defaults": [], "severe": [], "watch": [], "limits": {}, "probes": {}}
+
+
+LW_MUTES = _lw_mutes_catalog()
+LW_MUTE_KEYS = ("mutes", "disabledMutes")        # state.json logwatch keys that aren't settings
+LW_MUTE_LIMITS = {"userMutes": 100, "id": 48, "unit": 120, "message": 200, "reason": 160, **(LW_MUTES.get("limits") or {})}
+LW_MUTE_FIELDS = {"id", "unit", "message", "action", "reason", "added"}
+LW_MUTE_ACTIONS = ("ignore", "aurora")
+LW_MUTE_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+LW_REGEX_ESCAPABLE = "\\^.[$()|*+?{"            # the only characters a backslash may come before (ERE's own)
+LW_WORKER = os.path.join(os.environ.get("STATE_DIR", "/var/lib/logwatch"), "worker")
+LW_HASH_RE = re.compile(r"[0-9a-f]{16}")
+
+
+def lw_normalise(text):
+    """What logwatch compares: every 0x... hex and every run of digits becomes #."""
+    return re.sub(r"[0-9]+", "#", re.sub(r"0x[0-9a-fA-F]+", "#", text))
+
+
+def lw_regex_problem(rx, what, longest):
+    """Why rx isn't a mute regex, or None. A portable subset that Python, gawk (logwatch)
+    and Nix (POSIX ERE) all read the same way; pkgs/logwatch-mutes.nix has the same scan."""
+    if not isinstance(rx, str) or not 1 <= len(rx) <= longest:
+        return f"{what} must be 1 to {longest} characters"
+    if not re.fullmatch(r"[ -~]+", rx):
+        return f"{what} must be plain printable ASCII"
+    depth, prev, i = 0, "start", 0
+    while i < len(rx):
+        c = rx[i]
+        if c == "\\":
+            if i + 1 >= len(rx) or rx[i + 1] not in LW_REGEX_ESCAPABLE:
+                return f"{what}: a backslash may only come before one of {LW_REGEX_ESCAPABLE} (use # for digits)"
+            i, prev = i + 2, "atom"
+            continue
+        if c == "[":
+            j = i + 1
+            if rx[j:j + 1] == "^":
+                j += 1
+            first = j
+            while j < len(rx) and (rx[j] != "]" or j == first):
+                if rx[j] in "\\[":
+                    return f"{what}: no backslash or [ inside [...]"
+                if j > first and rx[j] == "-" and j + 1 < len(rx) and rx[j + 1] != "]" and rx[j - 1] > rx[j + 1]:
+                    return f"{what}: the range {rx[j - 1]}-{rx[j + 1]} is backwards"
+                j += 1
+            if j >= len(rx):
+                return f"{what}: a [ is never closed"
+            i, prev = j + 1, "atom"
+            continue
+        if c in "{}":
+            return f"{what}: no {{ }} repeats (repeat with * + ?)"
+        if c == "]":
+            return f"{what}: write []] for a literal ]"
+        if c == "(":
+            if rx[i + 1:i + 2] == "?":
+                return f"{what}: no (? groups"
+            depth, prev = depth + 1, "open"
+        elif c == ")":
+            if depth == 0:
+                return f"{what}: a ) without its ("
+            if prev in ("open", "alt"):
+                return f"{what}: an empty group or alternative"
+            depth, prev = depth - 1, "atom"
+        elif c == "|":
+            if prev in ("start", "open", "alt"):
+                return f"{what}: an empty alternative"
+            prev = "alt"
+        elif c in "*+?":
+            if prev != "atom":
+                return f"{what}: {c} must follow something to repeat"
+            prev = "quant"
+        elif c in "^$":
+            prev = "anchor"
+        else:
+            prev = "atom"
+        i += 1
+    if depth:
+        return f"{what}: a ( is never closed"
+    if prev == "alt":
+        return f"{what}: an empty alternative"
+    try:
+        re.compile(rx)
+    except re.error as e:
+        return f"{what} doesn't compile: {e}"
+    return None
+
+
+def lw_mute_matches(m, unit, message):
+    """unit and message already normalised. The unit must match in full; the message anywhere."""
+    return (not m.get("unit") or re.fullmatch(m["unit"], unit) is not None) and re.search(m["message"], message) is not None
+
+
+def lw_mute_problem(m):
+    """Why m isn't a valid mute, or None. Same rules as pkgs/logwatch-mutes.nix."""
+    lim = LW_MUTE_LIMITS
+    if not isinstance(m, dict):
+        return "a mute must be an object"
+    bad = set(m) - LW_MUTE_FIELDS
+    if bad:
+        return f"unknown mute field {sorted(bad)[0]!r}"
+    mid = m.get("id")
+    if not isinstance(mid, str) or len(mid) > lim["id"] or not LW_MUTE_ID_RE.fullmatch(mid):
+        return f"id must be lower-case letters, digits and -, at most {lim['id']} characters"
+    if m.get("action", "ignore") not in LW_MUTE_ACTIONS:
+        return f"{mid}: action must be ignore or aurora"
+    if m.get("unit") is not None:
+        err = lw_regex_problem(m["unit"], f"{mid}: unit", lim["unit"])
+        if err:
+            return err
+    err = lw_regex_problem(m.get("message"), f"{mid}: message", lim["message"])
+    if err:
+        return err
+    reason = m.get("reason")
+    if reason is not None and (not isinstance(reason, str) or len(reason.encode()) > lim["reason"] or re.search(r"[\x00-\x1f\x7f]", reason)):
+        return f"{mid}: reason must be one line of at most {lim['reason']} characters"
+    added = m.get("added")
+    if added is not None and (not isinstance(added, int) or isinstance(added, bool) or added < 0):
+        return f"{mid}: added must be a time in seconds"
+    probes = LW_MUTES.get("probes") or {}
+    msgs = probes.get("messages") or []
+    for unit in probes.get("units") or []:
+        if msgs and all(lw_mute_matches(m, unit, pm) for pm in msgs):
+            return f"{mid}: matches every line from {unit}; make it more specific"
+    for unit, line in probes.get("protected") or []:
+        if lw_mute_matches(m, unit, line):
+            return f"{mid}: would hide a line that always alerts ({unit}: {_clip(line, 60)})"
+    return None
+
+
+def lw_user_mutes(s):
+    """The user's mutes from state.json: (valid, [(id, problem)])."""
+    lw = s.get("logwatch") if isinstance(s.get("logwatch"), dict) else {}
+    good, bad = [], []
+    ids = {d["id"] for d in LW_MUTES.get("defaults") or []}
+    for m in lw.get("mutes") or [] if isinstance(lw.get("mutes"), list) else []:
+        err = lw_mute_problem(m)
+        if not err and m["id"] in ids:
+            err = f"{m['id']}: the id is already taken"
+        if err:
+            bad.append((m.get("id") if isinstance(m, dict) else None, err))
+        else:
+            ids.add(m["id"])
+            good.append(m)
+    return good, bad
+
+
+def lw_disabled_defaults(s):
+    lw = s.get("logwatch") if isinstance(s.get("logwatch"), dict) else {}
+    v = lw.get("disabledMutes")
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def lw_effective_mutes(s):
+    """What logwatch applies, in order (first match wins): the user's mutes, then the
+    defaults that are still on."""
+    off = set(lw_disabled_defaults(s))
+    return lw_user_mutes(s)[0] + [d for d in LW_MUTES.get("defaults") or [] if d["id"] not in off]
+
+
+def lw_read_tsv(path):
+    try:
+        with open(path) as f:
+            return [line.rstrip("\n").split("\t") for line in f if line.strip()]
+    except OSError:
+        return []
+
+
+def lw_mute_hits():
+    """{id: {"last": epoch, "lines": n}} from logwatch's mute-hits.tsv (id, last, lines)."""
+    hits = {}
+    for row in lw_read_tsv(os.path.join(LW_WORKER, "mute-hits.tsv")):
+        if len(row) >= 3 and row[1].isdigit() and row[2].isdigit():
+            hits[row[0]] = {"last": int(row[1]), "lines": int(row[2])}
+    return hits
+
+
+def lw_regex_escape(text):
+    """A mute regex that matches text literally (and only the portable subset)."""
+    res = []
+    for c in text:
+        if c in LW_REGEX_ESCAPABLE:
+            res.append("\\" + c)
+        elif c in "]}":
+            res.append(f"[{c}]")
+        elif " " <= c <= "~":
+            res.append(c)
+        else:
+            res.append(".")
+    return "".join(res)
+
+
+def lw_suggest(pattern):
+    """A mute for one logwatch pattern ("unit: message", normalised): the unit as it is,
+    the message's start (a search, so the start is enough)."""
+    unit, sep, message = pattern.partition(": ")
+    if not sep:
+        unit, message = "", pattern
+    rx = ""
+    for i in range(len(message), 0, -1):          # the longest start whose regex fits
+        rx = lw_regex_escape(message[:i].rstrip())
+        if len(rx) <= min(LW_MUTE_LIMITS["message"], 160):
+            break
+    return {"unit": lw_regex_escape(unit) if unit else None, "message": rx}
+
+
+def lw_severe(pattern):
+    return any(re.search(rx, pattern, re.I) for rx in LW_MUTES.get("severe") or [])
+
+
+def lw_patterns(hashes, s, recent=False):
+    """Logwatch's record of these patterns (seen.tsv), for the Mute page. recent: instead,
+    the ones that went to Flare or Aurora (or are warming up) in the last 7 days, newest first."""
+    table = [r for r in lw_read_tsv(os.path.join(LW_WORKER, "seen.tsv")) if len(r) >= 2]
+    rows = {r[1]: r for r in table}
+    if recent:
+        cutoff = now() - 7 * 86400
+        hot = [r for r in table if len(r) >= 10 and r[3] in ("flare", "warm", "aurora") and r[8].isdigit() and int(r[8]) >= cutoff]
+        hashes = [r[1] for r in sorted(hot, key=lambda r: -int(r[8]))[:15]]
+    mutes = lw_effective_mutes(s)
+    res = []
+    for hsh in hashes:
+        r = rows.get(hsh)
+        if not r or len(r) < 10 or not r[9]:
+            res.append({"hash": hsh, "found": False})
+            continue
+        pattern = r[9]
+        unit, sep, message = pattern.partition(": ")
+        if not sep:
+            unit, message = "", pattern
+        muted = next((m["id"] for m in mutes if lw_mute_matches(m, unit, message)), None)
+        severe = lw_severe(pattern)
+        res.append({"hash": hsh, "found": True, "pattern": pattern, "state": r[3] or "known",
+                    "severity": r[2] or None, "firstSeen": int(r[0]) if r[0].isdigit() else None,
+                    "lastSeen": int(r[8]) if r[8].isdigit() else None,
+                    "summary": r[10] if len(r) > 10 and r[10] else None,
+                    "mutedBy": muted, "severe": severe, "suggestion": None if severe else lw_suggest(pattern)})
+    return res
+
+
+def lw_mutes_view(s, hashes=()):
+    user, bad = lw_user_mutes(s)
+    off = set(lw_disabled_defaults(s))
+    hits = lw_mute_hits()
+    return {"ok": True,
+            "defaults": [{**d, "action": d.get("action", "ignore"), "default": True, "enabled": d["id"] not in off,
+                          "hits": hits.get(d["id"])} for d in LW_MUTES.get("defaults") or []],
+            "mutes": [{**m, "action": m.get("action", "ignore"), "default": False, "enabled": True,
+                       "hits": hits.get(m["id"])} for m in user],
+            "invalid": [{"id": i, "error": e} for i, e in bad],
+            "warmup": lw_settings(s).get("warmup"), "limits": LW_MUTE_LIMITS,
+            "patterns": lw_patterns(hashes, s) if hashes else [],
+            "recent": lw_patterns((), s, recent=True),
+            "enabled": bool(LW.get("enabled", False)), "dirty": state_dirty()}
+
+
+def cmd_logwatch_mutes(a):
+    s = load_state()
+    if a.tsv:
+        # For helios-run-logwatch: id, action, unit, message. Validated rules only (a bad
+        # regex there would stop the run); tabs and newlines can't pass validation.
+        for m in lw_effective_mutes(s):
+            sys.stdout.write("\t".join((m["id"], m.get("action", "ignore"), m.get("unit") or "", m["message"])) + "\n")
+        return
+    hashes = [x for x in (a.patterns or "").replace(",", "-").split("-") if x][:20]
+    for x in hashes:
+        if not LW_HASH_RE.fullmatch(x):
+            fail("patterns are 16-character pattern ids")
+    out(lw_mutes_view(s, hashes))
+
+
+def lw_mutes_commit(s, what):
+    """Mutes take effect without a rebuild (each logwatch run reads them), so like a
+    device pause the change is committed on its own unless other changes are pending.
+    Returns whether state.json is still dirty."""
+    git_ready()
+    old = head_state()
+    if old is None:
+        return True
+    def strip(st):
+        st = json.loads(json.dumps(st))
+        lw = {k: v for k, v in (st.get("logwatch") or {}).items() if k not in LW_MUTE_KEYS}
+        if lw:
+            st["logwatch"] = lw
+        else:
+            st.pop("logwatch", None)
+        # as load_state() fills them in
+        st.setdefault("devices", [])
+        st.setdefault("qos", {"enabled": False, "down": None, "up": None})
+        st.setdefault("upnp", {"enabled": True})
+        return json.dumps(st, sort_keys=True)
+    if strip(old) != strip(s):
+        return True
+    git("add", STATE_NAME)
+    git("commit", "-q", "-m", what, check=False)
+    return False
+
+
+def lw_mutes_update(change):
+    """Run change(lw) on state.json's logwatch section under the lock; returns (state, dirty)."""
+    with Lock():
+        s = load_state()
+        lw = dict(s.get("logwatch") or {})
+        what = change(lw)
+        for k in LW_MUTE_KEYS:
+            if not lw.get(k):
+                lw.pop(k, None)
+        if lw:
+            s["logwatch"] = lw
+        else:
+            s.pop("logwatch", None)
+        save_state(s)
+        dirty = lw_mutes_commit(s, what)
+    return s, dirty
+
+
+def cmd_logwatch_mute_add(a):
+    d = parse_json_arg(a.json)
+    if not isinstance(d, dict):
+        fail("expected a JSON object")
+    m = {k: v for k, v in d.items() if v is not None}
+    m.setdefault("action", "ignore")
+    if isinstance(m.get("reason"), str):
+        m["reason"] = m["reason"].strip() or None
+        if m["reason"] is None:
+            m.pop("reason")
+    if "id" not in m:
+        key = f"{m.get('unit') or ''}\t{m.get('message')}"
+        m["id"] = "m-" + hashlib.sha1(key.encode()).hexdigest()[:8]
+    m["added"] = now()
+    err = lw_mute_problem(m)
+    if err:
+        fail(err)
+    def change(lw):
+        mutes = [x for x in lw.get("mutes") or [] if isinstance(x, dict)]
+        if any((x.get("unit") or None) == m.get("unit") and x.get("message") == m["message"] for x in mutes):
+            fail("that line is already muted")
+        if m["id"] in {x.get("id") for x in mutes} | {x["id"] for x in LW_MUTES.get("defaults") or []}:
+            fail(f"there's already a mute called {m['id']}")
+        if len(mutes) >= LW_MUTE_LIMITS["userMutes"]:
+            fail(f"at most {LW_MUTE_LIMITS['userMutes']} mutes; remove one first")
+        lw["mutes"] = mutes + [m]
+        return f"Log AI: mute {m['id']}"
+    s, dirty = lw_mutes_update(change)
+    out({**lw_mutes_view(s), "added": m, "dirty": dirty})
+
+
+def cmd_logwatch_mute_remove(a):
+    if a.id in {d["id"] for d in LW_MUTES.get("defaults") or []}:
+        fail(f"{a.id} is a default: switch it off with logwatch-mute-disable")
+    def change(lw):
+        mutes = [x for x in lw.get("mutes") or [] if isinstance(x, dict)]
+        if a.id not in {x.get("id") for x in mutes}:
+            fail(f"no mute called {a.id}")
+        lw["mutes"] = [x for x in mutes if x.get("id") != a.id]
+        return f"Log AI: unmute {a.id}"
+    s, dirty = lw_mutes_update(change)
+    out({**lw_mutes_view(s), "dirty": dirty})
+
+
+def cmd_logwatch_mute_default(a):
+    on = a.cmd == "logwatch-mute-enable"
+    if a.id not in {d["id"] for d in LW_MUTES.get("defaults") or []}:
+        fail(f"no default mute called {a.id}")
+    def change(lw):
+        off = [x for x in lw.get("disabledMutes") or [] if isinstance(x, str) and x != a.id]
+        lw["disabledMutes"] = off if on else sorted(off + [a.id])
+        return f"Log AI: default mute {a.id} {'on' if on else 'off'}"
+    s, dirty = lw_mutes_update(change)
+    out({**lw_mutes_view(s), "dirty": dirty})
+
+# ------------------------------------------------------- Log AI shadow mode
+# logwatch.sh records, per new pattern, the route the model would have picked (flare or
+# aurora) next to what the rules did, in worker/shadow.jsonl. Nothing routes by it: this
+# is the answer key for whether the model could be trusted to decide.
+def lw_shadow_records():
+    recs = []
+    try:
+        with open(os.path.join(LW_WORKER, "shadow.jsonl")) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue      # a torn line: skip it
+                if isinstance(r, dict) and isinstance(r.get("hash"), str) and isinstance(r.get("pattern"), str):
+                    recs.append(r)
+    except OSError:
+        pass                      # no shadow records yet
+    return recs
+
+
+def lw_shadow_report(recs, s, seen_states=None, examples=5):
+    """Compare the model's routes with what happened. Per pattern (its latest record):
+    false alarm: it said flare, but the pattern is muted now or the rules let it be
+    (judged quiet, or a mute matched); miss: it said aurora, but the line is severe or
+    went to Flare and is still unmuted. Unknown routes don't count either way."""
+    if seen_states is None:
+        seen_states = {r[1]: r[3] for r in lw_read_tsv(os.path.join(LW_WORKER, "seen.tsv")) if len(r) >= 4}
+    mutes = lw_effective_mutes(s)
+    user_ids = {m["id"] for m in lw_user_mutes(s)[0]}
+    latest = {}
+    for r in recs:
+        latest[r["hash"]] = r
+    res = {"records": len(recs), "patterns": len(latest), "judged": 0, "unknown": 0, "agree": 0,
+           "falseAlarms": 0, "misses": 0, "models": sorted({str(r.get("model") or "unknown") for r in recs}),
+           "since": min((r["ts"] for r in recs if isinstance(r.get("ts"), int)), default=None),
+           "examples": {"falseAlarms": [], "misses": []}}
+    for r in sorted(latest.values(), key=lambda r: -(r["ts"] if isinstance(r.get("ts"), int) else 0)):
+        verdict = r.get("verdict")
+        if verdict not in ("flare", "aurora"):
+            res["unknown"] += 1
+            continue
+        res["judged"] += 1
+        unit, sep, message = r["pattern"].partition(": ")
+        if not sep:
+            unit, message = "", r["pattern"]
+        mute = next((m["id"] for m in mutes if lw_mute_matches(m, unit, message)), None)
+        state = seen_states.get(r["hash"]) or {"warm-up": "warm"}.get(r.get("rules"), r.get("rules"))
+        flared = state == "flare" or lw_severe(r["pattern"])
+        row = {"pattern": r["pattern"], "verdict": verdict, "reason": _clip(r.get("reason") or "", 120),
+               "rules": state, "mutedBy": mute, "byYou": mute in user_ids, "ts": r.get("ts")}
+        if verdict == "flare" and (mute or state == "quiet"):
+            kind = "falseAlarms"
+        elif verdict == "aurora" and flared and not mute:
+            kind = "misses"
+        else:
+            res["agree"] += 1
+            continue
+        res[kind] += 1
+        if len(res["examples"][kind]) < examples:
+            res["examples"][kind].append(row)
+    res["disagreements"] = res["falseAlarms"] + res["misses"]
+    res["agreement"] = round(res["agree"] / res["judged"], 3) if res["judged"] else None
+    return res
+
+
+def cmd_logwatch_shadow_report(a):
+    s = load_state()
+    out({"ok": True, "enabled": bool(lw_settings(s).get("shadow", True)), **lw_shadow_report(lw_shadow_records(), s)})
+
 
 
 def cmd_logwatch_model_get(a):
@@ -2755,6 +3230,9 @@ def lw_verdict_message(rec, result, exit_code, exit_status, pause, host):
         title, body = f"{host} Log AI: nothing unusual", "No warnings since the last run."
     elif kind == "notable":
         title, body = f"{host} Log AI: nothing for the model", f"{_plural(num('notable'), 'notable line')} sent to Aurora."
+    elif kind == "handled":
+        # Everything was severe (Flare) or muted: the lines below say which
+        title, body = f"{host} Log AI: nothing for the model", ""
     elif kind == "known":
         n = num("patterns")
         title, body = f"{host} Log AI: nothing new", f"{_plural(n, 'warning pattern')}, all seen in the last 7 days."
@@ -2776,8 +3254,14 @@ def lw_verdict_message(rec, result, exit_code, exit_status, pause, host):
         body = summary + (f"\n\n{top}" if top else "")
     else:
         return f"{host} Log AI: run finished", "Finished with an unknown result."
-    if crit_line:
-        body += "\n" + crit_line
+    extra = [crit_line] if crit_line else []
+    if num("muted"):
+        extra.append(f"{_plural(num('muted'), 'line')} muted.")
+    if num("escalated"):
+        extra.append(f"{_plural(num('escalated'), 'warning')} kept coming back: sent to Flare.")
+    if num("watching"):
+        extra.append(f"{_plural(num('watching'), 'new warning')} sent to Aurora; Flare if it comes back.")
+    body = "\n".join(([body] if body else []) + extra) or "Nothing left for the model."
     return _clip(title, 120).replace("\n", " ").replace("…", "...").encode("ascii", "replace").decode(), body if len(body) <= 700 else body[:699] + "…"
 
 
@@ -7011,7 +7495,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
+NO_GIT = {"logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
 
 
 def main():
@@ -7155,6 +7639,21 @@ def main():
     x.set_defaults(fn=cmd_logwatch_guard)
     sub.add_parser("logwatch-resume").set_defaults(fn=cmd_logwatch_resume)
     sub.add_parser("logwatch-report").set_defaults(fn=cmd_logwatch_report)
+    x = sub.add_parser("logwatch-mutes")
+    x.add_argument("--patterns", help="pattern ids from a Flare's Mute button (16 hex characters, - or , between)")
+    x.add_argument("--tsv", action="store_true", help="the mutes logwatch applies, one per line: id, action, unit, message")
+    x.set_defaults(fn=cmd_logwatch_mutes)
+    x = sub.add_parser("logwatch-mute-add")
+    x.add_argument("json", help='{"unit": regex or null, "message": regex, "action": "ignore"|"aurora", "reason": text, "id": optional}')
+    x.set_defaults(fn=cmd_logwatch_mute_add)
+    x = sub.add_parser("logwatch-mute-remove")
+    x.add_argument("id")
+    x.set_defaults(fn=cmd_logwatch_mute_remove)
+    sub.add_parser("logwatch-shadow-report").set_defaults(fn=cmd_logwatch_shadow_report)
+    for nm in ("logwatch-mute-disable", "logwatch-mute-enable"):
+        x = sub.add_parser(nm)
+        x.add_argument("id")
+        x.set_defaults(fn=cmd_logwatch_mute_default)
     sub.add_parser("services").set_defaults(fn=cmd_services)
     x = sub.add_parser("service-set")
     x.add_argument("id")

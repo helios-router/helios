@@ -16,7 +16,7 @@ cp -r "$repo/pkgs/photosphere" "$out/photosphere"
 cp -r "$repo/tests/mock/base1" "$out/base1"
 # Photosphere inside a stand-in for Cockpit's shell, as it looks on a router
 cp "$repo/tests/mock/shell.html" "$out/shell.html"
-for f in networks profiles services logwatch-models drivers firewall-catalog; do
+for f in networks profiles services logwatch-models logwatch-mutes drivers firewall-catalog; do
   cp "$repo/pkgs/$f.json" "$out/$f.json"
 done
 

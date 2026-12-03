@@ -2215,6 +2215,7 @@ function logwatchCard(r, reload) {
         h("label", { class: "field" }, h("span", {}, "CPU limit (%)"), numIn(S, "cpuPercent", { min: 25, max: 6400 }), h("span", { class: "help" }, "100% = one core.")),
         h("label", { class: "field" }, h("span", {}, "Memory cap (MB)"), numIn(S, "memoryMB", { min: 512, placeholder: chosen ? String(chosen.ramMB) : "auto" }), h("span", { class: "help" }, "Empty = what the model needs."))),
       opt(S, "keepLoaded", "Keep the model loaded", "Faster checks, but holds its memory all the time. Off: the model loads for each check and is unloaded after."),
+      opt(S, "shadow", "Shadow mode", "The model also says, per new warning, whether it would go to Flare or Aurora. Only recorded, to judge it against what you mute (System → Mutes): it never changes where a notification goes. Makes each answer a little longer."),
       opt(S, "verdicts", "Send each run's verdict", "After every check, a short low-priority note on the admin-only Log AI topic (photon by default): what the model made of the new warnings, or why the check was skipped. It never goes to Flare.")),
     section("Protection",
       opt(S.guard, "enabled", "Pause when the router is busy", "Checked every minute. If routing has to wait for CPU or memory beyond these levels, log triage stops for a while and you get a notification."),
@@ -2223,11 +2224,170 @@ function logwatchCard(r, reload) {
         h("label", { class: "field" }, h("span", {}, "Memory pressure (%)"), numIn(S.guard, "memoryPressure", { min: 5, max: 95 }), h("span", { class: "help" }, `Now: ${pz.memory ?? "—"}%`)),
         h("label", { class: "field" }, h("span", {}, "Pause for (hours)"), numIn(S.guard, "pauseHours", { min: 1, max: 72 }))),
       h("p", { class: "muted small" }, "Always on regardless: it runs at the lowest CPU and disk priority, can't use more memory than its cap, and is the first thing stopped if memory runs out.")),
+    section("Warm-up",
+      opt(S.warmup, "enabled", "Warm up new warnings", "A warning Log AI hasn't seen before goes to Aurora (no alert sound) first, and to Flare only if it comes back. Severe lines (crashes, disk and memory errors, sign-ins, the trap) always go to Flare at once."),
+      h("div", { class: "inline-fields" },
+        h("label", { class: "field" }, h("span", {}, "Flare after (times)"), numIn(S.warmup, "count", { min: 2, max: 1000 }), h("span", { class: "help" }, "Lines within the window.")),
+        h("label", { class: "field" }, h("span", {}, "or after (checks)"), numIn(S.warmup, "runs", { min: 2, max: 100 }), h("span", { class: "help" }, "Checks it shows up in.")),
+        h("label", { class: "field" }, h("span", {}, "Window (minutes)"), numIn(S.warmup, "windowMinutes", { min: 30, max: 10080 })),
+        h("label", { class: "field" }, h("span", {}, "or growing (×)"), numIn(S.warmup, "growth", { min: 2, max: 100 }), h("span", { class: "help" }, "A check with this many times the last one's lines."))),
+      h("p", { class: "muted small" }, "To silence a line for good, tap Mute on its notification, or see ", h("a", { href: "#mutes" }, "Mutes"), ".")),
     h("div", { class: "card-actions" },
       h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true; api("logwatch-set", JSON.stringify(S)).then(() => hwSaved("AI log triage settings saved", reload)).catch(e => hwShowErr(err, e)); } }, "Save"),
       h("button", { class: "btn btn-link", onclick: () => confirmDialog("Reset AI log triage?", "Back to the defaults: the Small model, every 10 minutes, loaded on demand, with the busy-router pause on.", "Reset")
         .then(ok => ok && api("logwatch-reset").then(() => hwSaved("Back to defaults", reload)).catch(e => hwShowErr(err, e))) }, "Reset to defaults"),
       h("span", { class: "spacer" }), h("span", { class: "muted small" }, "Switch it off under Services above.")));
+}
+
+/* ----------------------------------------------------------- Mutes */
+// System → Mutes (#mutes, or #mutes/<pattern ids> from a notification's
+// Mute button). Log text is data: every string goes in as text, never as markup.
+const MUTE_ACTIONS = { ignore: "Drop it", aurora: "Send to Aurora instead" };
+// A form for one mute, filled in from a pattern's suggestion (or empty)
+function muteForm(seed, saved) {
+  const m = { unit: seed.unit || "", message: seed.message || "", action: "ignore", reason: "" };
+  const err = h("div", { class: "alert alert-bad small", hidden: true });
+  const field = (label, key, help, attrs = {}) => h("label", { class: "field" }, h("span", {}, label),
+    h("input", { type: "text", class: "mono", value: m[key], spellcheck: "false", autocapitalize: "off", ...attrs, oninput: ev => { m[key] = ev.target.value; } }),
+    help ? h("span", { class: "help" }, help) : null);
+  const actions = h("div", { class: "radio-cards auto" }, Object.entries(MUTE_ACTIONS).map(([k, label]) =>
+    h("label", { class: "radio-card" + (m.action === k ? " on" : "") },
+      h("input", { type: "radio", name: "mute-action-" + (seed.hash || "new"), checked: m.action === k, onchange: () => {
+        m.action = k; for (const c of actions.children) c.classList.toggle("on", c.querySelector("input").checked); } }),
+      h("div", {}, h("strong", {}, label), h("span", {}, k === "ignore" ? "Never notify about it." : "A quiet note on Aurora, no alert.")))));
+  const save = () => {
+    err.hidden = true;
+    const body = { unit: m.unit.trim() || null, message: m.message, action: m.action, reason: m.reason.trim() || null };
+    confirmDialog("Mute this line?", `${body.action === "ignore" ? "Log AI will drop" : "Log AI will send to Aurora"} every line that matches, from its next check. Severe lines (crashes, disk and memory errors, sign-ins, the trap) still alert.`, "Mute")
+      .then(ok => ok && api("logwatch-mute-add", JSON.stringify(body)).then(r => {
+        toast("Muted from the next check");
+        if (r.dirty) refreshPending();
+        saved(r);
+      }).catch(e => { err.textContent = e.message; err.hidden = false; }));
+  };
+  return h("div", { class: "mute-form" },
+    h("div", { class: "inline-fields" },
+      field("Unit (regex, whole name)", "unit", "Empty: any unit."),
+      field("Message (regex, anywhere in the line)", "message", "Numbers show as #. Keep the part that names the problem.", { style: "min-width:min(100%,28em)" })),
+    actions,
+    field("Why (optional)", "reason", null, { class: "", maxlength: 160 }),
+    err,
+    h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: save }, "Mute…")));
+}
+// One pattern from logwatch's records: what it was, and a way to mute it
+function mutePattern(p, reload, open) {
+  if (!p.found) return h("li", { class: "mute-pattern" }, h("span", { class: "muted small" },
+    "This alert isn't in Log AI's records any more (they're kept for 7 days)."));
+  const state = { flare: "Sent to Flare", warm: "Warming up (on Aurora)", aurora: "Sent to Aurora", quiet: "Judged harmless", new: "New" }[p.state] || "Seen";
+  const box = h("div", {});
+  const body = p.severe ? h("p", { class: "small" }, "This kind of line (a crash, a disk or memory error, a sign-in, the trap) always alerts and can't be muted.")
+    : p.mutedBy ? h("p", { class: "small" }, "Already muted by ", h("code", { class: "mono" }, p.mutedBy), ".")
+    : box;
+  const show = () => box.replaceChildren(muteForm({ ...p.suggestion, hash: p.hash }, reload));
+  if (!p.severe && !p.mutedBy) {
+    if (open) show();
+    else box.append(h("button", { class: "btn btn-secondary btn-sm", onclick: show }, "Mute…"));
+  }
+  return h("li", { class: "mute-pattern" },
+    h("div", { class: "chips" }, h("span", { class: "badge" + (p.state === "flare" ? " paused" : "") }, state),
+      p.lastSeen ? h("span", { class: "muted small" }, `last seen ${fmtAgo(p.lastSeen)}`) : null),
+    h("code", { class: "mono mute-message" }, p.pattern),
+    p.summary ? h("p", { class: "small muted" }, p.summary) : null,
+    body);
+}
+// Every mute in one table: the built-in ones and the user's, with a filter
+const muteFilter = { q: "", source: "all", state: "all" };
+function allMutesCard(r, reload) {
+  const rows = [...r.mutes, ...r.defaults];
+  const body = h("tbody");
+  const count = h("span", { class: "muted small" });
+  const done = (r2, msg) => { toast(msg); if (r2.dirty) refreshPending(); };
+  const row = x => h("tr", { "data-mute": x.id },
+    h("td", {}, h("span", { class: "badge" + (x.default ? "" : " new") }, x.default ? "Default" : "Yours")),
+    h("td", {}, x.unit ? h("code", { class: "mono" }, x.unit) : h("span", { class: "muted" }, "any")),
+    h("td", {}, h("code", { class: "mono mute-message" }, x.message)),
+    h("td", {}, x.action === "aurora" ? "Aurora" : "Ignore"),
+    h("td", { class: "small" }, x.reason || ""),
+    h("td", { class: "small" }, x.hits ? [`${x.hits.lines}×`, h("br"), h("span", { class: "muted" }, fmtAgo(x.hits.last))] : h("span", { class: "muted" }, "never")),
+    h("td", {}, x.default
+      ? h("label", { class: "switch" }, h("input", { type: "checkbox", checked: x.enabled, "aria-label": `Mute ${x.id}`, onchange: ev =>
+          api(ev.target.checked ? "logwatch-mute-enable" : "logwatch-mute-disable", x.id)
+            .then(r2 => { x.enabled = ev.target.checked; done(r2, x.enabled ? "Muted again" : "Default mute off"); })
+            .catch(e => { ev.target.checked = !ev.target.checked; toast(e.message, true); }) }))
+      : h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", "aria-label": `Remove ${x.id}`, onclick: () =>
+          confirmDialog("Remove this mute?", "Lines like this can alert again from Log AI's next check.", "Remove", true)
+            .then(ok => ok && api("logwatch-mute-remove", x.id).then(r2 => { done(r2, "Mute removed"); reload(); }).catch(e => toast(e.message, true))) }, "Remove")));
+  const draw = () => {
+    const q = muteFilter.q.toLowerCase();
+    const shown = rows.filter(x => (muteFilter.source === "all" || (muteFilter.source === "default") === x.default)
+      && (muteFilter.state === "all" || (muteFilter.state === "on") === x.enabled)
+      && (!q || [x.id, x.unit, x.message, x.reason].some(v => (v || "").toLowerCase().includes(q))));
+    body.replaceChildren(...(shown.length ? shown.map(row) : [h("tr", {}, h("td", { colspan: 7, class: "muted small" }, "No mutes match."))]));
+    count.textContent = `${shown.length} of ${rows.length} · yours: ${r.mutes.length} of ${r.limits.userMutes}`;
+  };
+  const select = (key, label, opts) => h("select", { "aria-label": label, onchange: ev => { muteFilter[key] = ev.target.value; draw(); } },
+    opts.map(([v, text]) => h("option", { value: v, selected: muteFilter[key] === v }, text)));
+  draw();
+  return card("All mutes", count,
+    h("p", { class: "muted small", style: "margin-top:0" }, "Lines that match a mute are dropped, or sent to Aurora, from Log AI's next check. Severe lines (crashes, disk and memory errors, sign-ins, the trap) always alert."),
+    r.invalid.length ? h("div", { class: "alert alert-warn small" }, "Left out (edited by hand?): ", r.invalid.map((x, i) => [i ? "; " : "", x.error])) : null,
+    h("div", { class: "toolbar" },
+      select("source", "Source", [["all", "All sources"], ["yours", "Yours"], ["default", "Defaults"]]),
+      select("state", "State", [["all", "On and off"], ["on", "On"], ["off", "Off"]]),
+      h("span", { class: "spacer" }),
+      h("input", { type: "search", placeholder: "Search unit, pattern, reason…", "aria-label": "Search mutes", value: muteFilter.q,
+        oninput: ev => { muteFilter.q = ev.target.value; draw(); } })),
+    h("div", { class: "table-wrap" }, h("table", { class: "small mutes-table" },
+      h("thead", {}, h("tr", {}, ...["Source", "Unit", "Pattern", "Action", "Reason", "Last matched", "On"].map(c => h("th", {}, c)))), body)),
+    h("details", {}, h("summary", { class: "small" }, "Add a mute by hand"), muteForm({}, reload)));
+}
+// Shadow mode: would the model have routed Flare well? Its per-pattern routes, compared
+// with what happened (helios-ctl logwatch-shadow-report). Only recorded, never acted on.
+function shadowCard(s) {
+  const pct = s.agreement === null ? "—" : `${Math.round(s.agreement * 100)}%`;
+  const list = (title, rows, what) => rows.length ? h("div", {}, h("h3", {}, title),
+    h("ul", { class: "list mute-list" }, rows.map(x => h("li", { class: "mute-pattern" },
+      h("code", { class: "mono mute-message" }, x.pattern),
+      h("div", { class: "small muted" }, `Model: ${x.verdict}${x.reason ? ` (“${x.reason}”)` : ""}. ${what(x)}`))))) : null;
+  return card("Log AI shadow check", h("span", { class: "muted small" }, s.enabled ? "Recording" : "Off"),
+    h("p", { class: "muted small", style: "margin-top:0" }, "Each check, the model also says whether each new warning should go to Flare or Aurora. That's only recorded: the rules, mutes and warm-up decide. This compares its answers with what happened."),
+    s.judged ? h("div", { class: "shadow-stats" },
+      ...[["Agreement", pct], ["Patterns judged", s.judged], ["False alarms", s.falseAlarms], ["Misses", s.misses], ["No answer", s.unknown]]
+        .map(([k, v]) => h("div", {}, h("span", { class: "muted small" }, k), h("strong", {}, String(v)))))
+      : h("p", { class: "small" }, s.enabled ? "Nothing recorded yet: it fills in as Log AI sees new warnings." : "Shadow mode is off (Advanced → AI log triage)."),
+    list("False alarms (it said Flare)", s.examples.falseAlarms, x => x.mutedBy ? `Muted by ${x.mutedBy}.` : "The rules judged it quiet."),
+    list("Misses (it said Aurora)", s.examples.misses, () => "It went to Flare and is still unmuted."),
+    s.models.length ? h("p", { class: "muted small" }, `Model: ${s.models.join(", ")}.`) : null);
+}
+function viewMutes(root) {
+  const host = h("div", { class: "grid" });
+  root.append(host);
+  // Pattern ids from a Mute button's link: copied character by character from a fixed
+  // alphabet, so nothing from the address itself reaches helios-ctl
+  const HEX = "0123456789abcdef";
+  const ids = (location.hash.split("/")[1] || "").split("-").filter(x => /^[0-9a-f]{16}$/.test(x)).slice(0, 10)
+    .map(x => Array.from(x, c => HEX.charAt(HEX.indexOf(c))).join(""));
+  const load = () => api("logwatch-mutes", ...(ids.length ? ["--patterns", ids.join("-")] : [])).then(r => {
+    const reload = () => { if (ids.length) history.replaceState(null, "", "#mutes"); viewMutes(root.replaceChildren() || root); };
+    const w = r.warmup || {};
+    const cards = [];
+    if (!r.enabled) cards.push(h("div", { class: "alert alert-warn small" }, "Log AI is off, so nothing is muted or sent right now. Turn it on under Advanced → Services."));
+    if (ids.length) cards.push(card(ids.length === 1 ? "Mute this alert" : "Mute these alerts", null,
+      h("p", { class: "muted small", style: "margin-top:0" }, "From the notification you tapped. Check the regex before you save: it mutes every line that matches."),
+      h("ul", { class: "list mute-list" }, r.patterns.map(p => mutePattern(p, reload, r.patterns.length === 1)))));
+    const recent = r.recent.filter(p => !ids.includes(p.hash));
+    const recentCard = card("Recent alerts", h("span", { class: "muted small" }, "Last 7 days"),
+      h("p", { class: "muted small", style: "margin-top:0" }, w.enabled === false
+        ? "Warm-up is off: a warning the model rates high goes straight to Flare."
+        : `A new warning goes to Aurora first, and to Flare once it comes back: ${w.count} times or in ${w.runs} checks within ${Math.round(w.windowMinutes / 60)} hours (Advanced → AI log triage).`),
+      recent.length ? h("ul", { class: "list mute-list" }, recent.map(p => mutePattern(p, reload, false)))
+        : h("p", { class: "muted small" }, "Nothing has alerted lately."));
+    const shadowBox = h("div");
+    cards.push(allMutesCard(r, reload), recentCard, shadowBox);
+    host.replaceChildren(...cards);
+    api("logwatch-shadow-report").then(s => shadowBox.replaceChildren(shadowCard(s))).catch(() => shadowBox.replaceChildren());
+  }).catch(e => host.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  load();
 }
 
 // Shown by a service's own tab when the service is off (or on but not applied yet)
@@ -2994,6 +3154,7 @@ const CHILD_PAGES = {
   filtering: { parent: "networks", label: "DNS & filtering", advanced: true },
   qos: { parent: "networks", label: "Internet & QoS" },
   history: { parent: "traffic", label: "Activity & history" },
+  mutes: { parent: "notifications", label: "Mutes" },
   printing: { parent: "notifications", label: "Printing", advanced: true },
   advanced: { parent: "notifications", label: "Advanced", advanced: true },
 };
@@ -3057,7 +3218,7 @@ function changeAdvancedMode(on) {
 for (const button of document.querySelectorAll("#category-mode button")) {
   button.addEventListener("click", () => { const on = button.dataset.mode === "advanced"; if (on !== advancedOn()) changeAdvancedMode(on); });
 }
-const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
+const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, mutes: viewMutes, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
 function rerender() {
   const oldFirewallLinks = { "#firewall/filtering": "#filtering", "#upnp": "#firewall/forwarding",

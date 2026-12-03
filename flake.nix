@@ -162,6 +162,44 @@
           failed = map builtins.head (builtins.filter (c: !(builtins.elemAt c 1)) checks);
         in if failed == [ ] then nixpkgs.legacyPackages.${system}.runCommand "logwatch-verdicts" { } "touch $out"
            else throw "logwatch-verdicts: ${lib.concatStringsSep "; " failed}";
+        # Flare mutes and warm-up: pkgs/logwatch-mutes.nix accepts and refuses the same
+        # mutes as helios-ctl (tests/fixtures/logwatch-mute-cases.json, which
+        # tests/test_helios_ctl.py runs through helios-ctl), the shipped defaults pass,
+        # and state.json's mutes and warm-up reach the unit. Evaluation only.
+        logwatch-mutes = let
+          mutes = import ./pkgs/logwatch-mutes.nix { inherit lib; };
+          cases = lib.importJSON ./tests/fixtures/logwatch-mute-cases.json;
+          withLw = lw: (example.extendModules { modules = [ { helios.state = lib.mkForce (example.config.helios.state // {
+            services = (example.config.helios.state.services or { }) // { logwatch.enabled = true; notifications.enabled = true; };
+            logwatch = lw;
+          }); } ]; }).config;
+          fan = builtins.elemAt cases.valid 1;
+          lw = { mutes = [ fan { id = "u-hand"; message = "(broken"; } ]; disabledMutes = [ "avahi" ]; warmup = { count = 7; }; };
+          c = withLw lw;
+          env = c.systemd.services.logwatch.environment;
+          tsv = lib.splitString "\n" (mutes.tsv (mutes.effective lw));
+          conf = builtins.fromJSON (builtins.unsafeDiscardStringContext c.environment.etc."helios/config.json".text);
+          badWarmup = withLw { warmup = { count = 1; }; };
+          checks = [
+            [ "valid cases accepted" (lib.all (m: mutes.muteProblem m == null) cases.valid) ]
+            [ "invalid cases refused" (lib.all (m: mutes.muteProblem m != null) cases.invalid) ]
+            [ "defaults pass" (lib.all (d: mutes.muteProblem d == null) mutes.catalog.defaults) ]
+            [ "user's first" (lib.hasPrefix "${fan.id}\taurora\tkernel\t" (builtins.head tsv)) ]
+            [ "disabled default left out" (!lib.any (lib.hasPrefix "avahi\t") tsv) ]
+            [ "other defaults kept" (lib.any (lib.hasPrefix "heliopause-knock\taurora\t\t") tsv) ]
+            [ "bad mute left out, with a warning" ((mutes.userMutes lw).valid == [ fan ]
+              && lib.any (lib.hasInfix "logwatch.mutes: u-hand") c.warnings) ]
+            [ "warm-up from state.json" (env.WARMUP == "on" && env.WARMUP_COUNT == "7" && env.WARMUP_RUNS == "3") ]
+            [ "bad warm-up refused" (lib.any (x: !x.assertion && lib.hasInfix "warmup.count" x.message) badWarmup.assertions) ]
+            [ "mute button url" (lib.hasSuffix ":9090/photosphere#mutes/" env.MUTE_URL) ]
+            [ "severe and watch lists" (env ? SEVERE_FILE && env ? WATCH_FILE && !(env ? NOISE_FILE)) ]
+            [ "shadow mode on by default, off from state.json" (env.SHADOW == "on" && env ? MODEL_NAME
+              && (withLw { shadow = false; }).systemd.services.logwatch.environment.SHADOW == "off") ]
+            [ "helios-ctl gets the catalog" (conf.logwatch.mutes.defaults == mutes.catalog.defaults) ]
+          ];
+          failed = map builtins.head (builtins.filter (x: !(builtins.elemAt x 1)) checks);
+        in if failed == [ ] then nixpkgs.legacyPackages.${system}.runCommand "logwatch-mutes" { } "touch $out"
+           else throw "logwatch-mutes: ${lib.concatStringsSep "; " failed}";
         # Caddy with each DNS plugin the gate's own-domain certificate can use
         caddy-cloudflare = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "cloudflare"; };
         caddy-desec = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "desec"; };

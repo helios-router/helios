@@ -2,7 +2,7 @@
 
 The Notifications section (System tab) sets up and tests push notifications from the router to your phone. HeliOS runs its own notification server (ntfy) on the router. Your phone subscribes to it with the free ntfy app, and the router posts messages when something needs your attention. (Inside HeliOS this feature is called Solar Wind.)
 
-Related pages: [Overview](Page-Overview), [Hardware](Page-Hardware) (UPS alerts).
+Related pages: [Overview](Page-Overview), [Hardware](Page-Hardware) (UPS alerts), [Mutes](Page-Mutes).
 
 ## Topics
 
@@ -74,12 +74,19 @@ The card also shows the server address (with **Copy**), the username, and the pa
 | UPS: back on mains, communication restored | aurora |
 | Weekly security scan finds new critical or high findings | flare |
 | Weekly security scan finishes with only lower findings | aurora |
-| AI log triage: critical log events (including the router's trap: any try on an admin port, a third distinct trapped port, or repeated web-port tries from one device; and every successful SSH login), warnings it summarises | flare or aurora |
+| AI log triage: severe log events, at once (kernel oops, panic or BUG, out-of-memory kills, disk and filesystem errors, segfaults, sign-ins such as every successful SSH login, and the router's trap: any try on an admin port, a third distinct trapped port, or repeated web-port tries from one device) | flare (urgent) |
+| AI log triage: a new warning that would alert (the model rates it high, or a failed start, link down, nftables or Kea error) | aurora first ("new log warning"); flare once it comes back ("recurring log warning"), see [Warm-up](Page-Mutes#warm-up) |
+| AI log triage: warnings the model rates medium | aurora |
+| AI log triage: lines a mute sends to Aurora ("notable log events") | aurora |
 | Router trap knock: a single try on the router's web ports (80, 443, an AdGuard or DNS web port) from a network without admin access, such as a tablet app checking its connection ("notable log events"; the try was dropped) | aurora |
 | AI log triage paused or resumed because the router was busy | aurora |
 | AI log triage: the model's verdict on every check, or why a check was skipped or failed | photon (low priority) |
 
 The log-based alerts need the optional log watcher service to be on (Advanced tab, Services). The other alerts need only notifications to be on.
+
+## Mutes and warm-up
+
+Log AI warnings can be muted, and new ones warm up on Aurora before they reach Flare. Both are on their own page: [Mutes](Page-Mutes), which also explains the Mute button on Log AI's notifications.
 
 ## Setup details
 
@@ -100,5 +107,7 @@ The log-based alerts need the optional log watcher service to be on (Advanced ta
 - Page: `viewSolarWind` (`pkgs/photosphere/photosphere.js:1053`), login form `phoneLoginForm` (`:1030`).
 - Backend: `cmd_notify_info` (`pkgs/helios-ctl.py:2546`, with `--reveal` for the password), `cmd_notify_test` (`:2554`), `cmd_notify_recent` (`:2563`), `cmd_notify_credentials` (`:2497`), `sw_setup` (`:2459`), the sender `notify` (`:2425`).
 - Callers of `notify`: `cmd_uplink_check` (`:2599`), `cmd_unit_failed` / `cmd_recover` (`:1187`, `:1204`), reboot commands (`:1130-1170`), `cmd_ups_forward` (`:3254`), `cmd_vulnix_report` (`:3300`), and `pkgs/logwatch.sh`.
-- Router side: `modules/solar-wind.nix` (ntfy server, setup unit, Tailscale Funnel), site options in `modules/options.nix` (`helios.solarWind.*`), alert rules in `modules/discovery.nix`.
-- State is not in `state.json`: tokens and logins live in `/var/lib/helios`.
+- Router side: `modules/solar-wind.nix` (ntfy server, setup unit, Tailscale Funnel), site options in `modules/options.nix` (`helios.solarWind.*`), the Log AI unit in `modules/discovery.nix`.
+- Log AI's rules: severe and watch lists, built-in mutes and the checks' probe lines in `pkgs/logwatch-mutes.json`; the checks in `pkgs/helios-ctl.py` (`lw_regex_problem`, `lw_mute_problem`) and again, for a rebuild, in `pkgs/logwatch-mutes.nix`; both are tested against `tests/fixtures/logwatch-mute-cases.json`. The run itself: `pkgs/logwatch.sh` with `pkgs/logwatch.awk` (mute matching and warm-up). Warm-up state is in `/var/lib/logwatch/worker/seen.tsv`, mute hits in `mute-hits.tsv` there.
+- Mutes page: see [Mutes](Page-Mutes#under-the-hood).
+- State is not in `state.json`: tokens and logins live in `/var/lib/helios`. Mutes, warm-up and shadow mode settings are in `state.json` (`logwatch`).

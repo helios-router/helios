@@ -1,0 +1,69 @@
+{
+  "_comment": "Log AI (logwatch) classification. Read by modules/discovery.nix (pkgs/logwatch-mutes.nix validates it) and by helios-ctl (logwatch-mutes and friends); the rules are the same on both sides. A line is 'unit: message' with every number (and 0x... hex) replaced by #. severe: case-insensitive regexes on the raw line that go to Flare at once, ahead of the mutes; mutes can't touch them. watch: lines that are worth an alert without asking the model, but go through the warm-up first. mutes: unit (a full match on the unit; absent = any unit) plus message (a search in the message); action ignore drops the line, aurora sends it to the low-priority topic instead of triage. Mute regexes use a portable subset (see wiki/Configuration.md): no backslash before a letter or digit, no (?, no { }, no backslash or [ inside a bracket expression. probes: no mute may match a protected line, or every generic line of a unit it covers.",
+  "severe": [
+    "I/O error", "EXT([0-9]+|#)-fs (error|warning \\(device)", "BTRFS (error|critical)", "XFS \\(.*\\): (Corruption|metadata I/O error)",
+    "Buffer I/O", "\\bSMART\\b", "Out of memory", "oom-kill", "oom_reaper", "segfault", "general protection",
+    "Machine Check", "mce:", "Kernel panic", "kernel BUG", "\\bBUG: ", "\\bOops: ",
+    "Accepted (password|publickey|keyboard-interactive)", "Failed password for", "authentication failure",
+    "heliopause-trap: "
+  ],
+  "watch": [
+    "trunk0: Link is Down", "r8152.*disconnect", "USB disconnect",
+    "nftables.*(error|failed)", "kea-dhcp4.*(ERROR|FATAL)",
+    "Failed to start", "entered failed state"
+  ],
+  "limits": { "userMutes": 100, "id": 48, "unit": 120, "message": 200, "reason": 160 },
+  "probes": {
+    "units": ["kernel", "systemd", "init.scope", "sshd.service", "x.service"],
+    "messages": ["#", "x", "ok"],
+    "protected": [
+      ["kernel", "Out of memory: Killed process # (kea-dhcp#) total-vm:#kB, anon-rss:#kB"],
+      ["kernel", "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),task=kea-dhcp#,pid=#,uid=#"],
+      ["kernel", "BUG: unable to handle page fault for address: ffff#"],
+      ["kernel", "Oops: # [#] PREEMPT SMP NOPTI"],
+      ["kernel", "Kernel panic - not syncing: Fatal exception in interrupt"],
+      ["kernel", "general protection fault, probably for non-canonical address #x#: # [#] SMP"],
+      ["kernel", "kea-dhcp#[#]: segfault at # ip # sp # error # in libc.so.#[#+#]"],
+      ["kernel", "EXT#-fs error (device sda#): ext#_find_entry:#: inode ##: comm ls: reading directory lblock #"],
+      ["kernel", "Buffer I/O error on dev sda#, logical block #, async page read"],
+      ["kernel", "I/O error, dev nvme#n#, sector # op #x#:(READ) flags #x# phys_seg # prio class #"],
+      ["kernel", "BTRFS error (device nvme#n#p#): bdev /dev/nvme#n#p# errs: wr #, rd #, flush #, corrupt #, gen #"],
+      ["kernel", "mce: [Hardware Error]: Machine check events logged"],
+      ["smartd.service", "Device: /dev/sda [SAT], SMART Prefailure Attribute: # Reallocated_Sector_Ct changed from # to #"],
+      ["sshd.service", "Failed password for root from #.#.#.# port # ssh#"],
+      ["sshd.service", "Accepted publickey for admin from #.#.#.# port # ssh#: ED##### SHA###:abc"],
+      ["sshd.service", "pam_unix(sshd:auth): authentication failure; logname= uid=# euid=# tty=ssh ruser= rhost=#.#.#.#"],
+      ["cockpit.service", "pam_unix(cockpit:auth): authentication failure; logname= uid=# euid=# tty= ruser= rhost=::ffff:#.#.#.#"],
+      ["kernel", "heliopause-trap: IN=wan# OUT= MAC= SRC=#.#.#.# DST=#.#.#.# LEN=# PROTO=TCP SPT=# DPT=#"]
+    ]
+  },
+  "defaults": [
+    { "id": "kernel-acpi", "unit": "kernel", "message": "ACPI", "action": "ignore",
+      "reason": "Firmware (BIOS) table bugs the kernel reports and works around at boot." },
+    { "id": "kernel-spectre", "unit": "kernel", "message": "Spectre", "action": "ignore",
+      "reason": "CPU vulnerability notices at boot; the kernel's mitigations are already on." },
+    { "id": "kernel-cpu-bug-smt", "unit": "kernel", "message": "CPU bug present and SMT on", "action": "ignore",
+      "reason": "A boot notice about Hyper-Threading and a known CPU bug; nothing to act on." },
+    { "id": "kernel-hrtimer", "unit": "kernel", "message": "hrtimer: interrupt took # ns", "action": "ignore",
+      "reason": "A timer interrupt ran late once (common under virtualisation or load); harmless." },
+    { "id": "kernel-perf-interrupt", "unit": "kernel", "message": "perf: interrupt took too long", "action": "ignore",
+      "reason": "The kernel turned down its own profiling sample rate; harmless." },
+    { "id": "kernel-workqueue-hog", "unit": "kernel", "message": "workqueue: .* hogged CPU for", "action": "ignore",
+      "reason": "A kernel developer hint about a busy work item; not a fault." },
+    { "id": "kernel-regulatory-db", "unit": "kernel", "message": "regulatory\\.db", "action": "ignore",
+      "reason": "No Wi-Fi regulatory database: the router has no Wi-Fi radio of its own to configure." },
+    { "id": "kernel-overlayfs-fallback", "unit": "kernel", "message": "overlayfs: .*(falling back|does not support)", "action": "ignore",
+      "reason": "Podman's overlay storage picked a slower option the filesystem supports; harmless." },
+    { "id": "kernel-unknown-cmdline", "unit": "kernel", "message": "Unknown kernel command line parameters", "action": "ignore",
+      "reason": "Boot options meant for user space (passed on to systemd); harmless." },
+    { "id": "avahi", "unit": "avahi-daemon(\\.service)?", "message": ".*", "action": "ignore",
+      "reason": "mDNS chatter: name conflicts and invalid packets from devices on the LAN." },
+    { "id": "systemd-executable-unit", "unit": "init\\.scope|systemd", "message": "Configuration file .* is marked executable", "action": "ignore",
+      "reason": "A unit file with an executable bit; systemd carries on and says so." },
+    { "id": "adguard-client-hangup", "unit": "adguardhome(-[A-Za-z#_.-]+)?(\\.service)?",
+      "message": "dnsproxy: (reading|writing) msg.*err=.*(connection reset by peer|broken pipe|i/o timeout|EOF)", "action": "ignore",
+      "reason": "A device closed its DNS-over-TCP connection to AdGuard Home; the device's doing, not the router's." },
+    { "id": "heliopause-knock", "message": "heliopause-knock: ", "action": "aurora",
+      "reason": "A lone hit on a web port of the trap: a scanner knocking. A sweep or the admin port still alerts." }
+  ]
+}

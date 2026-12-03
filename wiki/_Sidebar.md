@@ -20,6 +20,7 @@
 * [DNS & filtering](Page-Filtering)
 * [Traffic](Page-Traffic)
 * [Notifications](Page-Notifications)
+* [Mutes](Page-Mutes)
 * [Remote Access](Page-Remote-Access)
 * [Internet & QoS](Page-QoS)
 * [UPnP & Port Forwarding](Page-UPnP)

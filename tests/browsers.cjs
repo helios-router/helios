@@ -21,7 +21,7 @@ const CATEGORIES = {
   firewall: [],
   remote: [],
   traffic: ["history"],
-  notifications: ["printing", "advanced"],
+  notifications: ["mutes", "printing", "advanced"],
 };
 const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "notifications"];
 // Phones: the bottom bar has the first four; the rest are under More
@@ -395,6 +395,57 @@ async function checkFirewall(page, size) {
   await ruleRow.waitFor();
 }
 
+// System → Mutes, as a Flare's Mute button opens it (#mutes/<pattern ids>): the
+// pattern is filled in, the new mute shows in the one table of all mutes (filter and
+// search work), it's removed again, a default is switched off and on, severe lines
+// aren't offered, and log text never becomes markup
+async function checkMutes(page) {
+  await page.goto(url + "#overview");
+  await page.goto(url + "#mutes/2c7e5d90a4b13f66");
+  const alert = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Mute this alert", exact: true }) });
+  await alert.getByText(/dnsproxy: upstream https:\/\/dns\.example\.com/).first().waitFor();
+  const message = alert.getByLabel(/^Message/);
+  if (!(await message.inputValue()).startsWith("\\[error[]] dnsproxy: upstream")) throw new Error(`message not filled in: ${await message.inputValue()}`);
+  if (await alert.getByLabel(/^Unit/).inputValue() !== "adguardhome-family\\.service") throw new Error("unit not filled in");
+  await alert.getByRole("button", { name: "Mute…", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Mute", exact: true }).click();
+  const all = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "All mutes", exact: true }) });
+  const mine = all.locator("tbody tr").filter({ hasText: "dnsproxy: upstream" });
+  await mine.waitFor();
+  if (!await mine.getByText("Yours", { exact: true }).count()) throw new Error("new mute not marked as yours");
+  if (await page.getByRole("heading", { name: "Mute this alert", exact: true }).count()) throw new Error("the filled-in card stayed after saving");
+  if (!/#mutes$/.test(page.url())) throw new Error(`still on ${page.url()}`);
+  // One table: defaults and yours; filter by source, then search
+  const rows = all.locator("tbody tr");
+  const total = await rows.count();
+  if (total < 10) throw new Error(`only ${total} rows`);
+  await all.getByLabel("Source").selectOption("yours");
+  if (await rows.count() !== 1) throw new Error("source filter didn't narrow to yours");
+  await all.getByLabel("Source").selectOption("all");
+  await all.getByLabel("Search mutes").fill("avahi");
+  if (await rows.count() !== 1 || !await rows.getByText("Default", { exact: true }).count()) throw new Error("search didn't find the avahi default");
+  await all.locator('tr[data-mute="avahi"] td').filter({ hasText: /214×/ }).waitFor();
+  await all.getByLabel("Search mutes").fill("");
+  const recent = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Recent alerts", exact: true }) });
+  await recent.getByText("Already muted by", { exact: false }).first().waitFor();
+  await recent.getByText(/always alerts and can't be muted/).waitFor();
+  await recent.getByText("kernel: usb #-#: device <b>not</b> accepting address #, error -#", { exact: true }).waitFor();
+  const shadowCard = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Log AI shadow check", exact: true }) });
+  await shadowCard.getByText("84%", { exact: true }).waitFor();
+  await shadowCard.getByText(/network <i>errors<\/i> on the LAN/).waitFor();
+  if (await page.locator("#view b, #view i").count()) throw new Error("log text rendered as HTML");
+  await mine.getByRole("button", { name: /^Remove / }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+  await all.locator("tbody tr").filter({ hasText: "dnsproxy: upstream" }).waitFor({ state: "detached" });
+  const avahi = all.getByRole("checkbox", { name: "Mute avahi", exact: true });
+  await avahi.uncheck();
+  await page.getByText("Default mute off", { exact: true }).waitFor();
+  await page.goto(url + "#overview");
+  await page.goto(url + "#mutes");
+  if (await avahi.isChecked()) throw new Error("switching a default mute off didn't stick");
+  await avahi.check();
+}
+
 async function run(engine, size) {
   const browser = await pw[engine].launch();
   const ctx = await browser.newContext({ viewport: SIZES[size], deviceScaleFactor: 1 });
@@ -485,7 +536,10 @@ async function run(engine, size) {
     if (await page.locator("#adv-btn").count()) fail("the gear button is back; Basic/Advanced lives in the section bar");
     await mode("basic").click();
     await page.waitForURL(current => current.hash === "#notifications");
-    await page.locator("#category-sections").waitFor({ state: "hidden" });
+    // Basic: System shows only Notifications and Mutes (the advanced pages are hidden)
+    const sysNav = page.getByRole("navigation", { name: "System sections" });
+    await sysNav.getByRole("link", { name: "Mutes", exact: true }).waitFor();
+    await sysNav.getByRole("link", { name: "Printing", exact: true }).waitFor({ state: "detached" });
     if (await mode("basic").getAttribute("aria-pressed") !== "true" || await mode("advanced").getAttribute("aria-pressed") !== "false")
       fail("switching to Basic left the switch out of sync");
     await page.goto(url + "#notifications");
@@ -514,6 +568,7 @@ async function run(engine, size) {
     await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   await checkNotifyTopics(page).catch(error => fail(`notification topics: ${error.message}`));
+  await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
   await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   // Last: it leaves pending changes (the gate turned on), which hold back Install update

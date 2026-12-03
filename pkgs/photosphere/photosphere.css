@@ -540,3 +540,16 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .gate-change { margin-top: 10px; }
 .gate-change > summary { cursor: pointer; }
 .update-progress { display: grid; gap: 6px; margin: 4px 0 10px; }
+
+/* Flare mutes */
+.mute-list li { align-items: flex-start; }
+.mute-list li.mute-pattern { display: block; }
+.mute-item { min-width: 0; flex: 1; }
+.mute-message { display: block; margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; }
+.mute-form { margin-top: 8px; display: grid; gap: 8px; }
+.mute-form .inline-fields input { width: 100%; }
+.mutes-table td { vertical-align: top; }
+.mutes-table .mute-message { margin: 0; min-width: 14em; }
+.shadow-stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 4px 0 8px; }
+.shadow-stats div { display: flex; flex-direction: column; }
+.shadow-stats strong { font-size: 20px; }

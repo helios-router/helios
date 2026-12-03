@@ -9,11 +9,9 @@
 # "error", ...) once negations such as "no errors" or "0 errors" are taken out.
 # Priority 0-2 (emerg, alert, crit) always stays.
 #
-# Benign by name: AdGuard Home's dnsproxy tags a DNS client that hangs up on it
-# ("reading msg ... err=... connection reset by peer", broken pipe, i/o timeout, EOF)
-# as [error]. That's the client's doing, not the router's, so those lines are
-# dropped for every AdGuard instance (adguardhome, adguardhome-<tier>). Upstream,
-# config and filter errors don't match and still count.
+# Lines that are benign by name (AdGuard's DNS clients hanging up, avahi, ...) aren't
+# picked out here: they're mutes, in pkgs/logwatch-mutes.json, where Photosphere can
+# list them and the user can add their own.
 
 def prio: (.PRIORITY // "6" | tonumber? // 6);
 def msg: (.MESSAGE | tostring);
@@ -33,13 +31,8 @@ def reports_problem:
 
 def unit: (._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "kernel");
 
-def client_hangup:
-  (unit | test("^adguardhome(-[A-Za-z0-9_.-]+)?(\\.service)?$"))
-  and (msg | test("\\bdnsproxy: (?:reading|writing) msg\\b.*\\berr=.*(?:connection reset by peer|broken pipe|i/o timeout|\\bEOF\\b)"));
-
 def keep:
-  (client_hangup | not) and (
   prio <= 2
-  or ((msg | tag_level) as $t | $t == null or ($t | quiet | not) or (msg | reports_problem)));
+  or ((msg | tag_level) as $t | $t == null or ($t | quiet | not) or (msg | reports_problem));
 
 select(keep) | (unit + ": " + msg)

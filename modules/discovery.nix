@@ -65,35 +65,29 @@ let
     text = builtins.readFile ../pkgs/helios-ai-model.sh;
   };
 
-  # Lines matching these regexes are dropped before anything else
-  noise = [
-    "kernel: .*ACPI.*"
-    "kernel: .*Spectre.*"
-    "avahi-daemon.*: .*"
-    "systemd\\[1\\]: .*Configuration file .* is marked executable"
-  ];
-  # Lines matching these always alert immediately (flare) — no AI involved
-  critical = [
-    "I/O error" "EXT4-fs error" "Buffer I/O" "SMART" "Out of memory" "oom-kill"
-    "segfault" "general protection" "Machine Check" "mce:"
-    "trunk0: Link is Down" "r8152.*disconnect" "USB disconnect"
-    "nftables.*(error|failed)" "kea-dhcp4.*(ERROR|FATAL)"
-    "Failed to start" "entered failed state"
-    "Accepted (password|publickey) for"          # any successful SSH login
-    "heliopause-trap: "                          # admin port, or a sweep of the web ports (heliopause.nix)
-  ];
-  # Lines matching these go straight to the informational topic (aurora), no AI
-  # involved, and are kept out of the model's triage
-  notable = [
-    "heliopause-knock: "                         # a lone web-port hit on the trap (heliopause.nix)
-  ];
+  # What logwatch does with a line before the model sees it (pkgs/logwatch-mutes.json):
+  # severe lines go to Flare at once; mutes drop a line or send it to Aurora; watch lines
+  # skip the model but go through the warm-up. The user's mutes (state.json
+  # logwatch.mutes, logwatch.disabledMutes) apply from the next run: helios-run-logwatch
+  # asks helios-ctl for the list each time. The list built here is the fallback.
+  mutes = import ../pkgs/logwatch-mutes.nix { inherit lib; };
+  lwState = cfg.state.logwatch or { };
+  userMutes = mutes.userMutes lwState;
+  warmup = if builtins.isAttrs st.warmup then st.warmup else catalog.defaults.warmup;  # (asserted below)
   toFile = name: lines: pkgs.writeText name (lib.concatStringsSep "\n" lines + "\n");
+  mutesFile = pkgs.writeText "logwatch-mutes.tsv" (mutes.tsv (mutes.effective lwState));
+  # Where a Flare's Mute button opens Photosphere: the passkey gate when it's on, else
+  # Cockpit on the router's own name (an admin sign-in either way)
+  photosphereUrl = if lw.photosphereUrl != null then lw.photosphereUrl
+    else if cfg.internal.on "gate" then cfg.internal.gate.url
+    else "https://${cfg.hostName}.${cfg.domain}:9090";
 
   logwatch = pkgs.writeShellApplication {
     name = "logwatch";
     runtimeInputs = with pkgs; [ jq curl gnugrep gnused gawk coreutils inetutils ];
     text = ''
       LOGWATCH_FILTER=${../pkgs/logwatch-filter.jq}
+      LOGWATCH_AWK=${../pkgs/logwatch.awk}
     '' + builtins.readFile ../pkgs/logwatch.sh;
   };
   logwatchTag = builtins.substring 0 16 (builtins.hashString "sha256" (toString logwatch));
@@ -159,6 +153,14 @@ let
       if [[ -f "$STATE_DIR/seen.tsv" && ! -e "$worker/seen.tsv" ]]; then
         cp "$STATE_DIR/seen.tsv" "$worker/seen.tsv"
       fi
+      # This run's mutes: state.json as it is now (no rebuild needed after a Mute), or
+      # the list from the last rebuild if helios-ctl can't say
+      if ${ctl} logwatch-mutes --tsv > "$worker/mutes.tsv.new"; then
+        mv "$worker/mutes.tsv.new" "$worker/mutes.tsv"
+      else
+        echo "helios-ctl logwatch-mutes failed; using the mutes from the last rebuild" >&2
+        cp "$MUTES_FILE" "$worker/mutes.tsv"
+      fi
 
       # Keep the host cursor outside the container. A failed Podman start leaves
       # the batch available for the next timer run.
@@ -174,10 +176,12 @@ let
         podman run --rm --interactive --name helios-logwatch --replace --pull=never \
           --network=host --uts=host --cgroups=disabled --read-only --cap-drop=all \
           --security-opt=no-new-privileges \
-          --env STATE_DIR=/work --env LLM_URL --env NOISE_FILE --env CRITICAL_FILE --env NOTABLE_FILE \
-          --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES \
-          --volume "$worker:/work" --volume "$NOISE_FILE:$NOISE_FILE:ro" \
-          --volume "$CRITICAL_FILE:$CRITICAL_FILE:ro" --volume "$NOTABLE_FILE:$NOTABLE_FILE:ro" "''${credentials[@]}" ${logwatchImage}
+          --env STATE_DIR=/work --env LLM_URL --env MUTES_FILE=/work/mutes.tsv --env SEVERE_FILE --env WATCH_FILE \
+          --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES --env MUTE_URL \
+          --env WARMUP --env WARMUP_WINDOW --env WARMUP_COUNT --env WARMUP_RUNS --env WARMUP_GROWTH \
+          --env SHADOW --env MODEL_NAME \
+          --volume "$worker:/work" --volume "$SEVERE_FILE:$SEVERE_FILE:ro" \
+          --volume "$WATCH_FILE:$WATCH_FILE:ro" "''${credentials[@]}" ${logwatchImage}
       mv "$next_cursor" "$cursor"
     '';
   };
@@ -203,6 +207,9 @@ lib.mkMerge [
       || builtins.match "/var/lib/llm/[A-Za-z0-9_-][A-Za-z0-9._-]*[.]gguf" st.customPath != null;
     message = "state.json logwatch: customPath must be a .gguf file directly in /var/lib/llm";
   } {
+    assertion = mutes.warmupProblems st.warmup == [ ];
+    message = "state.json logwatch: ${lib.concatStringsSep "; " (mutes.warmupProblems st.warmup)}";
+  } {
     assertion = !local || !config.services.llama-cpp.enable;
     message = "HeliOS Log AI runs llama.cpp in Podman. Remove the native services.llama-cpp.enable setting.";
   } {
@@ -214,7 +221,9 @@ lib.mkMerge [
   }];
   # The download needs the folder (z above only fixes one that's there already)
   systemd.tmpfiles.rules = lib.optional fetchOn "d /var/lib/llm 0750 root llm -";
-  warnings = lib.optional (local && lw.fetch.enable && !fetchOn)
+  # A hand-edited mute that helios-ctl would refuse: left out (helios-ctl leaves it out too)
+  warnings = map (p: "state.json logwatch.mutes: ${p} (ignored)") userMutes.problems
+    ++ lib.optional (local && lw.fetch.enable && !fetchOn)
     "Log AI: nothing downloads ${modelPath}. Copy the model there, or set helios.logwatch.fetch.url and .sha256 (helios.logwatch.fetch.enable = false silences this).";
 
   # Download the model (once; checked against its pinned sha256), then start Log AI.
@@ -352,9 +361,22 @@ lib.mkMerge [
     environment = {
       STATE_DIR = "/var/lib/logwatch";
       LLM_URL = llmUrl;
-      NOISE_FILE = toString (toFile "logwatch-noise" noise);
-      CRITICAL_FILE = toString (toFile "logwatch-critical" critical);
-      NOTABLE_FILE = toString (toFile "logwatch-notable" notable);
+      MUTES_FILE = toString mutesFile;
+      SEVERE_FILE = toString (toFile "logwatch-severe" mutes.catalog.severe);
+      WATCH_FILE = toString (toFile "logwatch-watch" mutes.catalog.watch);
+      # Warm-up (state.json logwatch.warmup): a new pattern goes to Aurora; it goes to
+      # Flare once it's seen COUNT times, or in RUNS runs, within WINDOW minutes, or a
+      # run has GROWTH times as many as the one before
+      WARMUP = if warmup.enabled then "on" else "off";
+      WARMUP_WINDOW = toString warmup.windowMinutes;
+      WARMUP_COUNT = toString warmup.count;
+      WARMUP_RUNS = toString warmup.runs;
+      WARMUP_GROWTH = toString warmup.growth;
+      MUTE_URL = "${photosphereUrl}/photosphere#mutes/";
+      # Shadow mode (state.json logwatch.shadow): the same model call also says flare or
+      # aurora per pattern; recorded in worker/shadow.jsonl, never acted on
+      SHADOW = if (st.shadow or true) == true then "on" else "off";
+      MODEL_NAME = if local then baseNameOf modelPath else "remote";
       NTFY_BASE = if cfg.internal.on "notifications" then cfg.internal.solarWindUrl else "";
       TOPIC_FLARE = sw.topics.flare;
       TOPIC_AURORA = sw.topics.aurora;
