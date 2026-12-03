@@ -369,8 +369,9 @@ lib.mkMerge [
       # Unload the model, then post the run's verdict (or why there was none) to the
       # admin-only Log AI topic. ExecStopPost also runs after a skipped ExecCondition
       # ($SERVICE_RESULT=exec-condition) or a failed run, so every timer run gets one line.
+      # With notifications off it only logs the line to the journal.
       ExecStopPost = lib.optional (local && !st.keepLoaded) "+${pkgs.systemd}/bin/systemctl stop llama-cpp.service"
-        ++ lib.optional (st.verdicts && cfg.internal.on "notifications") "-${ctl} logwatch-report";
+        ++ lib.optional st.verdicts "-${ctl} logwatch-report";
       StateDirectory = "logwatch";
       StateDirectoryMode = "0700";
       # Pass the publish token via a read-only systemd credential mount.
