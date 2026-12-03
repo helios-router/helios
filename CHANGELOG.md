@@ -166,6 +166,12 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Log AI no longer reports `helios-admin@… Failed with result 'exit-code'`
+  when a Photosphere request ends early, for example when you close the page or
+  the sign-in ends while a request is running. The admin service crashed because
+  there was no one left to answer. It now notes that the caller went away and
+  ends normally. Refusals are still logged as warnings, and real errors still
+  fail the service.
 - Flare no longer sends "high log warning" alerts for AdGuard Home's routine
   info lines, such as "filtering: updated filter" after a blocklist update.
   Podman files every line a container writes to stderr as an error, so Log AI

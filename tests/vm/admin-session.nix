@@ -83,6 +83,14 @@ in
     users.users.admin = { isNormalUser = true; password = "test-password"; extraGroups = [ "wheel" ]; };
     environment.systemPackages = [ (pkgs.python3.withPackages (ps: [ ps.websocket-client ])) ];
     environment.etc."session-client.py".text = client;
+    # Sends a request and leaves without waiting for the answer
+    environment.etc."gone-client.py".text = ''
+      import socket
+      s = socket.socket(socket.AF_UNIX)
+      s.connect("/run/helios-admin.sock")
+      s.sendall(b'{"args": ["hello"]}\n')
+      s.close()
+    '';
     # The same system with changed helios-admin@ and cockpit-session@ units, as an
     # update would bring
     specialisation.updated.configuration.systemd.services = {
@@ -164,6 +172,13 @@ in
         out = machine.succeed("python3 /etc/session-client.py")
         ran = json.loads(json.loads(out.split("admin ", 1)[1].split("\n", 1)[0])["out"])
         assert ran["uid"] == 0 and ran["generation"] == "2", ran
+
+    with subtest("a caller that leaves before the answer isn't a service failure"):
+        for _ in range(3):
+            machine.succeed("su admin -c 'python3 /etc/gone-client.py'")
+        machine.wait_until_succeeds("journalctl -b --no-pager | grep -q 'caller went away'", timeout=30)
+        machine.wait_until_fails("systemctl list-units --no-legend --state=active 'helios-admin@*.service' | grep -q .", timeout=30)
+        machine.fail("journalctl -b --no-pager -u 'helios-admin@*' | grep -E 'Failed with result|Traceback'")
 
     with subtest("no helios-admin@ or cockpit-session@ instance failed to spawn"):
         machine.fail("journalctl -b --no-pager | grep -E 'Got no socket|Failed at step .* spawning'")
