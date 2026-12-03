@@ -42,7 +42,8 @@ let
                     return out, msg.get("exit-status")
     bin = "/run/current-system/sw/bin/"
     print("left", spawn(1, [bin + "helios-session-left"])[0].strip(), flush=True)
-    out, status = spawn(2, [bin + "helios-admin", "hello", "two words"], "from stdin")
+    args = sys.argv[2:] if sys.argv[1:2] == ["call"] else ["hello", "two words"]
+    out, status = spawn(2, [bin + "helios-admin", *args], "from stdin")
     print("admin", json.dumps({"out": out, "status": status}), flush=True)
     if sys.argv[1:] == ["stay"]:
         start = time.time()
@@ -68,14 +69,18 @@ in
       idleMinutes = 10;
       maxMinutes = 2;
       user = "admin";
-      # Stands in for helios-ctl: shows who ran it, with what
+      # Stands in for helios-ctl: shows who ran it, with what ("slow" takes a while)
       command = toString (pkgs.writeShellScript "fake-helios-ctl" ''
-        printf '{"ok": true, "uid": %s, "args": "%s", "stdin": "%s"}' "$(id -u)" "$*" "$(cat)"
+        if [ "$1" = slow ]; then sleep 45; fi
+        printf '{"ok": true, "uid": %s, "args": "%s", "stdin": "%s", "generation": "%s"}' \
+          "$(id -u)" "$*" "$(cat)" "''${HELIOS_TEST_GENERATION:-1}"
       '');
     };
     users.users.admin = { isNormalUser = true; password = "test-password"; extraGroups = [ "wheel" ]; };
     environment.systemPackages = [ (pkgs.python3.withPackages (ps: [ ps.websocket-client ])) ];
     environment.etc."session-client.py".text = client;
+    # The same system with a changed helios-admin@ unit, as an update would bring
+    specialisation.updated.configuration.systemd.services."helios-admin@".environment.HELIOS_TEST_GENERATION = "2";
   };
 
   testScript = ''
@@ -107,7 +112,7 @@ in
         admin = json.loads(machine.succeed("sed -n 's/^admin //p' /tmp/stay.log"))
         assert admin["status"] == 0, admin
         ran = json.loads(admin["out"])
-        assert ran == {"ok": True, "uid": 0, "args": "hello two words", "stdin": "from stdin"}, ran
+        assert ran == {"ok": True, "uid": 0, "args": "hello two words", "stdin": "from stdin", "generation": "1"}, ran
 
     with subtest("an active session is ended at the maximum"):
         machine.succeed("pgrep -x cockpit-session")
@@ -130,5 +135,26 @@ in
         out = machine.succeed("python3 /etc/session-client.py")
         left = json.loads(out.split("left ", 1)[1].split("\n", 1)[0])
         assert 100 <= left["remaining"] <= 120, left
+
+    with subtest("an update doesn't restart a request in flight"):
+        # switch-to-configuration used to stop the running helios-admin@ instance
+        # (killing the request) and start it again with no connection, which
+        # systemd 258 logs as "Failed at step SUCCESS spawning … Invalid argument"
+        machine.succeed("(python3 /etc/session-client.py call slow > /tmp/slow.log 2>&1 &)")
+        machine.wait_until_succeeds("systemctl list-units --no-legend --state=active 'helios-admin@*.service' | grep -q .", timeout=60)
+        machine.succeed("/run/booted-system/specialisation/updated/bin/switch-to-configuration test")
+        machine.wait_until_succeeds("grep -q '^admin ' /tmp/slow.log", timeout=120)
+        admin = json.loads(machine.succeed("sed -n 's/^admin //p' /tmp/slow.log"))
+        assert admin["status"] == 0, admin
+        assert json.loads(admin["out"])["generation"] == "1", admin
+        # the next request runs the updated unit
+        out = machine.succeed("python3 /etc/session-client.py")
+        ran = json.loads(json.loads(out.split("admin ", 1)[1].split("\n", 1)[0])["out"])
+        assert ran["uid"] == 0 and ran["generation"] == "2", ran
+
+    with subtest("no helios-admin@ instance failed to spawn"):
+        machine.fail("journalctl -b --no-pager | grep -E 'Got no socket|Failed at step .* spawning'")
+        failed = machine.succeed("systemctl list-units --all --state=failed --no-legend --plain 'helios-admin@*'").strip()
+        assert failed == "", f"helios-admin instance failed: {failed}"
   '';
 }

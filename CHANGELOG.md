@@ -160,6 +160,12 @@ track `main` through the flake, and the commit hash is the version.
 - Cockpit sign-ins no longer log `pam_access … access denied` every time. That was
   the rescue-port rule (skip the code on the physical rescue port) not matching,
   as expected; it now stays quiet. Who can sign in, and how, is unchanged.
+- Updating HeliOS no longer breaks Photosphere requests in progress, and Log AI
+  no longer reports `helios-admin@… Failed at step SUCCESS spawning … Invalid
+  argument`. The update restarted the per-request admin service. That ended the
+  request, so Photosphere fell back to Cockpit's administrative access. It then
+  started the service again with no request, and systemd refused that. Requests
+  in flight now finish, and the next one uses the updated service.
 - UPnP (miniupnpd) no longer fails its first start, and raises no false alert,
   when udev is slow to hand over the LAN VLANs at boot. networkd only sets up a
   link after udev has processed it, which on a busy machine took up to 110 s, so
