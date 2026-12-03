@@ -184,6 +184,13 @@ in
       };
       systemd.services."helios-admin@" = {
         description = "HeliOS: helios-ctl for a signed-in admin";
+        # Each instance is one connection. An update (switch-to-configuration) must
+        # not restart a running one: it doesn't see these as socket-activated (no
+        # helios-admin@.socket), so it would stop the request in flight and start
+        # the instance again with no connection, which systemd refuses ("Got no
+        # socket", logged as "Failed at step SUCCESS spawning … Invalid argument").
+        # A request in flight finishes on the old code; the next uses the new.
+        restartIfChanged = false;
         serviceConfig = {
           ExecStart = server;
           StandardInput = "socket";
