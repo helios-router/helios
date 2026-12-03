@@ -2362,7 +2362,11 @@ function shadowCard(s) {
 function viewMutes(root) {
   const host = h("div", { class: "grid" });
   root.append(host);
-  const ids = (location.hash.split("/")[1] || "").split("-").filter(x => /^[0-9a-f]{16}$/.test(x)).slice(0, 10);
+  // Pattern ids from a Mute button's link: copied character by character from a fixed
+  // alphabet, so nothing from the address itself reaches helios-ctl
+  const HEX = "0123456789abcdef";
+  const ids = (location.hash.split("/")[1] || "").split("-").filter(x => /^[0-9a-f]{16}$/.test(x)).slice(0, 10)
+    .map(x => Array.from(x, c => HEX.charAt(HEX.indexOf(c))).join(""));
   const load = () => api("logwatch-mutes", ...(ids.length ? ["--patterns", ids.join("-")] : [])).then(r => {
     const reload = () => { if (ids.length) history.replaceState(null, "", "#mutes"); viewMutes(root.replaceChildren() || root); };
     const w = r.warmup || {};

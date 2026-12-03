@@ -39,7 +39,7 @@
     { "id": "u-unicode", "message": "café crashed" },
     { "id": "u-tab", "message": "a\tb" },
     { "id": "u-empty", "message": "" },
-    { "id": "u-long", "message": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    { "id": "u-long", "message": "far too long far too long far too long far too long far too long far too long far too long far too long far too long far too long far too long far too long far too long far too long far too long far too long" },
     { "id": "u-trailing-backslash", "message": "foo\\" },
     { "id": "u-bad-unit", "unit": "(kernel", "message": "fan speed low" },
     { "id": "u-reason", "message": "fan speed low", "reason": "two\nlines" },
