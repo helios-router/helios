@@ -12,6 +12,7 @@ Messages go to one of two topics. Subscribe to both on your phone.
 | --- | --- | --- |
 | Flare | `flare` | Urgent things: a service that stopped or stays down, critical log events, new serious security findings, UPS trouble. Sent at high priority. |
 | Aurora | `aurora` | Information: internet is back, a service recovered, a reboot is needed or about to happen, AI log summaries, a finished security scan, normal UPS events. Sent at default priority. |
+| Corona | `corona` | Admin only: the passkey sign-in page's one-time codes, and an alert each time someone asks for one (which means the admin password was used). Sent at high priority. Subscribe on your own phone only; it isn't listed on this page. |
 
 The topic names can be changed in the site configuration (`helios.solarWind.topics`). The page shows the real names.
 

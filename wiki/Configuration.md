@@ -33,6 +33,14 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | `helios.interfaces.rescueMac` | `null` | MAC of a spare NIC used as an out-of-band rescue port (static IP, password SSH). `null` means none. Named `rescue0`. |
 | `helios.interfaces.rescueAddress` | `"192.168.255.1"` | Rescue port address (/24). Plug a laptop in with `.2`. |
 | `helios.interfaces.wanVlan` | `10` | VLAN (2 to 4094) the modem is on at the switch. |
+| `helios.interfaces.wanMac` | `null` | MAC the router shows the modem on `wan`. `null` means the trunk NIC's MAC (`trunkMac`), or the WAN port's own MAC when a router port is mapped as WAN. It stays the same when router ports switch the layout between plain and bridged. |
+
+**The modem and the WAN MAC.** Many cable modems hand out an address to the first
+MAC they see and ignore any other until they are power-cycled. Whenever the WAN MAC
+changes (a new trunk NIC, moving the modem to a router port, or setting or clearing
+`wanMac`), unplug the modem for 30 seconds after applying. To change that hardware
+without a power-cycle, pin the MAC the modem already knows: read it with
+`ip link show wan` before the change and set `wanMac` to it.
 
 ### Tailscale (the router itself)
 
@@ -65,6 +73,7 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | `helios.solarWind.iosRelay` | `false` | Let iPhones get instant push through ntfy.sh (only message IDs are relayed). |
 | `helios.solarWind.topics.flare` | `"flare"` | Urgent topic: critical logs, trap hits, failures. |
 | `helios.solarWind.topics.aurora` | `"aurora"` | Informational topic: internet back, AI summaries, backups. |
+| `helios.solarWind.topics.admin` | `"corona"` | Admin-only topic: the passkey sign-in page's one-time codes and alerts. Only the router (write) and the phone login (read) have access, so keep that login to yourself. |
 
 ### Printing
 
@@ -81,13 +90,27 @@ Everything is declared in `modules/options.nix`. [How It Works](How-It-Works) ex
 | Option | Default | Meaning |
 |---|---|---|
 | `helios.logwatch.enable` | `false` | Default for the AI log triage service. |
-| `helios.gate.domain` | `null` | A name of your own for the sign-in page (e.g. `helios.example.com`, or a free `yourname.dedyn.io`): the router gets a Let's Encrypt certificate for it through a DNS record, so browsers trust it with nothing to install. The provider's API token is set in Photosphere and stays on the router. `null` = `<hostName>.<domain>` with the router's own certificate. |
-| `helios.gate.acme.dnsProvider` | `"cloudflare"` | Where that domain's DNS is: `cloudflare` or `desec`. |
-| `helios.gate.acme.email` | `null` | Optional Let's Encrypt account e-mail. |
+| `helios.gate.domain` | `null` | A name of your own for the sign-in page (e.g. `helios.example.com`, or a free `yourname.dedyn.io`): the router gets a Let's Encrypt certificate for it through a DNS record, so browsers trust it with nothing to install. The provider's API token is set in Photosphere and stays on the router. Usually set in Photosphere (Advanced → Passkey sign-in, saved in state.json `"gate"`); set here, it wins and Photosphere shows it read-only. `null` = Photosphere's setting, else `<hostName>.<domain>` with the router's own certificate. |
+| `helios.gate.acme.dnsProvider` | `null` | Where that domain's DNS is: `cloudflare` or `desec`. `null` = Photosphere's setting, else `cloudflare`. |
+| `helios.gate.acme.email` | `null` | Optional Let's Encrypt account e-mail. `null` = Photosphere's setting. |
+| `helios.gate.codeNotification` | `null` | With notifications on, the sign-in page's one-time codes go to the admin-only topic: `"code"` (the code), `"alert"` (only that one was asked for), `"off"`. `null` = `"alert"` with `solarWind.exposure = "proxy"`, else `"code"`. |
 | `helios.gate.enable` | `false` | Default for the Passkey sign-in service: an Authelia sign-in gate (behind Caddy) in front of Cockpit. Passkeys are the preferred second factor, a code the fallback. Set it up in Photosphere → Advanced → Admin account; see [Advanced](Page-Advanced#passkey-sign-in-card). |
 | `helios.logwatch.model` | `"/var/lib/llm/model.gguf"` | Model file used when Photosphere's model is "site". |
 | `helios.logwatch.backend` | `"vulkan"` | `vulkan`, `cpu`, `cuda` (NVIDIA), or `rocm` (AMD) selects a local llama.cpp container. `remote` connects to an existing server. Used when Photosphere's backend is "site". |
 | `helios.logwatch.remoteUrl` | `null` | llama.cpp server URL; required when the backend is `remote`. |
+| `helios.logwatch.fetch.enable` | `true` | Download the model in use into `/var/lib/llm` (`helios-ai-model.service`) when it isn't there, check its SHA-256, then start Log AI. See [the model download](#the-model-download). |
+| `helios.logwatch.fetch.url` | `null` | Where to download it from. `null` = the selected preset on Hugging Face. Set it, with `sha256`, for a model `helios.logwatch.model` names, or to use a mirror. |
+| `helios.logwatch.fetch.sha256` | `null` | The file's SHA-256 (lowercase hex). `null` = the preset's pinned hash. |
+
+#### The model download
+
+With Log AI on and a local backend, the router downloads the model itself: by default Qwen3-1.7B-Q8_0 (the `small` preset, about 1.8 GB) from Hugging Face into `/var/lib/llm/Qwen3-1.7B-Q8_0.gguf`. Keep about 2.5 GB free in `/var`.
+
+* `helios-ai-model.timer` starts it 2 minutes after boot (straight away after the `nixos-rebuild switch` that turns Log AI on) and checks again hourly. It doesn't hold up boot or the rebuild, runs in the low-priority AI slice, and is paused by the guard like the rest of Log AI.
+* The file goes to a hidden `.part` file next to the model, is checked against the pinned SHA-256, then renamed into place (root's, group `llm`, 0640). A failed download is resumed and retried after 1 minute, then 2, 4... up to an hour apart. A model that's already there and matches is left alone.
+* Once it's in place, the llama.cpp image is cached and the next `logwatch` run (every 10 minutes) uses the model. Nothing to restart or rebuild.
+* Watch it: `journalctl -fu helios-ai-model` (progress every 30 seconds); `systemctl status helios-ai-model` shows whether it's waiting to retry.
+* Picking another preset in Photosphere downloads that one the same way. To download a model yourself instead, set `helios.logwatch.fetch.enable = false`.
 
 ### Removed options
 
@@ -317,4 +340,4 @@ Photosphere recommends the largest preset whose RAM need fits in half of (RAM mi
 | `/var/lib/helios/solarwind-token`, `solarwind.env` | Generated on first boot; never in the Nix store. |
 | `/var/lib/helios/apply.json`, `apply.log` | State and log of the current apply. |
 | `/var/lib/heliosphere/` | Remote access secrets and PKI. |
-| `/var/lib/llm/` | Downloaded log triage models: files 0400, owned by `llm` (the account llama-cpp runs as); the folder is root's with group `llm` (0750), so llama-cpp can read but not change it. |
+| `/var/lib/llm/` | Downloaded log triage models: folder and files are root's with group `llm` (the account llama-cpp runs as), 0750 and 0640, so llama-cpp can read them but not change them. |

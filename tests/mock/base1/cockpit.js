@@ -36,6 +36,7 @@
   let maint = { rebootWindow: { enabled: false, days: ["sun"], time: "04:00" } }, maint0 = JSON.parse(JSON.stringify(maint));
   let account = { totp: false, pending: null };
   let gate = { synced: false, enforced: false, passkeys: [], totp: false };
+  let gateName = { applied: { domain: null, dnsProvider: null, acmeEmail: null }, saved: { domain: null, dnsProvider: null, acmeEmail: null } };
   let lwState = {}, lwState0 = {}, lwFiles = { "model.gguf": 1107409472 }, lwDl = null,
     lwPaused = { since: T0 - 3600, until: T0 + 5 * 3600, reason: "CPU pressure 52%" };
   const svcOn = (id, over = svcOver) => (over[id] ?? SVC_DEFAULTS[id]);
@@ -48,7 +49,8 @@
     foo2zjs: { label: "foo2zjs", desc: "ZjStream and similar lasers: older HP LaserJet, Minolta, Samsung, Oki, Xerox." }, splix: { label: "SpliX", desc: "Samsung and Xerox SPL laser printers." },
     "epson-escpr": { label: "Epson ESC/P-R", desc: "Most Epson inkjets." }, "epson-escpr2": { label: "Epson ESC/P-R 2", desc: "Newer Epson inkjets and EcoTank models." } };
   let printing = { drivers: [], printers: [{ name: "den-inkjet", description: "Den inkjet", location: "Den", deviceUri: "ipp://10.30.0.50/ipp/print", model: "everywhere", default: true }] };
-  let printing0 = JSON.parse(JSON.stringify(printing)), printLive = { "den-inkjet": "printing" }, printJobs = [{ id: "den-inkjet-7", printer: "den-inkjet", user: "europa", size: 1048576, submitted: "today 10:05" }];
+  let printing0 = JSON.parse(JSON.stringify(printing)), printLive = { "den-inkjet": "printing" }, printJobs = [{ id: "den-inkjet-7", printer: "den-inkjet", user: "europa", size: 1048576, submitted: "today 10:05", status: "Sending data to printer.", alerts: ["job-printing"] }],
+    printFailed = [{ id: "den-inkjet-5", printer: "den-inkjet", user: "titan", size: 204800, submitted: "yesterday 18:42", status: "Unable to open print file: Permission denied", alerts: ["aborted-by-system"] }];
   const PRN_FOUND = [{ uri: "usb://Brother/HL-L2350DW%20series?serial=E78123", kind: "direct", label: "Brother HL-L2350DW series", driverless: false },
     { uri: "ipp://10.30.0.50/ipp/print", kind: "network", label: "10.30.0.50 ipp print", driverless: true },
     { uri: "ipps://Canon%20TS5300._ipps._tcp.local/", kind: "network", label: "Canon TS5300._ipps._tcp.local", driverless: true }];
@@ -376,6 +378,7 @@
   }
   // Remote access (docs/heliosphere.md). Secrets (client keys, egress files) never enter this state.
   let heliosphereOn = true;
+  let dnsUpstreamDown = false;   // browser test: __solMock.setDnsUpstreamDown(true)
   let remote = { ingress: { tailscale: { enabled: true, exitNode: true, hostname: "heliosphere", lan: [] },
       wireguard: { enabled: true, port: 51820, lan: [], tunnel: "full", keepalive: 25, mtu: null, peers: [{ name: "phone-1", publicKey: "mockPubKeyPhone1AAAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.2" }, { name: "laptop-1", publicKey: "mockPubKeyLaptop1AAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.3" }] },
       openvpn: { enabled: false, port: 1194, proto: "udp", clients: [], lan: [] },
@@ -473,7 +476,7 @@
       mgmt: [0.05e6, 0.08e6], tailscale0: [3e6, 6e6], "ve-heliosphere": [1.2e6, 18e6], trunk0: [650e6, 640e6] }[i];
     return [base[0] * w, base[1] * (0.7 + 0.3 * Math.cos(t / 5))];
   }
-  window.__solMock = { rates, setHeliosphere: on => { heliosphereOn = on; } };
+  window.__solMock = { rates, setHeliosphere: on => { heliosphereOn = on; }, setDnsUpstreamDown: on => { dnsUpstreamDown = on; } };
 
   function devicesOut() {
     const t = T();
@@ -882,6 +885,12 @@
         lwDl = { preset: rest[0], file: pr.file, bytes: pr.bytes, done: 0, state: "running" }; return { ok: true, started: rest[0] }; }
       case "logwatch-model-remove": delete lwFiles[rest[0]]; return { ok: true };
       case "logwatch-resume": lwPaused = null; return { ok: true };
+      case "dns-health": {
+        const rows = [["https://unfiltered.adguard-dns.com/dns-query", null], ["https://cloudflare-dns.com/dns-query", null]];
+        if (dnsUpstreamDown) rows[0][1] = "couldn't communicate with upstream: read tcp 10.0.0.2:48212->94.140.14.140:443: read: connection reset by peer";
+        const upstreams = rows.map(([upstream, error]) => ({ upstream, ok: !error, error }));
+        return { ok: true, checked: true, mode: "parallel", upstreams, failing: upstreams.filter(u => !u.ok).length, total: upstreams.length };
+      }
       case "reboot-status": {
         const w = maint.rebootWindow, next = (() => { if (!w.enabled) return null; const [hh, mm] = w.time.split(":").map(Number), d = new Date();
           for (let i = 0; i < 8; i++) { const x = new Date(d); x.setDate(d.getDate() + i); x.setHours(hh, mm, 0, 0); if (w.days.includes(["sun", "mon", "tue", "wed", "thu", "fri", "sat"][x.getDay()]) && x > d) return Math.floor(x / 1000); } return null; })();
@@ -953,10 +962,10 @@
       case "printing": {
         const used = new Set(printing.printers.map(x => x.deviceUri));
         const drivers = Object.entries(PRN_CAT).map(([id, v]) => ({ id, ...v, enabled: printing.drivers.includes(id) }));
-        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], discovered: [], drivers, siteDrivers: [], networks: [] };
+        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], failed: [], discovered: [], drivers, siteDrivers: [], networks: [] };
         return { ok: true, enabled: true, running: true, dirty: changes().length > 0,
-          printers: printing.printers.map(x => ({ ...x, live: printing0.printers.some(y => y.name === x.name) ? { state: printLive[x.name] || "idle" } : null, jobs: printJobs.filter(j => j.printer === x.name) })),
-          jobs: printJobs, discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: [],
+          printers: printing.printers.map(x => ({ ...x, live: printing0.printers.some(y => y.name === x.name) ? { state: printLive[x.name] || "idle", message: "" } : null, jobs: printJobs.filter(j => j.printer === x.name) })),
+          jobs: printJobs, failed: printFailed.filter(j => printing.printers.some(x => x.name === j.printer)), discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: [],
           drivers,
           networks: networks.filter(n => access(n).printing).map(n => n.name) };
       }
@@ -977,7 +986,7 @@
       }
       case "printer-remove": printing.printers = printing.printers.filter(x => x.name !== rest[0]); return { ok: true, dirty: true };
       case "printing-drivers": printing.drivers = JSON.parse(rest[0]).sort(); return { ok: true, drivers: printing.drivers, dirty: true };
-      case "printer-test": printJobs.push({ id: `${rest[0]}-${40 + printJobs.length}`, printer: rest[0], user: "root", size: 20480, submitted: "just now" }); return { ok: true, job: printJobs.at(-1).id };
+      case "printer-test": printJobs.push({ id: `${rest[0]}-${40 + printJobs.length}`, printer: rest[0], user: "root", size: 20480, submitted: "just now", status: "", alerts: [] }); return { ok: true, job: printJobs.at(-1).id };
       case "printer-pause": printLive[rest[0]] = rest[1] === "on" ? "paused" : "idle"; return { ok: true };
       case "print-cancel": printJobs = printJobs.filter(j => j.id !== rest[0]); if (!printJobs.some(j => j.printer === "den-inkjet")) printLive["den-inkjet"] = printLive["den-inkjet"] === "paused" ? "paused" : "idle"; return { ok: true };
       case "qos-set": {
@@ -1071,14 +1080,37 @@
         return { ok: true, enabled, url: "https://helios.home.arpa:9090", fqdn: "helios.home.arpa", rescue: true, legacyTotp: account.totp,
           enforced: enabled && gate.enforced, synced: enabled && gate.synced, passkeys: enabled ? gate.passkeys : [], totp: enabled && gate.totp,
           error: null, autheliaVersion: "4.39.28", ca: true,
-          certificate: { domain: null, provider: null, tokenSet: false, issuer: "router", expires: null } };
+          certificate: gateName.applied.domain
+            ? { domain: gateName.applied.domain, provider: gateName.applied.dnsProvider, tokenSet: gate.tokenSet, issuer: "router", expires: null,
+                tokenExpires: gate.tokenExpires, log: gate.tokenSet ? ["info: obtaining certificate", "info: waiting on internal rate limiter"] : undefined }
+            : { domain: null, provider: null, tokenSet: false, issuer: "router", expires: null },
+          name: { applied: gateName.applied, saved: gateName.saved, site: { domain: null, dnsProvider: null, acmeEmail: null }, readOnly: [] },
+          codeNotification: "code" };
+      }
+      case "gate-domain": {
+        const opt = k => { const a = args.find(x => x.startsWith(`--${k}=`)); return a ? a.slice(k.length + 3) : null; };
+        const current = gateName.applied.domain || gateName.saved.domain;
+        const next = args.includes("--clear") ? null : (opt("domain") || "").trim().toLowerCase();
+        if (next !== null && !/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$/.test(next))
+          return { ok: false, error: "That isn't a name the router can use: lowercase letters, digits and - in parts separated by dots, like helios.example.com" };
+        if (current && next !== current && !args.includes("--confirm-rename"))
+          return { ok: false, confirm: "rename", from: current, to: next, error: `Passkeys are tied to ${current}. After this change they stop working at the sign-in page and need registering again for ${next || "the router’s own name"} (the code fallback still works). Confirm the rename to go ahead.` };
+        gateName.saved = next === null ? { domain: null, dnsProvider: null, acmeEmail: null } : { domain: next, dnsProvider: opt("provider") || "cloudflare", acmeEmail: opt("email") };
+        gateName.applied = { ...gateName.saved };   // the demo applies at once
+        return { ok: true, changed: true, dirty: true };
       }
       case "gate-sync": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
         gate.synced = true;
         // the demo has no browser key ceremony: pretend one was registered later
         setTimeout(() => { if (!gate.passkeys.length) gate.passkeys = [{ kid: "demo1", description: "pico-fido", created: new Date().toISOString(), lastUsed: null, discoverable: true, verified: true }]; }, 4000);
         return { ok: true, user: "admin" }; }
-      case "gate-dns-token": return { ok: false, error: "No own domain set: helios.gate.domain in site.nix" };
+      case "gate-dns-token": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
+        if (!gateName.applied.domain) return { ok: false, error: "No own name for the sign-in page yet: choose “Your own name” above, save and apply first" };
+        gate.tokenSet = !!d.token;
+        // A demo token containing "short" acts like an 8-day Cloudflare token
+        gate.tokenExpires = /short/.test(d.token || "") ? Math.floor(Date.now() / 1000) + 8 * 86400 : null;
+        return { ok: true, tokenSet: gate.tokenSet, issuer: "router", tokenExpires: gate.tokenExpires,
+          warning: gate.tokenExpires ? "This token expires in 8 days, before the certificate's first renewals. Make a new one with no expiry (Cloudflare: TTL left empty) and set it here." : undefined }; }
       case "gate-code": return { ok: true, code: "7XKQ2M9P", sent: new Date().toISOString().slice(0, 19).replace("T", " "), text: null };
       case "gate-ca": return { ok: true, pem: "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n", filename: "helios-demo-ca.crt" };
       case "gate-totp-begin": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };

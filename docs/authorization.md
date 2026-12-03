@@ -56,7 +56,7 @@ Re-asking for the password there would be hardening, not a missing control.
 | `notify-setup` | `helios-solarwind-setup.service` | root |
 | `reboot-window`, `reboot-check`, `recover` | `modules/recovery.nix` timers | root |
 | `unit-failed <unit>` | `helios-unit-failed@.service` (OnFailure) | root; the unit name is validated (`UNIT_RE`) |
-| `logwatch-guard --check` | logwatch / llama-cpp `ExecCondition`, with `+` | root |
+| `logwatch-guard --check` | logwatch (with `+`), llama-cpp, llama-cpp-image and helios-ai-model `ExecCondition` | root |
 | `logwatch-guard` | `helios-ai-guard.service` | root |
 | `vulnix-report` | vulnix's `ExecStartPost`, with `+` | root (reads the report the sandboxed scan wrote) |
 | `detect` | `helios-detect.service` | DynamicUser, sandboxed; writes only its StateDirectory |
@@ -73,7 +73,7 @@ it writes. Every command that writes is stopped for non-admins by root-only file
 
 | Command | Caller | Input (validation) | Writes |
 |---|---|---|---|
-| status, devices, networks, pending, apply-status, counters, vnstat, qos, upnp, history, hardware, reboot-status, logwatch, services, printing, profiles, remote, account, gate, gate-code, gate-ca, notify-recent | PS | none | nothing |
+| status, dns-health, devices, networks, pending, apply-status, counters, vnstat, qos, upnp, history, hardware, reboot-status, logwatch, services, printing, profiles, remote, account, gate, gate-code, gate-ca, notify-recent | PS | none | nothing |
 | device-set, network-set, qos-set, settings-set, upnp-block/-unblock, driver-set, hardware-set, maintenance-set, logwatch-set, printer-set, printing-drivers, profile-set, remote-set | PS | JSON (each has its own validation: MAC/NAME/VLAN regexes, catalogs, ranges) | state.json |
 | device-remove, network-remove, hardware-remove, printer-remove, profile-remove, remote-wg-remove, remote-proxy-user-remove | PS | a name, looked up | state.json (and Heliosphere files) |
 | block | PS | MAC (looked up), on/off | state.json, live nft sets |

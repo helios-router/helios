@@ -41,6 +41,11 @@ let
     paths = [ cups pkgs.libcupsfilters pkgs.cups-filters pkgs.ghostscript additionalBackends ] ++ drivers;
     pathsToLink = [ "/lib" "/bin" "/share/cups" ];
     ignoreCollisions = true;
+    # cups-deviced runs every backend on each scan, and driverless-fax exits
+    # with status 2 there. HeliOS sets up no fax queues.
+    postBuild = ''
+      rm -f "$out/lib/cups/backend/driverless-fax"
+    '';
   };
   printerConfig = pkgs.writeTextDir "etc/cups/cupsd.conf" ''
     Listen *:631
@@ -128,7 +133,10 @@ let
     ${pkgs.coreutils}/bin/install -D -m 0644 /etc/cups/cupsd.conf /run/cups-config/cupsd.conf
     ${pkgs.coreutils}/bin/install -D -m 0644 /etc/cups/cups-files.conf /run/cups-config/cups-files.conf
     ${lib.optionalString (lib.elem "canon-ufr2lt" selected) ''
-      ${pkgs.coreutils}/bin/install -d -o cups -g lp -m 0755 /var/cache/Canon/CUPS_SFPR/PrinterInfo
+      # Canon's filters run as cups:lp. Give them every level of this tmpfs,
+      # not only the leaf, so no root-owned parent blocks a write.
+      ${pkgs.coreutils}/bin/install -d -o cups -g lp -m 0755 /var/cache/Canon \
+        /var/cache/Canon/CUPS_SFPR /var/cache/Canon/CUPS_SFPR/PrinterInfo
     ''}
     exec "$cupsd" -f -c /run/cups-config/cupsd.conf -s /run/cups-config/cups-files.conf
   '';
@@ -214,11 +222,18 @@ lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
   boot.blacklistedKernelModules = [ "usblp" ];
   environment.systemPackages = [ cups pkgs.cups-filters ];
   environment.sessionVariables.CUPS_SERVER = "/run/cups/cups.sock";
-  systemd.tmpfiles.rules = [
-    "d /var/lib/cups 0755 root root -"
-    "d /var/lib/cups/ssl 0700 root root -"
-    "d /var/spool/cups 0700 root root -"
-    "d /var/cache/cups 0700 root root -"
+  # The standard CUPS layout. cupsd runs as root in the container, but its
+  # filters and backends run as User cups / Group lp (cups-files.conf), so they
+  # need group access to the spool, its tmp dir, the cache and the PPDs. The
+  # container's lp group has the same gid. "d" also corrects the mode and owner
+  # of directories an earlier version created as 0700 root:root.
+  systemd.tmpfiles.rules = let lp = toString config.ids.gids.lp; in [
+    "d /var/lib/cups 0755 root ${lp} -"
+    "d /var/lib/cups/ppd 0755 root ${lp} -"
+    "d /var/lib/cups/ssl 0700 root ${lp} -"
+    "d /var/spool/cups 0710 root ${lp} -"
+    "d /var/spool/cups/tmp 1770 root ${lp} -"
+    "d /var/cache/cups 0770 root ${lp} -"
     "d /dev/bus/usb 0755 root root -"
   ];
 

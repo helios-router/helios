@@ -34,10 +34,25 @@ let
   I = cfg.internal;
   localName = "${cfg.hostName}.${cfg.domain}";
   # The sign-in page's name: the owner's own domain if set (a Let's Encrypt
-  # certificate, nothing to install), else <hostName>.<domain>
-  ownDomain = cfg.gate.domain;
+  # certificate, nothing to install), else <hostName>.<domain>.
+  # Set in Photosphere (state.json "gate": domain, dnsProvider, acmeEmail; helios-ctl
+  # gate-domain checks them) or in site.nix (helios.gate.domain / .acme.*), which
+  # wins value by value. A state value that doesn't pass the same check as the
+  # option is ignored with a warning rather than failing the build.
+  st = cfg.state.gate or { };
+  matches = re: v: builtins.isString v && builtins.stringLength v <= 253 && builtins.match re v != null;
+  stateDomain = if matches I.gateDomainRegex (st.domain or null) then st.domain else null;
+  stateProvider = if lib.elem (st.dnsProvider or null) [ "cloudflare" "desec" ] then st.dnsProvider else null;
+  stateEmail = if matches I.gateEmailRegex (st.acmeEmail or null) then st.acmeEmail else null;
+  badState = lib.filter (k: (st.${k} or null) != null) (
+    lib.optional (stateDomain == null) "domain"
+    ++ lib.optional (stateProvider == null) "dnsProvider"
+    ++ lib.optional (stateEmail == null) "acmeEmail");
+  source = site: state: if site != null then "site" else if state != null then "state" else null;
+  ownDomain = if cfg.gate.domain != null then cfg.gate.domain else stateDomain;
   fqdn = if ownDomain != null then ownDomain else localName;
-  dnsProvider = cfg.gate.acme.dnsProvider;
+  dnsProvider = lib.findFirst (v: v != null) "cloudflare" [ cfg.gate.acme.dnsProvider stateProvider ];
+  acmeEmail = if cfg.gate.acme.email != null then cfg.gate.acme.email else stateEmail;
   caddyPackage = if ownDomain != null then pkgs.callPackage ../pkgs/caddy-dns.nix { provider = dnsProvider; } else pkgs.caddy;
   # The DNS provider's API token: set in Photosphere, kept encrypted with
   # systemd-creds (host key), handed to Caddy as a credential
@@ -91,6 +106,32 @@ let
     else if unstablePkg != null && lib.versionAtLeast unstablePkg.version autheliaSecure then unstablePkg
     else stablePkg;
 
+  # One-time codes to the admin-only notification topic (gate-code-notify)
+  codeMode = if cfg.gate.codeNotification != null then cfg.gate.codeNotification
+    else if cfg.solarWind.exposure == "proxy" then "alert" else "code";
+  codeNotify = I.on "notifications" && codeMode != "off";
+
+  # Cockpit's socket listens on :9090 with the gate off, on 127.0.0.1:9089 behind
+  # Caddy with it on. switch-to-configuration never restarts changed socket units,
+  # so the old socket would keep :9090 (Caddy: "address already in use", or nothing
+  # on :9090 after turning the gate off). This runs on every switch of the gate,
+  # before Caddy starts (and after Caddy was stopped when turning it off), and
+  # restarts the socket only if Cockpit holds :9090 when it shouldn't, or the
+  # reverse. "Cockpit" is any listener but Caddy: after a connection, cockpit-tls
+  # holds the port, not systemd (pid 1).
+  listenMode = if I.on "gate" then "gate" else "direct";
+  socketHandover = pkgs.writeShellScript "helios-cockpit-listen" ''
+    set -eu
+    ${config.systemd.package}/bin/systemctl cat cockpit.socket >/dev/null 2>&1 || exit 0
+    held=0
+    if ${pkgs.iproute2}/bin/ss -Hltnp 'sport = :${toString port}' | ${pkgs.gnugrep}/bin/grep -v '"caddy"' | ${pkgs.gnugrep}/bin/grep -q .; then held=1; fi
+    want=${if listenMode == "direct" then "1" else "0"}
+    if [ "$held" != "$want" ]; then
+      echo "Cockpit's socket is stale (holds :${toString port}: $held, should: $want): restarting it"
+      ${config.systemd.package}/bin/systemctl restart cockpit.socket
+    fi
+  '';
+
   rescue = cfg.interfaces.rescueMac != null;
   rescueNet = "${lib.concatStringsSep "." (lib.take 3 (lib.splitString "." cfg.interfaces.rescueAddress))}.0/24";
 
@@ -129,6 +170,15 @@ let
 in
 {
   config = lib.mkMerge [ {
+  systemd.services.helios-cockpit-listen = {
+    description = "HeliOS: move Cockpit's socket when the sign-in gate is switched on or off";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "caddy.service" ];
+    # Changes (so the switch runs it again) exactly when the gate is switched
+    restartTriggers = [ listenMode ];
+    serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = socketHandover; };
+  };
+
   # What helios-ctl needs to manage the gate (also when it's off, to say so)
   helios.internal.gate = {
     enabled = I.on "gate";
@@ -143,9 +193,19 @@ in
     usersFile = "${stateDir}/users.yml";
     notifications = "${stateDir}/notifications.txt";
     caCert = "/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt";
-    # Own domain (helios.gate.domain): where the token goes and where Caddy keeps
-    # the Let's Encrypt certificate
-    inherit ownDomain dnsProvider dnsCred credName tlsLink tlsMode;
+    # Own domain (Photosphere or helios.gate.domain): where the token goes and where
+    # Caddy keeps the Let's Encrypt certificate (and its own, used until then)
+    inherit ownDomain dnsProvider acmeEmail dnsCred credName tlsLink tlsMode;
+    # Where each value comes from: "site" (site.nix, read-only in Photosphere),
+    # "state" (Photosphere) or null (not set)
+    sources = {
+      domain = source cfg.gate.domain stateDomain;
+      dnsProvider = source cfg.gate.acme.dnsProvider stateProvider;
+      acmeEmail = source cfg.gate.acme.email stateEmail;
+    };
+    caddyCerts = "/var/lib/caddy/.local/share/caddy/certificates";
+    codeNotification = codeMode;
+    codeNotifiedFile = "/var/lib/helios/gate-code-notified";
     tlsInternal = if I.on "gate" then "${tlsInternal}" else null;
     tlsAcme = if ownDomain == null then null else "${tlsAcme}";
     acmeCert = if ownDomain == null then null
@@ -153,7 +213,9 @@ in
   };
 } (lib.mkIf (I.on "gate") {
   warnings = lib.optional (!lib.versionAtLeast authelia.version autheliaSecure)
-    "HeliOS: Authelia ${authelia.version} lacks security fixes from ${autheliaSecure}; use HeliOS's flake (it brings a newer Authelia) or a newer nixpkgs.";
+    "HeliOS: Authelia ${authelia.version} lacks security fixes from ${autheliaSecure}; use HeliOS's flake (it brings a newer Authelia) or a newer nixpkgs."
+    ++ lib.optional (badState != [ ])
+    "HeliOS: state.json gate.${lib.concatStringsSep ", gate." badState} ignored (not a valid value); set it again in Photosphere → Advanced → Passkey sign-in.";
 
   # ---------------------------------------------------------------- Authelia
   services.authelia.instances.${name} = {
@@ -168,6 +230,15 @@ in
       theme = "auto";
       default_2fa_method = "webauthn";
       server.address = "tcp://127.0.0.1:${toString autheliaPort}/auth";
+      # The session cookie only. Authelia's default also reads an Authorization
+      # header as a password sign-in, so Cockpit's own login (it sends
+      # "Authorization: Basic") became a failed one-factor attempt, a 401 with
+      # "WWW-Authenticate: Basic" and a browser password prompt that never worked.
+      # Caddy also strips the header before asking (forward_auth below).
+      server.endpoints.authz.forward-auth = {
+        implementation = "ForwardAuth";
+        authn_strategies = [ { name = "CookieSession"; } ];
+      };
       log.level = "info";
       ntp = { disable_startup_check = true; disable_failure = true; };   # often offline at boot
       authentication_backend = {
@@ -244,7 +315,19 @@ in
       auto_https disable_redirects
       skip_install_trust
       default_sni ${fqdn}
-      ${lib.optionalString (cfg.gate.acme.email != null) "email ${cfg.gate.acme.email}"}
+      # No HTTP/3: Heliopause opens TCP :${toString port} only. Advertised (Alt-Svc),
+      # browsers move to QUIC mid-page and the sign-in page's lazily loaded scripts
+      # fail (ERR_QUIC_PROTOCOL_ERROR, blank /auth pages)
+      servers {
+        protocols h1 h2
+      }
+      # Certificate management at INFO (the default log is ERROR only), so the
+      # journal and Photosphere show why Let's Encrypt hasn't answered yet
+      log tls {
+        level INFO
+        include tls
+      }
+      ${lib.optionalString (acmeEmail != null) "email ${acmeEmail}"}
     '';
     # The same routes for every name the router answers on
     extraConfig = ''
@@ -284,6 +367,9 @@ in
             forward_auth 127.0.0.1:${toString autheliaPort} {
               uri /auth/api/authz/forward-auth
               copy_headers Remote-User
+              # Cockpit's login sends the admin password as "Authorization: Basic":
+              # meant for Cockpit (it still gets it), never for the gate's decision
+              header_up -Authorization
             }
             reverse_proxy 127.0.0.1:${toString cockpitPort}
           }
@@ -309,9 +395,23 @@ in
     };
   };
   systemd.services.caddy = {
-    after = [ "helios-gate-init.service" ];
-    wants = [ "helios-gate-init.service" ];
+    # In the same start transaction as Caddy, so the socket has moved before it binds
+    after = [ "helios-gate-init.service" "helios-cockpit-listen.service" ];
+    wants = [ "helios-gate-init.service" "helios-cockpit-listen.service" ];
     serviceConfig.LoadCredentialEncrypted = lib.mkIf (ownDomain != null) [ "${credName}:${dnsCred}" ];
+  };
+}) (lib.mkIf (I.on "gate" && codeNotify) {
+  # Authelia's one-time codes (its file notifier) to the admin's phone, as they're
+  # written: helios-ctl gate-code-notify reads the newest one and publishes it
+  systemd.paths.helios-gate-code = {
+    description = "HeliOS: watch the sign-in page's one-time codes";
+    wantedBy = [ "multi-user.target" ];
+    pathConfig.PathChanged = "${stateDir}/notifications.txt";
+  };
+  systemd.services.helios-gate-code = {
+    description = "HeliOS: send the sign-in page's one-time code to the admin topic";
+    after = [ "ntfy-sh.service" ];
+    serviceConfig = { Type = "oneshot"; ExecStart = "${I.helios-ctl}/bin/helios-ctl gate-code-notify"; };
   };
 }) ];
 }

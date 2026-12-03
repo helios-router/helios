@@ -90,7 +90,7 @@ On a router: `sudo helios-ctl <command>`; every command prints one line of JSON 
 
 | Group | Commands |
 |---|---|
-| Overview | `status`, `counters`, `vnstat`, `history`, `backup`, `uplink-check` |
+| Overview | `status`, `dns-health`, `counters`, `vnstat`, `history`, `backup`, `uplink-check` |
 | Devices and networks | `devices`, `device-set`, `device-remove`, `block`, `restrict-unnamed`, `networks`, `network-set`, `network-remove` |
 | Change flow | `pending`, `discard`, `restore`, `apply-start`, `apply-run`, `apply-status`, `apply-dismiss`, `confirm`, `rollback`, `settings-set`, `update` (`--check`, `--rev`), `update-status` |
 | Filtering | `profiles`, `profile-set`, `profile-remove`, `adguard-sync` |

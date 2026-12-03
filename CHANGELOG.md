@@ -8,6 +8,12 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Security
+- Passkey sign-in: once required, Cockpit's own password login works again. The
+  gate (Authelia) read Cockpit's `Authorization: Basic` header as a failed
+  password sign-in, answered with a Basic challenge, and the browser showed a
+  password box that never worked (the way out was `sudo helios-ctl gate-off`).
+  The gate now decides on its session cookie only, and Caddy keeps the header
+  from it.
 - Remote access (Heliosphere): the container checks the side that opened a
   connection on every packet, as Heliopause does. Taking a home network away from
   one way in cuts that way's open connections, even while another way in keeps it.
@@ -62,6 +68,23 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Passkey sign-in: your own name for the sign-in page (Let's Encrypt, nothing to
+  install) is set in Photosphere → Advanced → Passkey sign-in: name, DNS provider
+  (Cloudflare or deSEC) and optional e-mail, applied with the usual confirm or
+  roll back. No more editing site.nix; values set there still win and show
+  read-only. Renaming asks first, since passkeys belong to the name
+  (`helios-ctl gate-domain`).
+- The token step has the current Cloudflare steps (the "Edit zone DNS" template
+  plus Zone · Zone · Read, no expiry, `cfut_` tokens), checks a Cloudflare token
+  before saving, and warns when it expires within 120 days.
+- The sign-in page's one-time codes go to a new admin-only notification topic
+  (`corona`, `helios.solarWind.topics.admin`), read by the phone login only; each
+  one doubles as an alert that the admin password was used. With
+  `solarWind.exposure = "proxy"` only the alert is sent
+  (`helios.gate.codeNotification`). Routers set up before get the topic's access
+  rules added at the next apply; subscribe to it on your own phone.
+- Overview warns when AdGuard's upstream resolvers fail, with AdGuard's error for
+  each one (`helios-ctl dns-health`).
 - HeliOS updates get the same two-minute confirm-or-rollback window as Apply.
   `helios-ctl update` (and **Install update** in the new HeliOS updates card on
   Advanced) fetches the newest `helios` input, lists the CHANGELOG.md entries
@@ -118,6 +141,59 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- Log AI downloads its model by itself. Before, turning it on left
+  `/var/lib/llm` empty, and nothing ran until someone downloaded a preset in
+  Photosphere. `helios-ai-model.service` (on a timer, so boot never waits)
+  downloads the selected preset, by default Qwen3-1.7B-Q8_0 (~1.8 GB), checks
+  its pinned SHA-256, renames it into place, then caches the llama.cpp image.
+  Failed downloads resume and retry with backoff. `helios.logwatch.fetch.*` sets
+  a mirror or a site model. Progress: `journalctl -fu helios-ai-model`.
+- Logwatch waits for a missing model with an `ExecCondition` instead of
+  `ConditionPathExists`, so its timer keeps running until the model arrives.
+  With "keep loaded" on, llama.cpp starts once the model arrives.
+- Log AI models are root's with group `llm`, mode 0640 (were `llm`'s, 0400), so
+  llama-cpp can read them but can't change them.
+- Printing works again. Every job failed with "Unable to open print file:
+  Permission denied" because the CUPS spool and cache directories were created
+  as `0700 root:root`, and CUPS runs its filters and backends as `cups:lp`. They
+  now use the standard CUPS layout (spool `0710 root:lp`, its `tmp` `1770`,
+  cache `0770`, `/var/lib/cups` and its `ppd`/`ssl` dirs in group `lp`), and the next switch corrects existing
+  installs. The Canon UFR II LT cache is owned by `cups:lp` at every level.
+  The VM test now prints a PDF through the real filter chain.
+- Photosphere's Printing page shows what CUPS reports: the printer's state
+  message, each queued job's status, and a Failed jobs card with the error for
+  recent jobs CUPS gave up on. Before, a stuck job only showed as "Printing".
+- CUPS device scans no longer log `driverless-fax ... stopped with status 2`:
+  the fax backend is left out (HeliOS sets up no fax queues).
+- Passkey sign-in: blank white or grey pages at `/auth` in Chrome
+  (`ERR_QUIC_PROTOCOL_ERROR`). The gate advertised HTTP/3, which the firewall
+  doesn't open; it serves HTTP/1.1 and HTTP/2 only now.
+- Passkey sign-in: turning the gate on or off no longer leaves :9090 dead
+  ("address already in use" in Caddy's log). Cockpit's socket is moved before
+  Caddy starts, in both directions.
+- Passkey sign-in: after the DNS token is set, Let's Encrypt is asked straight
+  away. Caddy kept serving the router's own stored certificate for the name
+  until it neared expiry. Photosphere waits for the new certificate, and the
+  certificate step shows Caddy's latest certificate log lines (now at INFO).
+- The router can resolve names itself again: with networkd and resolved off,
+  `/etc/resolv.conf` had no nameserver, so `nix flake update` failed. It now
+  lists the router's AdGuard first, with 9.9.9.9 and 1.1.1.1 as fallbacks while
+  AdGuard is down, not set up, or its upstreams fail.
+- AdGuard's upstreams default to two providers (AdGuard DNS and Cloudflare,
+  unfiltered) with parallel requests. Instances still on a stock single upstream,
+  such as AdGuard's `dns10.quad9.net` that an ISP reset on every query, move over
+  when they start; lists set in the dashboard are kept.
+- The WAN MAC no longer changes when router ports switch the layout. `wan` took
+  its parent's MAC, so moving it from the `lan0` bridge (a MAC networkd made up)
+  to `trunk0` (the NIC's MAC) left cable modems bound to the old MAC and the house
+  without IPv4. `wan` and `lan0` now always use the trunk NIC's MAC, and the new
+  `helios.interfaces.wanMac` option pins another (see wiki: Configuration).
+  **Power-cycle the modem (unplug it for 30 seconds) after updating** if any router
+  port is mapped as access or trunk (Photosphere → Hardware), since the WAN MAC
+  changes once. To skip that, note the MAC in `ip link show wan` before updating
+  and set `wanMac` to it in `site.nix` with the update. Power-cycle the modem whenever the WAN MAC must change later
+  (new trunk NIC, a WAN router port, or a new `wanMac`). Devices on bridged
+  layouts may take a minute to relearn the gateway's MAC after the update.
 - Applying no longer waits up to 3 minutes for Log AI: a rebuild leaves the
   `logwatch` timer job alone instead of restarting it and waiting for the model.
 - Applying no longer drops the internet while networkd restarts: the WAN keeps

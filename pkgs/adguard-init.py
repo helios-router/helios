@@ -21,15 +21,37 @@ def write_private(path, text):
             temporary.unlink(missing_ok=True)
 
 
+# Two unfiltered providers queried in parallel: one provider (or a path to it)
+# failing no longer breaks every lookup. A real install's ISP reset every
+# connection to AdGuard's stock https://dns10.quad9.net/dns-query.
+UPSTREAMS = ["https://unfiltered.adguard-dns.com/dns-query", "https://cloudflare-dns.com/dns-query"]
+BOOTSTRAP = ["94.140.14.140", "94.140.14.141", "1.1.1.1", "1.0.0.1"]
+# Defaults nobody chose: AdGuard's wizard (and its stock config), and older HeliOS seeds
+STOCK_UPSTREAMS = (["https://dns10.quad9.net/dns-query"], ["https://unfiltered.adguard-dns.com/dns-query"])
+STOCK_BOOTSTRAP = (["9.9.9.10", "149.112.112.10", "2620:fe::10", "2620:fe::fe:10"], ["94.140.14.14", "94.140.15.15"])
+
+
+def upgrade_upstreams(config):
+    """Move an untouched stock upstream list to the parallel default; keep any choice someone made."""
+    dns = config.setdefault("dns", {})
+    if dns.get("upstream_dns") not in STOCK_UPSTREAMS or dns.get("upstream_mode", "load_balance") not in ("", "load_balance"):
+        return False
+    dns["upstream_dns"] = list(UPSTREAMS)
+    dns["upstream_mode"] = "parallel"
+    if dns.get("bootstrap_dns") in STOCK_BOOTSTRAP or not dns.get("bootstrap_dns"):
+        dns["bootstrap_dns"] = list(BOOTSTRAP)
+    return True
+
+
 def seed(tier, schema):
     kids = tier in ("kids", "strict")
     parental = tier in ("family", "kids", "strict")
-    upstream = "unfiltered.adguard-dns.com"
     return {
         "schema_version": schema,
         "dns": {
-            "upstream_dns": [f"https://{upstream}/dns-query"],
-            "bootstrap_dns": ["94.140.14.14", "94.140.15.15"],
+            "upstream_dns": list(UPSTREAMS),
+            "upstream_mode": "parallel",
+            "bootstrap_dns": list(BOOTSTRAP),
             "use_private_ptr_resolvers": False,
         },
         "filters": [{
@@ -95,6 +117,7 @@ def main(tier, dns_port, web_port, schema, policy=None):
         # An archived tier may be re-created with a new listener slot.
         config = yaml.safe_load(target.read_text())
         changed = configure_filtering(config, policy, baseline)
+        changed = upgrade_upstreams(config) or changed
         if config["dns"]["port"] != dns_port or config["http"]["address"].rsplit(":", 1)[-1] != str(web_port):
             config["dns"]["port"] = dns_port
             config["http"]["address"] = f"0.0.0.0:{web_port}"
@@ -153,6 +176,7 @@ def main(tier, dns_port, web_port, schema, policy=None):
         "serve_plain_dns": True, "hostsfile_enabled": True,
     })
     config.setdefault("dhcp", {})["enabled"] = False
+    upgrade_upstreams(config)
     configure_filtering(config, policy, baseline)
     write_private(credentials_path, json.dumps({
         "url": f"http://127.0.0.1:{web_port}", "user": name, "password": password,

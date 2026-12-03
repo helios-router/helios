@@ -77,7 +77,72 @@
         example-gate = (example.extendModules {
           modules = [ { helios.gate.enable = lib.mkForce true; helios.gate.domain = "helios.example.com"; } ];
         }).config.system.build.toplevel;
+        # The sign-in page's name from Photosphere (state.json "gate"), site.nix
+        # winning value by value, an invalid state value ignored with a warning; and
+        # the gate's fixed settings (session-cookie-only authz, no HTTP/3, the
+        # Authorization header kept from the gate's decision). Evaluation only.
+        gate-config = let
+          gateCfg = extra: (example.extendModules { modules = [ ({ lib, ... }: {
+            helios.gate.enable = lib.mkForce true;
+            helios.state = lib.mkForce (example.config.helios.state // {
+              gate = { domain = "gate.example.org"; dnsProvider = "desec"; acmeEmail = "not an e-mail"; };
+            });
+          }) extra ]; }).config;
+          fromState = gateCfg { };
+          fromSite = gateCfg { helios.gate.domain = "site.example.com"; };
+          json = c: (builtins.fromJSON (builtins.unsafeDiscardStringContext c.environment.etc."helios/config.json".text)).gate;
+          a = json fromState;
+          b = json fromSite;
+          caddy = fromState.services.caddy;
+          authz = fromState.services.authelia.instances.helios.settings.server.endpoints.authz.forward-auth;
+          checks = {
+            "state name" = a.ownDomain == "gate.example.org" && a.fqdn == "gate.example.org" && a.sources.domain == "state";
+            "state provider" = a.dnsProvider == "desec" && a.sources.dnsProvider == "state";
+            "bad e-mail ignored" = a.acmeEmail == null && a.sources.acmeEmail == null
+              && lib.any (w: lib.hasInfix "gate.acmeEmail ignored" w) fromState.warnings;
+            "site wins" = b.ownDomain == "site.example.com" && b.sources.domain == "site" && b.dnsProvider == "desec";
+            "cookie-only authz" = authz.authn_strategies == [ { name = "CookieSession"; } ] && authz.implementation == "ForwardAuth";
+            "no HTTP/3" = lib.hasInfix "protocols h1 h2" caddy.globalConfig;
+            "header kept from the gate" = lib.hasInfix "header_up -Authorization" caddy.extraConfig;
+            "socket handover" = fromState.systemd.services ? helios-cockpit-listen && example.config.systemd.services ? helios-cockpit-listen;
+          };
+          failed = builtins.attrNames (lib.filterAttrs (_: ok: !ok) checks);
+        in nixpkgs.legacyPackages.${system}.runCommand "gate-config-check" { } (
+          if failed == [ ] then "touch $out" else throw "gate-config: ${lib.concatStringsSep ", " failed}");
         installer = installer-check.config.system.build.toplevel;
+        # The modem sees one WAN MAC whatever the router ports make the layout:
+        # moving wan from lan0 (a bridge with its own MAC) to trunk0 once left a
+        # cable modem bound to the old MAC and the house without IPv4
+        wan-mac = let
+          ext = ms: (example.extendModules { modules = ms; }).config;
+          withPorts = ports: extra: ext [ extra { helios.state = lib.mkForce (example.config.helios.state
+            // { hardware = [ { id = "router"; kind = "router"; inherit ports; } ]; }); } ];
+          net = c: c.systemd.network;
+          wan = c: { netdev = (net c).netdevs."20-wan".netdevConfig.MACAddress or null;
+                     network = (net c).networks."40-wan".linkConfig.MACAddress or null; };
+          trunk = "02:00:00:00:00:01";
+          pin = "02:00:00:00:00:aa";
+          plain = example.config;
+          bridged = withPorts [ { match.name = "lan1"; mode = "access"; network = "trusted"; } ] { };
+          pinned = ext [ { helios.interfaces.wanMac = lib.mkForce "02:00:00:00:00:AA"; } ];
+          wanPort = withPorts [ { match.name = "wan1"; mode = "wan"; } ] { };
+          wanPortPinned = withPorts [ { match.name = "wan1"; mode = "wan"; } ]
+            { helios.interfaces.wanMac = lib.mkForce pin; };
+          checks = [
+            [ "plain layout: wan has the trunk NIC's MAC" (wan plain == { netdev = trunk; network = trunk; }) ]
+            [ "bridged layout: wan keeps the trunk NIC's MAC" (wan bridged == { netdev = trunk; network = trunk; }) ]
+            [ "bridged layout: lan0 has the trunk NIC's MAC"
+              ((net bridged).netdevs."15-lan0".netdevConfig.MACAddress == trunk
+                && (net bridged).networks."31-lan0".linkConfig.MACAddress == trunk) ]
+            [ "wanMac pins wan's MAC" (wan pinned == { netdev = pin; network = pin; }) ]
+            [ "a WAN port keeps its own MAC by default"
+              (!((net wanPort).links."11-port-wan".linkConfig ? MACAddress) && wan wanPort == { netdev = null; network = null; }) ]
+            [ "wanMac pins a WAN port's MAC"
+              ((net wanPortPinned).links."11-port-wan".linkConfig.MACAddress == pin && (wan wanPortPinned).network == pin) ]
+          ];
+          failed = map builtins.head (builtins.filter (c: !(builtins.elemAt c 1)) checks);
+        in if failed == [ ] then nixpkgs.legacyPackages.${system}.runCommand "wan-mac" { } "touch $out"
+           else throw "wan-mac: ${lib.concatStringsSep "; " failed}";
         # Caddy with each DNS plugin the gate's own-domain certificate can use
         caddy-cloudflare = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "cloudflare"; };
         caddy-desec = nixpkgs.legacyPackages.${system}.callPackage ./pkgs/caddy-dns.nix { provider = "desec"; };

@@ -4,9 +4,10 @@ echo "lpstat $*" >> "${STUB_LOG:-/dev/null}"
 [ "$STUB_CUPS" = down ] && [ "$1" = "-r" ] && { echo "scheduler is not running"; exit 0; }
 [ "$STUB_CUPS" = down ] && { echo "lpstat: Bad file descriptor" >&2; exit 1; }
 [ "$STUB_CUPS" = empty ] && [ "$1" = "-p" ] && { echo "lpstat: No destinations added." >&2; exit 1; }
-case "$1" in
+case "$*" in
   -r) echo "scheduler is running" ;;
-  -p) printf 'printer office is idle.  enabled since Tue 25 Nov 2026 10:00:00\nprinter photo now printing photo-7.  enabled since Tue 25 Nov 2026 10:00:00\n' ;;
+  -p) printf 'printer office is idle.  enabled since Tue 25 Nov 2026 10:00:00\nprinter photo now printing photo-7.  enabled since Tue 25 Nov 2026 10:00:00\n\tUnable to open print file: Permission denied\n' ;;
   -d) echo "system default destination: office" ;;
-  -o) printf 'photo-7                 alice           1048576   Tue 25 Nov 2026 10:05:00 AM CST\n' ;;
+  "-l -o") printf 'photo-7                 alice           1048576   Tue 25 Nov 2026 10:05:00 AM CST\n\tStatus: Unable to open print file: Permission denied\n\tAlerts: job-printing\n\tqueued for photo\n' ;;
+  "-W completed -l -o") printf 'office-3                root            20480   Mon 24 Nov 2026 09:00:00 AM CST\n\tAlerts: job-completed-successfully\n\tqueued for office\noffice-5                bob             4096   Mon 24 Nov 2026 09:30:00 AM CST\n\tStatus: Filter failed\n\tAlerts: aborted-by-system\n\tqueued for office\n' ;;
 esac

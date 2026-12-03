@@ -12,6 +12,10 @@ let
   dnsPresets = lib.importJSON ../pkgs/adguard-tiers.json;
   dnsResolvers = lib.importJSON ../pkgs/dns-resolvers.json;
   customDnsSlots = lib.range 1 32;
+  # The sign-in page's own name and Let's Encrypt e-mail; helios-ctl checks the
+  # same patterns (GATE_DOMAIN_RE, GATE_EMAIL_RE) before writing state.json
+  gateDomainRegex = "([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}";
+  gateEmailRegex = "[A-Za-z0-9._%+-]{1,64}@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?[.])+[A-Za-z]{2,63}";
   dnsBackendPorts = lib.concatMap (tier: [ tier.dns tier.web ]) (builtins.attrValues dnsPresets)
     ++ map (name: dnsResolvers.${name}.dns) (builtins.attrNames (removeAttrs dnsResolvers [ "adguard" ]))
     ++ map (slot: 15300 + slot) customDnsSlots ++ map (slot: 15400 + slot) customDnsSlots;
@@ -157,7 +161,7 @@ in
         description = "Sign-in gate (Authelia + Caddy) in front of Cockpit: passkeys (preferred) or a code as the second factor. Usually switched on in Photosphere → Advanced → Services.";
       };
       domain = mkOption {
-        type = types.nullOr (types.strMatching "([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}");
+        type = types.nullOr (types.strMatching gateDomainRegex);
         default = null;
         example = "helios.example.com";
         description = ''
@@ -169,18 +173,35 @@ in
           Set the provider's API token in Photosphere → Advanced (Passkey sign-in); it
           stays on the router, never in git. Until a certificate is issued, and if renewal keeps
           failing, the router's own certificate is used. Passkeys are tied to this name:
-          changing it means registering them again. null = <hostName>.<domain>.
+          changing it means registering them again.
+
+          Usually set in Photosphere → Advanced → Passkey sign-in (state.json "gate").
+          Set here, it wins over Photosphere, which then shows it read-only.
+          null = Photosphere's setting, else <hostName>.<domain>.
         '';
       };
       acme.dnsProvider = mkOption {
-        type = types.enum [ "cloudflare" "desec" ];
-        default = "cloudflare";
-        description = "Where the domain's DNS is hosted: cloudflare, or desec (deSEC, free dedyn.io names).";
+        type = types.nullOr (types.enum [ "cloudflare" "desec" ]);
+        default = null;
+        description = "Where the domain's DNS is hosted: cloudflare, or desec (deSEC, free dedyn.io names). null = Photosphere's setting, else cloudflare. Set here, it wins over Photosphere.";
       };
       acme.email = mkOption {
-        type = types.nullOr types.str;
+        type = types.nullOr (types.strMatching gateEmailRegex);
         default = null;
-        description = "Optional e-mail for the Let's Encrypt account (expiry warnings).";
+        description = "Optional e-mail for the Let's Encrypt account (expiry warnings). null = Photosphere's setting. Set here, it wins over Photosphere.";
+      };
+      codeNotification = mkOption {
+        type = types.nullOr (types.enum [ "code" "alert" "off" ]);
+        default = null;
+        description = ''
+          When notifications are on, the sign-in page's one-time codes (asked for before
+          adding a passkey or code) are also pushed to the admin-only topic
+          (solarWind.topics.admin). "code" sends the code itself; "alert" only says one
+          was asked for (each request also means someone used the admin password);
+          "off" sends nothing ("Show latest code" in Photosphere always works).
+          null = "alert" when solarWind.exposure is "proxy" (a server elsewhere
+          terminates TLS and could read the code), else "code".
+        '';
       };
     };
 
@@ -205,6 +226,18 @@ in
       rescueMac = mkOption { type = types.nullOr types.str; default = null; description = "MAC of a spare NIC used as an out-of-band rescue port (static IP, password SSH). null = none."; };
       rescueAddress = mkOption { type = types.str; default = "192.168.255.1"; description = "Rescue port address (/24). Plug a laptop in with .2."; };
       wanVlan = mkOption { type = types.ints.between 2 4094; default = 10; description = "VLAN the modem is on at the switch."; };
+      wanMac = mkOption {
+        type = types.nullOr (types.strMatching "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}");
+        default = null;
+        description = ''
+          MAC the router shows the modem on wan. null = the trunk NIC's MAC (trunkMac)
+          when the modem is on the WAN VLAN, or the WAN port's own MAC when a router
+          port is mapped as WAN. It stays the same when router ports change the
+          layout. Many cable modems serve only the first MAC they see until they are
+          power-cycled, so pin this to the MAC the modem already knows (`ip link show
+          wan`) to change hardware or layout without a power-cycle.
+        '';
+      };
     };
 
     tailscale = {
@@ -252,6 +285,7 @@ in
       topics = {
         flare = mkOption { type = types.str; default = "flare"; description = "Urgent topic: critical logs, trap hits, failures."; };
         aurora = mkOption { type = types.str; default = "aurora"; description = "Informational topic: internet back, AI log summaries, backups."; };
+        admin = mkOption { type = types.str; default = "corona"; description = "Admin-only topic: sign-in codes and alerts from the passkey gate. Only the router (write) and the admin's phone login (read) have access; don't share that login with family phones."; };
       };
     };
 
@@ -267,6 +301,30 @@ in
       model = mkOption { type = types.str; default = "/var/lib/llm/model.gguf"; };
       backend = mkOption { type = types.enum [ "vulkan" "cpu" "cuda" "rocm" "remote" ]; default = "vulkan"; description = "Local llama.cpp container backend (Vulkan, CPU, NVIDIA CUDA, or AMD ROCm), or an existing remote server (remoteUrl)."; };
       remoteUrl = mkOption { type = types.nullOr types.str; default = null; description = "llama.cpp server URL when backend = remote."; };
+      fetch = {
+        enable = mkOption {
+          type = types.bool; default = true;
+          description = ''
+            Download the model into /var/lib/llm (helios-ai-model.service) when it isn't
+            there yet, check its pinned sha256, and start Log AI once it's in place. The
+            file name comes from the model in use: the Photosphere preset
+            (Qwen3-1.7B-Q8_0.gguf by default), or helios.logwatch.model.
+          '';
+        };
+        url = mkOption {
+          type = types.nullOr types.str; default = null;
+          example = "https://mirror.example.com/models/Qwen3-1.7B-Q8_0.gguf";
+          description = ''
+            Where to download the model from (http or https: the sha256 is checked either
+            way). null: Hugging Face's copy of the selected preset. Set it, with sha256, to
+            download a model helios.logwatch.model names, or to use a mirror.
+          '';
+        };
+        sha256 = mkOption {
+          type = types.nullOr (types.strMatching "[0-9a-f]{64}"); default = null;
+          description = "The model file's sha256 (lowercase hex). null: the selected preset's pinned hash.";
+        };
+      };
     };
 
     internal = mkOption {
@@ -343,6 +401,7 @@ in
     helios.internal = rec {
       logwatchBackend = let saved = state.logwatch.backend or "site";
         in if saved == "site" then cfg.logwatch.backend else saved;
+      inherit gateDomainRegex gateEmailRegex;
       inherit devices withIp;
       # Devices that serve media (state.json "mediaServer": { tcp, udp, networks })
       mediaServers = builtins.filter (d: (d.mediaServer or null) != null) withIp;
