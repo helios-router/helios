@@ -58,12 +58,14 @@ in
     };
     # From the rescue subnet, jump over the code check (the next rule). Cockpit
     # sees the client's address directly, or from Caddy's X-Forwarded-For when
-    # the gate is on (Cockpit then listens on localhost only).
+    # the gate is on (Cockpit then listens on localhost only). Elsewhere this rule
+    # just doesn't match and sign-in goes on to the code; quiet_log keeps that from
+    # logging "access denied" (an error, which Log AI reads) on every sign-in.
     rules.auth.helios_rescue = lib.mkIf rescue {
       order = config.security.pam.services.cockpit.rules.auth.google_authenticator.order - 1;
       control = "[success=1 default=ignore]";
       modulePath = "${config.security.pam.package}/lib/security/pam_access.so";
-      settings = { accessfile = "${rescueAccess}"; nodefgroup = true; };
+      settings = { accessfile = "${rescueAccess}"; nodefgroup = true; quiet_log = true; };
     };
   };
   systemd.tmpfiles.rules = [ "d /var/lib/helios/totp 0700 root root -" ];

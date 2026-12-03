@@ -5,7 +5,8 @@
 # timeout, and Authelia's when the gate is on) and, however busy, after a
 # maximum length. Cockpit has no maximum of its own, so a timer ends each
 # sign-in's login session once its cockpit-session is older than the limit
-# (every process in it goes, Cockpit's administrative access included).
+# (every process in it goes, Cockpit's administrative access included): SIGTERM
+# first, a clean sign-out, then SIGKILL for anything still there after 10 s.
 #
 # helios-ctl while signed in: Photosphere runs `helios-admin <args>`, which asks
 # a root service to run helios-ctl. The service only answers the admin account,
@@ -134,17 +135,36 @@ in
             age=$(ps -o etimes= -p "$pid" | tr -d ' ')
             if [ -n "$age" ] && [ "$age" -ge ${toString maxSeconds} ]; then
               logger -t helios-session-limit "ending admin session $pid after $age s (limit ${toString s.maxMinutes} min)"
-              # The login session holds the sign-in's processes (bridge, admin access);
-              # cockpit-session alone ignores SIGTERM
+              # A clean sign-out first: SIGTERM to the login session (bridge, admin
+              # access, and cockpit-session, which pam_systemd put there too).
+              # cockpit-session hands it to the bridge, closes the PAM session and
+              # exits on the same signal, so its cockpit-session@ unit ends cleanly.
               session=$(ps -o lsession= -p "$pid" | tr -d ' ')
               if [ -n "$session" ] && [ "$session" != - ]; then
-                loginctl kill-session --signal=SIGKILL "$session" || true
+                loginctl terminate-session "$session" || true
               fi
-              kill -KILL "$pid" 2>/dev/null || true
+              kill -TERM "$pid" 2>/dev/null || true
+              for _ in $(seq 20); do
+                kill -0 "$pid" 2>/dev/null || break
+                sleep 0.5
+              done
+              # Still there after 10 s: the limit wins
+              if kill -0 "$pid" 2>/dev/null; then
+                logger -t helios-session-limit "admin session $pid did not stop; killing it"
+                if [ -n "$session" ] && [ "$session" != - ]; then
+                  loginctl kill-session --signal=SIGKILL "$session" || true
+                fi
+                kill -KILL "$pid" 2>/dev/null || true
+              fi
             fi
           done
         '';
       };
+      # Ending a sign-in at its limit is not a failure. Without this, the SIGKILL
+      # fallback above left cockpit-session@….service "failed with result 'signal'",
+      # a warning that Log AI reported as a crashing service (flare). Crashes
+      # (SIGSEGV, SIGABRT) and error exits still fail the unit.
+      systemd.services."cockpit-session@".serviceConfig.SuccessExitStatus = [ "KILL" ];
       systemd.timers.helios-session-limit = {
         wantedBy = [ "timers.target" ];
         timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "15s"; AccuracySec = "1s"; };

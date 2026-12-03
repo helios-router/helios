@@ -3,7 +3,8 @@
 #  - inside a Cockpit sign-in, helios-admin runs the configured command as root
 #    (arguments and stdin passed through) and helios-session-left reports the
 #    time left; the same account outside Cockpit, and root, are refused (126);
-#  - a signed-in session that stays active is ended at the maximum length;
+#  - a signed-in session that stays active is ended at the maximum length,
+#    cleanly (its cockpit-session@ unit isn't left failed);
 #  - a fresh sign-in afterwards works; Cockpit gets the idle timeout.
 { self }:
 
@@ -118,6 +119,12 @@ in
         assert 80 <= closed <= 150, f"session ended after {closed} s"
         machine.wait_until_fails("pgrep -x cockpit-session", timeout=30)
         machine.succeed("journalctl -t helios-session-limit | grep -q 'ending admin session'")
+        # An intended end, not a failure: the sign-in's unit isn't left failed and
+        # systemd logs no failure for it (Log AI would report that as a crash)
+        print(machine.succeed("journalctl -t helios-session-limit --no-pager"))
+        failed = machine.succeed("systemctl list-units --all --state=failed --no-legend --plain 'cockpit-session@*'").strip()
+        assert failed == "", f"cockpit-session unit left failed: {failed}"
+        machine.fail("journalctl -b --no-pager | grep \"cockpit-session@.*Failed with result\"")
 
     with subtest("a fresh sign-in after the cutoff works and starts a new clock"):
         out = machine.succeed("python3 /etc/session-client.py")
