@@ -85,6 +85,11 @@ track `main` through the flake, and the commit hash is the version.
   rules added at the next apply; subscribe to it on your own phone.
 - Overview warns when AdGuard's upstream resolvers fail, with AdGuard's error for
   each one (`helios-ctl dns-health`).
+- `helios-ctl update` on a terminal follows the build log and then asks
+  "Keep this update? [y/N]" with the countdown; no yes in time goes back
+  (`--no-wait` keeps the old start-and-return behaviour). `confirm` during the
+  build says it's still building instead of "nothing waiting for confirmation",
+  and a hand-edited `flake.lock` gets an error that says how to commit or drop it.
 - Check for updates shows what it's doing: the check runs in the background
   with the elapsed time and a live log of what Nix downloads, keeps going if you
   leave the page, and shows the error and log if it fails. It works on a scratch

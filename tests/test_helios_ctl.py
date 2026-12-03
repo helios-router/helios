@@ -1085,6 +1085,32 @@ class HeliosCtl(unittest.TestCase):
         self.helios("confirm")
         self.assertIn("nixos-rebuild switch", self.stub_log())
 
+    def test_update_on_a_terminal_follows_the_build_and_asks_to_keep_it(self):
+        self.setup_update()
+        self.env["HELIOS_INTERACTIVE"] = "1"
+        r = subprocess.run([sys.executable, CTL, "update"], capture_output=True, text=True, env=self.env, input="y\n")
+        self.assertEqual(json.loads(r.stdout), {"ok": True, "state": "done"})
+        self.assertIn("nixos-rebuild test", r.stderr)               # the build log, as it ran
+        self.assertIn("Keep this update? [y/N]", r.stderr)
+        self.assertEqual(self.committed_lock(), self.new_lock)
+
+    def test_update_on_a_terminal_goes_back_without_a_yes(self):
+        self.setup_update()
+        self.env["HELIOS_INTERACTIVE"] = "1"
+        r = subprocess.run([sys.executable, CTL, "update"], capture_output=True, text=True, env=self.env, input="")
+        self.assertEqual(json.loads(r.stdout), {"ok": True, "state": "rolledback"})
+        self.assertIn("Going back to the previous HeliOS", r.stderr)
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        self.assertEqual(self.helios("apply-status")["apply"]["message"], "Update rolled back")
+
+    def test_confirm_during_the_build_says_it_is_still_building(self):
+        self.setup_update()
+        self.env["STUB_SLOW"] = "1"
+        self.helios("update", "--no-wait")
+        self.assertIn("still building", self.helios("confirm", ok=False)["error"])
+        self.wait_apply("confirm")
+        self.helios("confirm")
+
     def test_unconfirmed_update_switches_back_and_restores_the_lock(self):
         self.setup_update()
         self.helios("update")                      # checks by itself when nothing was reviewed
@@ -1115,7 +1141,10 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("pending settings", self.helios("update", ok=False)["error"])
         self.helios("discard")
         write_file(self.lock_path, self.old_lock + " ")
-        self.assertIn("aren't committed", self.helios("update", "--check", ok=False)["error"])
+        dirty = self.helios("update", "--check", ok=False)["error"]
+        self.assertIn("aren't committed", dirty)
+        self.assertIn("commit -m 'Update HeliOS by hand' flake.lock", dirty)
+        self.assertIn(f"git -C {self.cfg} checkout flake.lock", dirty)
         write_file(self.lock_path, self.old_lock)
         self.env["STUB_FAIL"] = "1"
         self.helios("update")

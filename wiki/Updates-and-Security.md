@@ -6,7 +6,7 @@ Nothing updates itself: the modules do not enable automatic upgrades. You choose
 
 | Setup | How |
 |---|---|
-| Flake (installer or template) | Photosphere: Advanced → **HeliOS updates** → Check for updates → Install update → Keep update. Or over SSH: `sudo helios-ctl update --check`, `sudo helios-ctl update`, then `sudo helios-ctl confirm` (or `rollback`). |
+| Flake (installer or template) | Photosphere: Advanced → **HeliOS updates** → Check for updates → Install update → Keep update. Or over SSH: `sudo helios-ctl update --check` to see what's new, then `sudo helios-ctl update`. On a terminal it shows the build log, then asks "Keep this update? [y/N]": `y` keeps it; anything else, or no answer before the countdown ends, goes back. Ctrl+C stops watching but not the update; then use `sudo helios-ctl apply-status` and `confirm` or `rollback`. `--no-wait` starts it and returns at once. |
 | Non-flake | Update the `helios/` checkout in `/etc/nixos` (for example `git pull`), then `sudo nixos-rebuild switch`. No confirm window. |
 
 ### How an update is applied
@@ -23,6 +23,7 @@ An update goes through the same confirm-or-rollback window as Apply:
 
 Notes:
 
+* If you once ran `nix flake update helios` by hand, `flake.lock` has uncommitted changes and the check refuses until you commit them (when the router already runs them) or throw them away; the error gives both commands.
 * The input must be called `helios` in `flake.lock` (the installer and the template do this). Otherwise the card says the router is updated by hand.
 * The check needs the internet and can take a few minutes the first time. What Nix is doing goes to `/var/lib/helios/update-check.log` (shown live in the card; `helios-ctl update --check` over SSH prints it as it goes), and `helios-ctl update-status` reports the check's state.
 * Changes made in Photosphere are applied with confirm-or-rollback; see [How It Works](How-It-Works).
