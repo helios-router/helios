@@ -111,6 +111,10 @@ let common = import ./common.nix; in
         # ...and the old symptom never appears in miniupnpd's log
         router.fail("journalctl -b --no-pager -o cat -u miniupnpd.service | grep -Eqi 'is down|valid interface name'")
 
+    with subtest("WAN DHCP doesn't rename the router (ISP lease carries a hostname)"):
+        assert router.succeed("hostname").strip() == "router"
+        router.fail("journalctl -b --no-pager -o cat -u systemd-networkd.service | grep -qi 'could not set hostname'")
+
     with subtest("SQM: ifb4wan comes up without udev link warnings, also on restart"):
         router.wait_for_unit("helios-sqm.service")
         router.succeed("tc qdisc show dev ifb4wan | grep -q cake")
