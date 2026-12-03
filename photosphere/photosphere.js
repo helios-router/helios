@@ -122,11 +122,15 @@ function toast(msg, bad = false) {
 }
 
 /* ------------------------------------------------------------- theming */
-const THEME_KEY = "photosphere-theme";   // "light" | "dark"; absent = follow Cockpit / the OS
+const THEME_KEY = "shell:style";   // Cockpit and Photosphere share the same preference
+try {
+  const previous = localStorage.getItem("photosphere-theme");
+  if (previous === "light" || previous === "dark") localStorage.setItem(THEME_KEY, previous);
+  localStorage.removeItem("photosphere-theme");
+} catch (e) { /* storage blocked */ }
 function isDark() {
-  let choice = null, style = "auto";
-  try { choice = localStorage.getItem(THEME_KEY); style = localStorage.getItem("shell:style") || "auto"; } catch (e) { /* storage blocked */ }
-  if (choice === "dark" || choice === "light") return choice === "dark";
+  let style = "auto";
+  try { style = localStorage.getItem(THEME_KEY) || "auto"; } catch (e) { /* storage blocked */ }
   return style === "dark" || (style === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
 }
 function applyTheme() {
