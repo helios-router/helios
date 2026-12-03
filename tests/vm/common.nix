@@ -46,7 +46,11 @@ rec {
       (vlanHost 10 {
         address = [ "192.0.2.1/24" ];
         networkConfig = { DHCPServer = true; LinkLocalAddressing = "no"; ConfigureWithoutCarrier = true; };
-        dhcpServerConfig = { PoolOffset = 100; PoolSize = 50; EmitRouter = true; EmitDNS = false; };
+        dhcpServerConfig = {
+          PoolOffset = 100; PoolSize = 50; EmitRouter = true; EmitDNS = false;
+          # Some ISPs name the customer in the lease (option 12); the router must ignore it
+          SendOption = "12:string:isp-assigned-name";
+        };
       })
     ];
     networking.firewall.enable = false;

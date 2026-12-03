@@ -150,6 +150,10 @@ track `main` through the flake, and the commit hash is the version.
   (newest HeliOS and NixOS) during the install.
 
 ### Fixed
+- WAN: a DHCP lease that carries a hostname no longer raises a Flare about
+  `systemd-networkd: Could not set hostname: Access denied`. networkd tried to
+  rename the router to the name the ISP sent, which is refused. The WAN now
+  ignores hostnames from DHCP (IPv4 and IPv6); the router keeps its HeliOS name.
 - A Cockpit sign-in ended at the admin session maximum
   (`helios.admin.session.maxMinutes`) no longer raises an urgent alert. The limit
   killed the sign-in outright, systemd marked its `cockpit-session@` unit failed,
