@@ -1979,7 +1979,8 @@ def update_check_background():
 
 def cmd_update(a):
     if a.check and a.background:
-        return update_check_background()
+        update_check_background()
+        return
     if a.check:
         with Lock():
             require_idle_apply()
@@ -1991,11 +1992,13 @@ def cmd_update(a):
         except UpdateError as e:
             fail(str(e))
         return
-    chk = read_json(UPDATE_CHECK, {}) or {}
-    if chk.get("fromLockHash") != text_hash(read_lock_text()) or now() - chk.get("checked", 0) > UPDATE_CHECK_FRESH:
+    # Check first when there's no recent check of this flake.lock (it saves UPDATE_CHECK,
+    # which is read again under the lock below)
+    seen = read_json(UPDATE_CHECK, {}) or {}
+    if seen.get("fromLockHash") != text_hash(read_lock_text()) or now() - seen.get("checked", 0) > UPDATE_CHECK_FRESH:
         try:
             open(UPDATE_LOG, "w").close()
-            chk = update_check()
+            update_check()
         except UpdateError as e:
             fail(str(e))
     with Lock():
