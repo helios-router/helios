@@ -44,7 +44,7 @@ notable="$(grep -i -E -f "$NOTABLE_FILE" <<<"$raw" | sort -u | head -n 20 || tru
 if [[ -n "$notable" ]]; then
   notify "$TOPIC_AURORA" "$(hostname): notable log events" default "$notable" sunny
   raw="$(grep -v -i -E -f "$NOTABLE_FILE" <<<"$raw" || true)"
-  [[ -z "$raw" ]] && exit 0
+  [[ -z "$raw" ]] && { record notable --argjson notable "$(grep -c . <<<"$notable")"; exit 0; }
 fi
 
 # 3. Collapse repeats: numbers/hex/IPs -> '#', count occurrences

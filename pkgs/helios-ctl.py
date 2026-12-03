@@ -2753,6 +2753,8 @@ def lw_verdict_message(rec, result, exit_code, exit_status, pause, host):
         return f"{host} Log AI: first run", "Started reading the journal; the first check is next run."
     if kind == "quiet":
         title, body = f"{host} Log AI: nothing unusual", "No warnings since the last run."
+    elif kind == "notable":
+        title, body = f"{host} Log AI: nothing for the model", f"{_plural(num('notable'), 'notable line')} sent to Aurora."
     elif kind == "known":
         n = num("patterns")
         title, body = f"{host} Log AI: nothing new", f"{_plural(n, 'warning pattern')}, all seen in the last 7 days."

@@ -1532,6 +1532,7 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in posts], [("info-x", "default", "router1: notable log events")])
         self.assertIn("heliopause-knock: IN=iot", posts[0]["body"])
         self.assertNotIn("LLM unreachable", err)              # a knock alone never reaches the model
+        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")), {"result": "notable", "critical": 0, "notable": 1})
         posts, _ = logwatch(knock, trap)
         self.assertEqual([(p["topic"], p["priority"]) for p in posts], [("alerts-x", "urgent"), ("info-x", "default")])
         self.assertIn("heliopause-trap: IN=iot", posts[0]["body"])
@@ -3016,6 +3017,7 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("Stopped before it finished", msg(None, "success", "killed", "TERM")[1])
         self.assertIn("first check is next run", msg(None)[1])
         self.assertIn("couldn't reach the model", msg({"result": "unreachable", "new": 4})[0])
+        self.assertEqual(msg({"result": "notable", "notable": 2}), ("router1 Log AI: nothing for the model", "2 notable lines sent to Aurora."))
         for t, b in (msg(None, "timeout", "killed", "TERM"), msg({"result": "quiet"})):
             self.assertNotIn("\n", t)
             self.assertLessEqual(b.count("\n"), 0)
