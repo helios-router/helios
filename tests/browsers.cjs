@@ -358,6 +358,41 @@ async function checkFirewall(page, size) {
   await ruleRow.waitFor();
 }
 
+// Notifications → Flare mutes, as a Flare's Mute button opens it (#mutes/<pattern ids>):
+// the pattern is filled in, a mute is saved and undone, a built-in one switched off and
+// on, severe lines aren't offered, and log text never becomes markup
+async function checkMutes(page) {
+  await page.goto(url + "#overview");
+  await page.goto(url + "#mutes/2c7e5d90a4b13f66");
+  const alert = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Mute this alert", exact: true }) });
+  await alert.getByText(/dnsproxy: upstream https:\/\/dns\.example\.com/).first().waitFor();
+  const message = alert.getByLabel(/^Message/);
+  if (!(await message.inputValue()).startsWith("\\[error[]] dnsproxy: upstream")) throw new Error(`message not filled in: ${await message.inputValue()}`);
+  if (await alert.getByLabel(/^Unit/).inputValue() !== "adguardhome-family\\.service") throw new Error("unit not filled in");
+  await alert.getByRole("button", { name: "Mute…", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Mute", exact: true }).click();
+  const mine = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Your mutes", exact: true }) });
+  await mine.getByText(/dnsproxy: upstream/).waitFor();
+  if (await page.getByRole("heading", { name: "Mute this alert", exact: true }).count()) throw new Error("the filled-in card stayed after saving");
+  if (!/#mutes$/.test(page.url())) throw new Error(`still on ${page.url()}`);
+  const recent = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Recent alerts", exact: true }) });
+  await recent.getByText("Already muted by", { exact: false }).first().waitFor();
+  await recent.getByText(/always alerts and can't be muted/).waitFor();
+  await recent.getByText("kernel: usb #-#: device <b>not</b> accepting address #, error -#", { exact: true }).waitFor();
+  if (await page.locator("#view b").count()) throw new Error("log text rendered as HTML");
+  await mine.getByRole("button", { name: "Unmute", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Unmute", exact: true }).click();
+  await mine.getByText(/None yet/).waitFor();
+  const builtIn = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Built-in mutes", exact: true }) });
+  const avahi = builtIn.getByRole("checkbox", { name: "Mute avahi", exact: true });
+  await avahi.uncheck();
+  await page.getByText("Unmuted", { exact: true }).waitFor();
+  await page.goto(url + "#overview");
+  await page.goto(url + "#mutes");
+  if (await avahi.isChecked()) throw new Error("switching a built-in mute off didn't stick");
+  await avahi.check();
+}
+
 async function run(engine, size) {
   const browser = await pw[engine].launch();
   const ctx = await browser.newContext({ viewport: SIZES[size], deviceScaleFactor: 1 });
@@ -477,6 +512,7 @@ async function run(engine, size) {
     await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   await checkNotifyTopics(page).catch(error => fail(`notification topics: ${error.message}`));
+  await checkMutes(page).catch(error => fail(`Flare mutes: ${error.message}`));
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   // Last: it leaves pending changes (the gate turned on), which hold back Install update
   await checkPasskeyName(page).catch(error => fail(`passkey sign-in name: ${error.message}`));

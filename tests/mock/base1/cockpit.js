@@ -39,6 +39,20 @@
   let gateName = { applied: { domain: null, dnsProvider: null, acmeEmail: null }, saved: { domain: null, dnsProvider: null, acmeEmail: null } };
   let lwState = {}, lwState0 = {}, lwFiles = { "model.gguf": 1107409472 }, lwDl = null,
     lwPaused = { since: T0 - 3600, until: T0 + 5 * 3600, reason: "CPU pressure 52%" };
+  // Flare mutes (helios-ctl logwatch-mutes): the user's own, the defaults switched off, and
+  // what logwatch's seen.tsv remembers (made-up lines)
+  let lwMutes = [], lwOff = [], lwMuteN = 0;
+  const lwSeen = [
+    { hash: "6a1f0c3e9b2d4f81", state: "flare", severity: "watch", lastSeen: T0 - 1500, summary: null,
+      pattern: "kea-dhcp#-server.service: Failed to start Kea DHCPv# Server." },
+    { hash: "2c7e5d90a4b13f66", state: "warm", severity: "high", lastSeen: T0 - 4200, summary: "The family DNS filter can't reach its upstream resolver.",
+      pattern: "adguardhome-family.service: [error] dnsproxy: upstream https://dns.example.com/dns-query failed to exchange: i/o timeout" },
+    { hash: "e04b7719c25a8d3f", state: "flare", severity: "severe", lastSeen: T0 - 86400, summary: null,
+      pattern: "kernel: Out of memory: Killed process # (llama-server) total-vm:#kB" },
+    { hash: "91d3b6a0f7c2e458", state: "aurora", severity: "medium", lastSeen: T0 - 9000, summary: "A USB device <b>keeps</b> failing to enumerate.",
+      pattern: "kernel: usb #-#: device <b>not</b> accepting address #, error -#" },
+  ];
+  const lwMuteCat = () => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-mutes.json", false); x.send(); return JSON.parse(x.responseText); };
   const svcOn = (id, over = svcOver) => (over[id] ?? SVC_DEFAULTS[id]);
   // Printing (docs: modules/pioneer.nix). Live CUPS state is faked; the config part is state like the rest.
   const PRN_CAT = {
@@ -886,7 +900,8 @@
         const LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
         const hw = { memoryMB: 15872, cpus: 4, gpu: true }, budget = (hw.memoryMB - 2048) / 2;
         if (lwDl && lwDl.state === "running") { lwDl.done = Math.min(lwDl.bytes, lwDl.done + lwDl.bytes / 6); if (lwDl.done >= lwDl.bytes) { lwDl.state = "done"; lwFiles[lwDl.file] = lwDl.bytes; } }
-        const st = JSON.parse(JSON.stringify({ ...LWC.defaults, ...lwState, guard: { ...LWC.defaults.guard, ...(lwState.guard || {}) } }));
+        const st = JSON.parse(JSON.stringify({ ...LWC.defaults, ...lwState, guard: { ...LWC.defaults.guard, ...(lwState.guard || {}) },
+          warmup: { ...LWC.defaults.warmup, ...(lwState.warmup || {}) } }));
         return { ok: true, enabled: svcOn("logwatch", svcOver0), settings: st, site: { backend: "vulkan", model: "/var/lib/llm/model.gguf", remoteUrl: null }, hardware: hw, recommended: "medium",
           presets: Object.entries(LWC.presets).map(([id, v]) => ({ id, ...v, downloaded: lwFiles[v.file] === v.bytes, fits: v.ramMB <= budget })),
           files: lwFiles, download: lwDl, paused: lwPaused, pressure: { cpu: 3.2, memory: 0.4 },
@@ -896,7 +911,38 @@
         if (d.model && !["tiny", "small", "medium", "large", "xl", "site", "custom"].includes(d.model)) return { ok: false, error: "model must be a preset, custom or site" };
         if (d.model === "custom" && !d.customPath) return { ok: false, error: "a custom model needs customPath" };
         if (d.interval !== undefined && (d.interval < 5 || d.interval > 240)) return { ok: false, error: "interval must be a whole number from 5 to 240" };
-        lwState = { ...lwState, ...d, guard: { ...(lwState.guard || {}), ...(d.guard || {}) } }; return { ok: true, dirty: true }; }
+        if (d.warmup && d.warmup.count !== undefined && (d.warmup.count < 2 || d.warmup.count > 1000)) return { ok: false, error: "warmup.count must be a whole number from 2 to 1000" };
+        lwState = { ...lwState, ...d, guard: { ...(lwState.guard || {}), ...(d.guard || {}) }, warmup: { ...(lwState.warmup || {}), ...(d.warmup || {}) } }; return { ok: true, dirty: true }; }
+      case "logwatch-mutes": {
+        const cat = lwMuteCat(), LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
+        const all = [...lwMutes, ...cat.defaults.filter(d => !lwOff.includes(d.id))];
+        const esc = s => s.replace(/[\\^.[$()|*+?{]/g, c => "\\" + c).replace(/[\]}]/g, c => `[${c}]`);
+        // JS reads "[]]" (a literal ] in the mute syntax) as an empty class: spell it the JS way
+        const re = s => new RegExp(s.replace(/\[\]\]/g, "\\]").replace(/\[\}\]/g, "\\}"));
+        const look = p => {
+          const i = p.pattern.indexOf(": "), unit = p.pattern.slice(0, i), msg = p.pattern.slice(i + 2);
+          const by = all.find(m => (!m.unit || re(`^(${m.unit})$`).test(unit)) && re(m.message).test(msg));
+          const severe = p.severity === "severe";
+          return { ...p, found: true, firstSeen: p.lastSeen - 600, mutedBy: by ? by.id : null, severe, suggestion: severe ? null : { unit: esc(unit), message: esc(msg) } };
+        };
+        const i = rest.indexOf("--patterns"), ids = i >= 0 ? rest[i + 1].split("-") : [];
+        const hits = id => id === "avahi" ? { last: T0 - 300, lines: 214 } : id === "adguard-client-hangup" ? { last: T0 - 60, lines: 1893 } : null;
+        return { ok: true, enabled: svcOn("logwatch", svcOver0), limits: cat.limits, invalid: [],
+          warmup: { ...LWC.defaults.warmup, ...(lwState.warmup || {}) },
+          defaults: cat.defaults.map(d => ({ ...d, action: d.action || "ignore", default: true, enabled: !lwOff.includes(d.id), hits: hits(d.id) })),
+          mutes: lwMutes.map(m => ({ ...m, default: false, enabled: true, hits: null })),
+          patterns: ids.map(id => { const p = lwSeen.find(x => x.hash === id); return p ? look(p) : { hash: id, found: false }; }),
+          recent: lwSeen.slice().sort((a, b) => b.lastSeen - a.lastSeen).map(look), dirty: changes().length > 0 };
+      }
+      case "logwatch-mute-add": { const d = JSON.parse(rest[0]);
+        if (!d.message || /^\.?\*?$/.test(d.message)) return { ok: false, error: "u: matches every line; make it more specific" };
+        try { new RegExp(d.message); if (d.unit) new RegExp(d.unit); } catch (e) { return { ok: false, error: "message doesn't compile" }; }
+        if (lwMutes.some(m => (m.unit || null) === (d.unit || null) && m.message === d.message)) return { ok: false, error: "that line is already muted" };
+        const m = { id: `m-${(0x1a2b3c4d + ++lwMuteN).toString(16)}`, unit: d.unit || null, message: d.message, action: d.action || "ignore", added: T0, ...(d.reason ? { reason: d.reason } : {}) };
+        lwMutes.push(m); return { ok: true, added: m, dirty: false }; }
+      case "logwatch-mute-remove": lwMutes = lwMutes.filter(m => m.id !== rest[0]); return { ok: true, dirty: false };
+      case "logwatch-mute-disable": lwOff = [...new Set([...lwOff, rest[0]])]; return { ok: true, dirty: false };
+      case "logwatch-mute-enable": lwOff = lwOff.filter(x => x !== rest[0]); return { ok: true, dirty: false };
       case "logwatch-reset": lwState = {}; return { ok: true, dirty: true };
       case "logwatch-model-get": { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); const pr = JSON.parse(x.responseText).presets[rest[0]];
         lwDl = { preset: rest[0], file: pr.file, bytes: pr.bytes, done: 0, state: "running" }; return { ok: true, started: rest[0] }; }

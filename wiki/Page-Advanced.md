@@ -184,7 +184,19 @@ Apply the change in Photosphere to switch images. The first run with a downloade
 
 Pressure is measured on the router's system services (routing, DNS, DHCP and the rest), not on Log AI itself. When it is over a limit, triage and any model download stop, you get a notification, and everything resumes after the pause (another notification). Always on regardless: lowest CPU and disk priority, memory capped, first thing stopped if memory runs out.
 
-Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settings).
+### Warm-up
+
+| Field | Default | Meaning |
+|---|---|---|
+| Warm up new warnings | on | A warning Log AI hasn't seen before goes to Aurora first, and to Flare only if it comes back. Off: straight to Flare. Severe lines always go to Flare at once. |
+| Flare after (times) | 5 | 2 to 1000 lines within the window. |
+| or after (checks) | 3 | 2 to 100 checks it shows up in, within the window. |
+| Window (minutes) | 360 | 30 to 10080. |
+| or growing (×) | 3 | 2 to 100: a check with this many times the lines of the one before. |
+
+A link goes to [Flare mutes](Page-Notifications#flare-mutes), for lines you never want to hear about.
+
+Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settings, but keeps your Flare mutes).
 
 ## System card
 

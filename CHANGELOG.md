@@ -68,6 +68,22 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Flare mutes: silence a noisy log line without waiting for a HeliOS update. Every
+  Log AI alert on Flare (and its first-time note on Aurora) has a **Mute** button.
+  It opens Photosphere → System → Flare mutes with the line filled in; after the
+  admin sign-in, one tap on Mute and a confirm. A mute drops the line or sends it to
+  Aurora instead, from Log AI's next check, with no Apply. The page lists recent
+  alerts, your mutes (with Unmute) and the built-in ones, which you can switch off.
+  `helios-ctl logwatch-mutes`, `logwatch-mute-add`, `logwatch-mute-remove`,
+  `logwatch-mute-disable` and `logwatch-mute-enable` do the same from a shell.
+  Severe lines (kernel oops, panic or BUG, out-of-memory kills, disk and filesystem
+  errors, crashes, sign-ins and the router's trap) can't be muted.
+- Built-in mutes for well-known harmless noise, in `pkgs/logwatch-mutes.json`: the
+  ACPI, Spectre and avahi lines Log AI always skipped, the trap's lone web-port
+  knock (to Aurora), AdGuard Home clients hanging up on DNS-over-TCP, and a few
+  kernel boot and timing notices (hrtimer, perf, workqueue, `regulatory.db`,
+  overlayfs, CPU bug with SMT, unknown command line parameters). The executable
+  unit-file notice from systemd is now really skipped (the old rule never matched).
 - Log AI verdicts: after every check, Log AI posts a short low-priority note to a
   new admin-only Solar Wind topic, `photon` (`helios.solarWind.topics.logwatch`):
   what the model made of the new warnings ("nothing unusual", "3 new patterns,
@@ -149,6 +165,14 @@ track `main` through the flake, and the commit hash is the version.
 - Hubble: a hardware-agnostic watchdog with a softdog fallback.
 
 ### Changed
+
+- Log AI warms up new warnings. A warning it hasn't seen before, that would have
+  gone to Flare, now goes to Aurora first ("new log warning") and to Flare only if
+  it comes back: 5 times or in 3 checks within 6 hours, or a check with 3 times the
+  lines of the one before (Advanced → AI log triage → Warm-up). Severe lines still
+  go to Flare at once. "Failed to start", "entered failed state", link-down and
+  nftables or Kea errors skip the model as before but warm up too, so a one-off
+  failed start is a quiet note instead of an urgent alert.
 
 - The signed-in Cockpit shell opens on HeliOS and uses a branded sidebar and
   top bar. On phones, the sidebar opens from the top bar. Photosphere and

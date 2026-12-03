@@ -13,6 +13,7 @@ on:
       - "pkgs/profiles.json"
       - "pkgs/services.json"
       - "pkgs/logwatch-models.json"
+      - "pkgs/logwatch-mutes.json"
       - "pkgs/drivers.json"
       - "pkgs/firewall-catalog.json"
       - ".github/workflows/pages.yml"

@@ -2154,11 +2154,126 @@ function logwatchCard(r, reload) {
         h("label", { class: "field" }, h("span", {}, "Memory pressure (%)"), numIn(S.guard, "memoryPressure", { min: 5, max: 95 }), h("span", { class: "help" }, `Now: ${pz.memory ?? "—"}%`)),
         h("label", { class: "field" }, h("span", {}, "Pause for (hours)"), numIn(S.guard, "pauseHours", { min: 1, max: 72 }))),
       h("p", { class: "muted small" }, "Always on regardless: it runs at the lowest CPU and disk priority, can't use more memory than its cap, and is the first thing stopped if memory runs out.")),
+    section("Warm-up",
+      opt(S.warmup, "enabled", "Warm up new warnings", "A warning Log AI hasn't seen before goes to Aurora (no alert sound) first, and to Flare only if it comes back. Severe lines (crashes, disk and memory errors, sign-ins, the trap) always go to Flare at once."),
+      h("div", { class: "inline-fields" },
+        h("label", { class: "field" }, h("span", {}, "Flare after (times)"), numIn(S.warmup, "count", { min: 2, max: 1000 }), h("span", { class: "help" }, "Lines within the window.")),
+        h("label", { class: "field" }, h("span", {}, "or after (checks)"), numIn(S.warmup, "runs", { min: 2, max: 100 }), h("span", { class: "help" }, "Checks it shows up in.")),
+        h("label", { class: "field" }, h("span", {}, "Window (minutes)"), numIn(S.warmup, "windowMinutes", { min: 30, max: 10080 })),
+        h("label", { class: "field" }, h("span", {}, "or growing (×)"), numIn(S.warmup, "growth", { min: 2, max: 100 }), h("span", { class: "help" }, "A check with this many times the last one's lines."))),
+      h("p", { class: "muted small" }, "To silence a line for good, tap Mute on its notification, or see ", h("a", { href: "#mutes" }, "Flare mutes"), ".")),
     h("div", { class: "card-actions" },
       h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true; api("logwatch-set", JSON.stringify(S)).then(() => hwSaved("AI log triage settings saved", reload)).catch(e => hwShowErr(err, e)); } }, "Save"),
       h("button", { class: "btn btn-link", onclick: () => confirmDialog("Reset AI log triage?", "Back to the defaults: the Small model, every 10 minutes, loaded on demand, with the busy-router pause on.", "Reset")
         .then(ok => ok && api("logwatch-reset").then(() => hwSaved("Back to defaults", reload)).catch(e => hwShowErr(err, e))) }, "Reset to defaults"),
       h("span", { class: "spacer" }), h("span", { class: "muted small" }, "Switch it off under Services above.")));
+}
+
+/* ----------------------------------------------------------- Flare mutes */
+// Notifications → Flare mutes (#mutes, or #mutes/<pattern ids> from a notification's
+// Mute button). Log text is data: every string goes in as text, never as markup.
+const MUTE_ACTIONS = { ignore: "Drop it", aurora: "Send to Aurora instead" };
+function muteHits(x) {
+  return x.hits ? `Matched ${x.hits.lines} line${x.hits.lines === 1 ? "" : "s"}, last ${fmtAgo(x.hits.last)}` : "Not matched yet";
+}
+function muteRule(x) {
+  return h("div", { class: "mute-rule" },
+    h("div", { class: "small muted" }, x.unit ? ["Unit ", h("code", { class: "mono" }, x.unit)] : "Any unit"),
+    h("code", { class: "mono mute-message" }, x.message));
+}
+// A form for one mute, filled in from a pattern's suggestion (or empty)
+function muteForm(seed, saved) {
+  const m = { unit: seed.unit || "", message: seed.message || "", action: "ignore", reason: "" };
+  const err = h("div", { class: "alert alert-bad small", hidden: true });
+  const field = (label, key, help, attrs = {}) => h("label", { class: "field" }, h("span", {}, label),
+    h("input", { type: "text", class: "mono", value: m[key], spellcheck: "false", autocapitalize: "off", ...attrs, oninput: ev => { m[key] = ev.target.value; } }),
+    help ? h("span", { class: "help" }, help) : null);
+  const actions = h("div", { class: "radio-cards auto" }, Object.entries(MUTE_ACTIONS).map(([k, label]) =>
+    h("label", { class: "radio-card" + (m.action === k ? " on" : "") },
+      h("input", { type: "radio", name: "mute-action-" + (seed.hash || "new"), checked: m.action === k, onchange: () => {
+        m.action = k; for (const c of actions.children) c.classList.toggle("on", c.querySelector("input").checked); } }),
+      h("div", {}, h("strong", {}, label), h("span", {}, k === "ignore" ? "Never notify about it." : "A quiet note on Aurora, no alert.")))));
+  const save = () => {
+    err.hidden = true;
+    const body = { unit: m.unit.trim() || null, message: m.message, action: m.action, reason: m.reason.trim() || null };
+    confirmDialog("Mute this line?", `${body.action === "ignore" ? "Log AI will drop" : "Log AI will send to Aurora"} every line that matches, from its next check. Severe lines (crashes, disk and memory errors, sign-ins, the trap) still alert.`, "Mute")
+      .then(ok => ok && api("logwatch-mute-add", JSON.stringify(body)).then(r => {
+        toast("Muted from the next check");
+        if (r.dirty) refreshPending();
+        saved(r);
+      }).catch(e => { err.textContent = e.message; err.hidden = false; }));
+  };
+  return h("div", { class: "mute-form" },
+    h("div", { class: "inline-fields" },
+      field("Unit (regex, whole name)", "unit", "Empty: any unit."),
+      field("Message (regex, anywhere in the line)", "message", "Numbers show as #. Keep the part that names the problem.", { style: "min-width:min(100%,28em)" })),
+    actions,
+    field("Why (optional)", "reason", null, { class: "", maxlength: 160 }),
+    err,
+    h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: save }, "Mute…")));
+}
+// One pattern from logwatch's records: what it was, and a way to mute it
+function mutePattern(p, reload, open) {
+  if (!p.found) return h("li", { class: "mute-pattern" }, h("span", { class: "muted small" },
+    "This alert isn't in Log AI's records any more (they're kept for 7 days)."));
+  const state = { flare: "Sent to Flare", warm: "Warming up (on Aurora)", aurora: "Sent to Aurora", quiet: "Judged harmless", new: "New" }[p.state] || "Seen";
+  const box = h("div", {});
+  const body = p.severe ? h("p", { class: "small" }, "This kind of line (a crash, a disk or memory error, a sign-in, the trap) always alerts and can't be muted.")
+    : p.mutedBy ? h("p", { class: "small" }, "Already muted by ", h("code", { class: "mono" }, p.mutedBy), ".")
+    : box;
+  const show = () => box.replaceChildren(muteForm({ ...p.suggestion, hash: p.hash }, reload));
+  if (!p.severe && !p.mutedBy) {
+    if (open) show();
+    else box.append(h("button", { class: "btn btn-secondary btn-sm", onclick: show }, "Mute…"));
+  }
+  return h("li", { class: "mute-pattern" },
+    h("div", { class: "chips" }, h("span", { class: "badge" + (p.state === "flare" ? " paused" : "") }, state),
+      p.lastSeen ? h("span", { class: "muted small" }, `last seen ${fmtAgo(p.lastSeen)}`) : null),
+    h("code", { class: "mono mute-message" }, p.pattern),
+    p.summary ? h("p", { class: "small muted" }, p.summary) : null,
+    body);
+}
+function viewMutes(root) {
+  const host = h("div", { class: "grid" });
+  root.append(host);
+  const ids = (location.hash.split("/")[1] || "").split("-").filter(x => /^[0-9a-f]{16}$/.test(x)).slice(0, 10);
+  const load = () => api("logwatch-mutes", ...(ids.length ? ["--patterns", ids.join("-")] : [])).then(r => {
+    const reload = () => { if (ids.length) history.replaceState(null, "", "#mutes"); viewMutes(root.replaceChildren() || root); };
+    const w = r.warmup || {};
+    const cards = [];
+    if (!r.enabled) cards.push(h("div", { class: "alert alert-warn small" }, "Log AI is off, so nothing is muted or sent right now. Turn it on under Advanced → Services."));
+    if (ids.length) cards.push(card(ids.length === 1 ? "Mute this alert" : "Mute these alerts", null,
+      h("p", { class: "muted small", style: "margin-top:0" }, "From the notification you tapped. Check the regex before you save: it mutes every line that matches."),
+      h("ul", { class: "list mute-list" }, r.patterns.map(p => mutePattern(p, reload, r.patterns.length === 1)))));
+    const recent = r.recent.filter(p => !ids.includes(p.hash));
+    cards.push(card("Recent alerts", h("span", { class: "muted small" }, "Last 7 days"),
+      h("p", { class: "muted small", style: "margin-top:0" }, w.enabled === false
+        ? "Warm-up is off: a warning the model rates high goes straight to Flare."
+        : `A new warning goes to Aurora first, and to Flare once it comes back: ${w.count} times or in ${w.runs} checks within ${Math.round(w.windowMinutes / 60)} hours (Advanced → AI log triage).`),
+      recent.length ? h("ul", { class: "list mute-list" }, recent.map(p => mutePattern(p, reload, false)))
+        : h("p", { class: "muted small" }, "Nothing has alerted lately.")));
+    cards.push(card("Your mutes", h("span", { class: "muted small" }, `${r.mutes.length} of ${r.limits.userMutes}`),
+      r.invalid.length ? h("div", { class: "alert alert-warn small" }, "Left out (edited by hand?): ",
+        r.invalid.map((x, i) => [i ? "; " : "", x.error])) : null,
+      r.mutes.length ? h("ul", { class: "list mute-list" }, r.mutes.map(x => h("li", {},
+        h("div", { class: "mute-item" }, muteRule(x),
+          h("div", { class: "small muted" }, `${MUTE_ACTIONS[x.action] || x.action}. ${muteHits(x)}.`, x.reason ? [" ", x.reason] : null)),
+        h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => confirmDialog("Unmute?", "Lines like this can alert again from Log AI's next check.", "Unmute", true)
+          .then(ok => ok && api("logwatch-mute-remove", x.id).then(r2 => { toast("Unmuted"); if (r2.dirty) refreshPending(); reload(); }).catch(e => toast(e.message, true))) }, "Unmute"))))
+        : h("p", { class: "muted small" }, "None yet. Tap Mute on a Flare, or add one below."),
+      h("details", {}, h("summary", { class: "small" }, "Add a mute by hand"), muteForm({}, reload))));
+    cards.push(card("Built-in mutes", h("span", { class: "muted small" }, "Shipped with HeliOS"),
+      h("p", { class: "muted small", style: "margin-top:0" }, "Well-known harmless noise. Switch one off if you want to hear about it."),
+      h("ul", { class: "list mute-list" }, r.defaults.map(x => h("li", {},
+        h("div", { class: "mute-item" }, muteRule(x),
+          h("div", { class: "small muted" }, x.reason || "", " ", `${MUTE_ACTIONS[x.action] || x.action}. ${muteHits(x)}.`)),
+        h("label", { class: "switch" }, h("input", { type: "checkbox", checked: x.enabled, "aria-label": `Mute ${x.id}`, onchange: ev =>
+          api(ev.target.checked ? "logwatch-mute-enable" : "logwatch-mute-disable", x.id)
+            .then(r2 => { toast(ev.target.checked ? "Muted again" : "Unmuted"); if (r2.dirty) refreshPending(); })
+            .catch(e => { ev.target.checked = !ev.target.checked; toast(e.message, true); }) })))))));
+    host.replaceChildren(...cards);
+  }).catch(e => host.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  load();
 }
 
 // Shown by a service's own tab when the service is off (or on but not applied yet)
@@ -2925,6 +3040,7 @@ const CHILD_PAGES = {
   filtering: { parent: "networks", label: "DNS & filtering", advanced: true },
   qos: { parent: "networks", label: "Internet & QoS" },
   history: { parent: "traffic", label: "Activity & history" },
+  mutes: { parent: "notifications", label: "Flare mutes", service: "logwatch" },
   printing: { parent: "notifications", label: "Printing", advanced: true },
   advanced: { parent: "notifications", label: "Advanced", advanced: true },
 };
@@ -2988,7 +3104,7 @@ function changeAdvancedMode(on) {
 for (const button of document.querySelectorAll("#category-mode button")) {
   button.addEventListener("click", () => { const on = button.dataset.mode === "advanced"; if (on !== advancedOn()) changeAdvancedMode(on); });
 }
-const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
+const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, mutes: viewMutes, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
 function rerender() {
   const oldFirewallLinks = { "#firewall/filtering": "#filtering", "#upnp": "#firewall/forwarding",

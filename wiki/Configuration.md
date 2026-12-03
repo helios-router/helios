@@ -99,6 +99,7 @@ without a power-cycle, pin the MAC the modem already knows: read it with
 | `helios.logwatch.model` | `"/var/lib/llm/model.gguf"` | Model file used when Photosphere's model is "site". |
 | `helios.logwatch.backend` | `"vulkan"` | `vulkan`, `cpu`, `cuda` (NVIDIA), or `rocm` (AMD) selects a local llama.cpp container. `remote` connects to an existing server. Used when Photosphere's backend is "site". |
 | `helios.logwatch.remoteUrl` | `null` | llama.cpp server URL; required when the backend is `remote`. |
+| `helios.logwatch.photosphereUrl` | `null` | Where the **Mute** button on a Log AI notification opens Photosphere, without a trailing `/`. `null` = the passkey gate's address when it's on, else `https://<hostName>.<domain>:9090`. See [Flare mutes](Page-Notifications#flare-mutes). |
 | `helios.logwatch.fetch.enable` | `true` | Download the model in use into `/var/lib/llm` (`helios-ai-model.service`) when it isn't there, check its SHA-256, then start Log AI. See [the model download](#the-model-download). |
 | `helios.logwatch.fetch.url` | `null` | Where to download it from. `null` = the selected preset on Hugging Face. Set it, with `sha256`, for a model `helios.logwatch.model` names, or to use a mirror. |
 | `helios.logwatch.fetch.sha256` | `null` | The file's SHA-256 (lowercase hex). `null` = the preset's pinned hash. |
@@ -255,6 +256,27 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | `guard.enabled` | `true` | pause when the router is busy |
 | `guard.cpuPressure`, `guard.memoryPressure` | `40`, `20` | 5 to 95 (percent) |
 | `guard.pauseHours` | `6` | 1 to 72 |
+| `warmup.enabled` | `true` | a new warning that would alert goes to Aurora first, and to Flare once it comes back |
+| `warmup.windowMinutes` | `360` | 30 to 10080: how far back "comes back" counts |
+| `warmup.count` | `5` | 2 to 1000: lines within the window that send it to Flare (also within a single check) |
+| `warmup.runs` | `3` | 2 to 100: checks within the window it showed up in |
+| `warmup.growth` | `3` | 2 to 100: a check with this many times the lines of the one before (and at least 3) |
+| `mutes` | `[]` | your Flare mutes (Photosphere → System → Flare mutes, or `helios-ctl logwatch-mute-add`), checked first. Each: `id`, `unit` (regex, whole unit name; absent = any), `message` (regex, anywhere in the message), `action` (`ignore` or `aurora`), optional `reason` (one line, 160 bytes) and `added` (time). At most 100. |
+| `disabledMutes` | `[]` | ids of built-in mutes you switched off |
+
+`logwatch-set` and `logwatch-reset` never touch `mutes` or `disabledMutes`. Mute changes apply from Log AI's next check without a rebuild, and are committed on their own unless other changes are pending. A rebuild checks them again: a mute that fails is left out with a warning, a bad `warmup` stops the rebuild.
+
+#### Mute regexes
+
+A line is `unit: message` with every number (and `0x...` hex) replaced by `#`, so `EXT4-fs error on sda1` reads `EXT#-fs error on sda#`. The unit regex must match the whole unit (`kernel`, `adguardhome-kids.service`), the message regex anywhere in the message. The same regex has to work in Python (helios-ctl), gawk (logwatch) and Nix, so only a portable subset is allowed:
+
+* printable ASCII, 1 to 200 characters (120 for the unit);
+* a backslash only before one of ``\ ^ . [ $ ( ) | * + ? {``: no `\d`, `\w`, `\b` or `\1` (write `#` for a number, `[a-z]` for a letter);
+* no `{n,m}` repeats and no `(?...)` groups; `*`, `+` and `?` only after something to repeat, never two in a row;
+* inside `[...]` no backslash and no `[` (so no `[[:digit:]]`), no backwards range like `[z-a]`; a literal `]` is `[]]`, a literal `}` is `[}]`;
+* no empty group or alternative: `()`, `a|`, `(|b)`.
+
+It must also not match the generic lines `#`, `x` and `ok` from one of `kernel`, `systemd`, `init.scope`, `sshd.service` or `x.service` all at once (that would mute everything there), nor any of the protected example lines in `pkgs/logwatch-mutes.json` (`probes.protected`: out of memory, oops, panic, disk errors, segfaults, sign-ins, the trap).
 
 ### drivers and hardware
 
@@ -307,7 +329,8 @@ Read-only data files shipped with HeliOS. Changes to `pkgs/*.json` are flagged f
 | `profiles.json` | `settings`: help text for each profile switch. `defaults`: `admin` (Unfiltered), `adult` (Standard: ads, trackers, malware), `kid` (Kids: adds adult content blocking, Safe Search, YouTube Restricted Mode), `default` (AdGuard defaults). |
 | `printing.json` | Free CUPS driver packages Photosphere can enable: `gutenprint`, `hplip`, `brlaser`, `foo2zjs`, `splix`, `epson-escpr`, `epson-escpr2`. |
 | `services.json` | `core` services, switchable `services` (group, label, size, tab, units, description) and `elsewhere` (QoS, UPnP, UPS and neighbour discovery, Tailscale admin access). |
-| `logwatch-models.json` | `baseUrl` (Hugging Face), `presets`, `defaults`. |
+| `logwatch-models.json` | `baseUrl` (Hugging Face), `presets`, `defaults` (including `warmup`). |
+| `logwatch-mutes.json` | What Log AI does before the model: `severe` (case-insensitive regexes on the raw line: Flare at once, ahead of any mute), `watch` (alert-worthy without the model, but warmed up), `defaults` (the built-in mutes: `id`, `unit`, `message`, `action`, `reason`), `limits`, and `probes` (the lines no mute may match). |
 
 AI log triage presets (all Qwen3 GGUF files; the SHA-256 in the file is checked after download):
 

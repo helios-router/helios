@@ -24,7 +24,7 @@ ln -s "$repo/tests/mock/base1" "$web/base1"
 # A stand-in for Cockpit's shell (left menu, top bar) around Photosphere
 ln -s "$repo/tests/mock/shell.html" "$web/shell.html"
 # The mock reads the real catalogs
-for f in networks profiles services logwatch-models drivers firewall-catalog; do
+for f in networks profiles services logwatch-models logwatch-mutes drivers firewall-catalog; do
   ln -s "$repo/pkgs/$f.json" "$web/$f.json"
 done
 
