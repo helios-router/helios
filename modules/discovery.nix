@@ -114,12 +114,15 @@ let
       ${lib.optionalString (backend == "cuda") ''
         devices+=(--device nvidia.com/gpu=all)
       ''}
+      # With a GPU, --no-mmap: the weights live only in the GPU's buffers. Mapped, the
+      # file stayed in memory as well, and on an integrated GPU (which uses system RAM)
+      # that held the model twice: ~4 GB for the 1.8 GB default, over its cap.
       exec podman run --rm --replace --name helios-llama --pull=never \
         --network=host --cgroups=disabled --read-only --cap-drop=all \
         --security-opt=no-new-privileges --user "$(id -u llm):$(id -g llm)" \
         "''${devices[@]}" --volume ${lib.escapeShellArg "${modelPath}:/model.gguf:ro"} \
         ${llamaImage} --model /model.gguf --host 127.0.0.1 --port 8090 \
-        --jinja -c 4096 -t ${toString st.threads} --parallel 1 ${lib.optionalString (backend != "cpu") "-ngl 99"}
+        --jinja -c 4096 -t ${toString st.threads} --parallel 1 ${lib.optionalString (backend != "cpu") "-ngl 99 --no-mmap"}
     '';
   };
   runLogwatch = pkgs.writeShellApplication {
@@ -284,8 +287,11 @@ lib.mkMerge [
     sliceConfig = {
       CPUWeight = 10;                  # default is 100: routing always wins
       IOWeight = 10;
-      MemoryHigh = "${toString (memoryMB * 9 / 10)}M";   # reclaim/throttle before the hard cap
-      MemoryMax = "${toString (memoryMB + 256)}M";
+      # memoryMB is what the model needs (file + KV cache + overhead): throttling starts
+      # above it, not below (at 90% the first load on an 8 GB router stalled until oomd
+      # killed it), and the hard cap leaves room for the page cache of reading the file
+      MemoryHigh = "${toString (memoryMB + 256)}M";
+      MemoryMax = "${toString (memoryMB + 512)}M";
       ManagedOOMMemoryPressure = "kill";                 # systemd-oomd kills here first
       ManagedOOMMemoryPressureLimit = "60%";
     };

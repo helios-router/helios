@@ -167,6 +167,13 @@ track `main` through the flake, and the commit hash is the version.
   which only applies to calendar times and kept systemd from re-running the
   boot-time run. To get a stuck router going before updating:
   `sudo systemctl start logwatch`.
+- Log AI's first run on an 8 GB router with an Intel GPU was killed by
+  systemd-oomd, and the guard then paused triage for 6 hours. With a GPU,
+  llama.cpp now runs with `--no-mmap`: before, an integrated GPU (which uses
+  system RAM) held the model twice, ~4 GB for the default. The memory limits
+  start above the model's estimated need instead of 10% under it. The guard
+  reads the system services' pressure (`system.slice`), not the whole
+  machine's, so Log AI's own stalls no longer count as the router being busy.
 - Log AI models are root's with group `llm`, mode 0640 (were `llm`'s, 0400), so
   llama-cpp can read them but can't change them.
 - Printing works again. Every job failed with "Unable to open print file:

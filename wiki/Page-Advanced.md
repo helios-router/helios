@@ -181,7 +181,7 @@ Apply the change in Photosphere to switch images. The first run with a downloade
 | Memory pressure (%) | 20 | 5 to 95. |
 | Pause for (hours) | 6 | 1 to 72. |
 
-When pressure is over a limit, triage and any model download stop, you get a notification, and everything resumes after the pause (another notification). Always on regardless: lowest CPU and disk priority, memory capped, first thing stopped if memory runs out.
+Pressure is measured on the router's system services (routing, DNS, DHCP and the rest), not on Log AI itself. When it is over a limit, triage and any model download stop, you get a notification, and everything resumes after the pause (another notification). Always on regardless: lowest CPU and disk priority, memory capped, first thing stopped if memory runs out.
 
 Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settings).
 
