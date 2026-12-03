@@ -174,6 +174,9 @@ in
         # systemd refuses ("Failed at step SUCCESS spawning … Invalid argument").
         restartIfChanged = false;
       };
+      # Cockpit's other per-connection unit (one per new HTTPS connection): the same
+      # applies, so a Cockpit update can't leave one restarted with no connection
+      systemd.services."cockpit-wsinstance-https-factory@".restartIfChanged = false;
       systemd.timers.helios-session-limit = {
         wantedBy = [ "timers.target" ];
         timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "15s"; AccuracySec = "1s"; };
