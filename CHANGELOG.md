@@ -166,6 +166,15 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Photosphere no longer makes Cockpit show its red "Oops" when a request fails.
+  Cockpit's own promises rethrow errors from their handlers instead of passing
+  them on, so any failed request, and above all one cut off by an update or an
+  Apply restarting router services, escaped as an uncaught error before the page
+  could show it. When router services restart under the page now, a small
+  "Router services restarted, refreshing…" note appears, and the page reloads
+  itself once the router answers again (or offers "Reload now" if it takes more
+  than 90 seconds). Other errors still show as before, and the browser console
+  records which request failed and why.
 - Log AI no longer reports `helios-admin@… Failed with result 'exit-code'`
   when a Photosphere request ends early, for example when you close the page or
   the sign-in ends while a request is running. The admin service crashed because

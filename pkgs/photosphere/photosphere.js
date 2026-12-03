@@ -116,6 +116,7 @@ function vlanPill(v) {
 }
 
 function toast(msg, bad = false) {
+  if (bad && msg === RESTART_NOTE) return;   // the restart note says it already
   const t = h("div", { class: "toast" + (bad ? " bad" : "") }, msg);
   $("#toasts").append(t);
   setTimeout(() => t.remove(), bad ? 7000 : 3500);
@@ -154,33 +155,101 @@ applyTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 
 /* ---------------------------------------------------------------- backend */
-function api(...args) { return apiInput(null, ...args); }
-// Like api(), but feeds `input` to the command's stdin (keeps secrets out of argv / ps).
-function apiInput(input, ...args) {
-  const run = (argv, opts) => {
-    const proc = cockpit.spawn(argv, { err: "message", ...opts });
-    proc.input(input ?? "");   // always ends stdin: helios-admin reads it to the end
-    return proc;
-  };
+// cockpit.spawn() returns Cockpit's own promise, which doesn't turn exceptions in
+// .then()/.catch() handlers into rejections: it rethrows them from a timer, so
+// they reach window.onerror and Cockpit shows its red "Oops". Wrap every spawn in
+// a native Promise before any handler is attached.
+function spawn(argv, opts, input) {
+  const proc = cockpit.spawn(argv, opts);
+  if (input !== undefined) proc.input(input);
+  return new Promise((resolve, reject) => proc.then(out => resolve(out), ex => reject(ex)));
+}
+
+// Cockpit problems and signals that mean a router service went away under us
+// (an update or Apply restarted it), not that the request itself was wrong
+const RESTART_PROBLEMS = new Set(["disconnected", "terminated", "not-found"]);
+const RESTART_SIGNALS = new Set(["TERM", "KILL", "HUP", "PIPE"]);
+const RESTART_NOTE = "Router services restarted, refreshing…";
+function isRestartFailure(ex) {
+  return !!ex && typeof ex === "object" &&
+    (ex.helios_restart === true || RESTART_PROBLEMS.has(ex.problem) || RESTART_SIGNALS.has(String(ex.exit_signal).replace(/^SIG/, "")));
+}
+const failureCode = ex => ex.problem || (ex.exit_signal ? `signal ${ex.exit_signal}` : "unknown");
+
+// Runs helios-ctl (via helios-admin when signed in) and returns its raw output;
+// rejects with Cockpit's ProcessError, problem code intact
+function ctlRaw(input, args) {
+  const run = (argv, opts) =>
+    spawn(argv, { err: "message", ...opts }, input ?? "");   // always ends stdin: helios-admin reads it to the end
   // Exit 126 or no helper: not a Cockpit sign-in it will serve; use administrative access instead
   return run([ADMIN, ...args])
     .catch(ex => ex && (ex.exit_status === 126 || ex.problem === "not-found")
-      ? run([CTL, ...args], { superuser: "require" }) : Promise.reject(ex))
-    .then(out => {
-      $("#access").hidden = true;
-      const data = JSON.parse(out);
-      if (!data.ok) throw Object.assign(new Error(data.error || "helios-ctl failed"), { lease: data.lease, confirm: data.confirm });
-      return data;
-    }, ex => {
-      if (ex && (ex.problem === "access-denied" || ex.problem === "not-authorized")) $("#access").hidden = false;
-      let msg = ex && (ex.message || ex.problem) || String(ex);
-      try { const j = JSON.parse(msg); if (j.error) msg = j.error; } catch (e) { /* not JSON */ }
-      throw new Error(msg);
-    });
+      ? run([CTL, ...args], { superuser: "require" }) : Promise.reject(ex));
+}
+
+function api(...args) { return apiInput(null, ...args); }
+// Like api(), but feeds `input` to the command's stdin (keeps secrets out of argv / ps).
+function apiInput(input, ...args) {
+  return ctlRaw(input, args).then(out => {
+    $("#access").hidden = true;
+    const data = JSON.parse(out);
+    if (!data.ok) throw Object.assign(new Error(data.error || "helios-ctl failed"), { lease: data.lease, confirm: data.confirm });
+    return data;
+  }, ex => {
+    if (isRestartFailure(ex)) {
+      backendRestarted(`helios-ctl ${args[0]}`, ex);
+      // Callers show e.message; toast() drops this one, inline errors read sensibly
+      throw Object.assign(new Error(RESTART_NOTE), { helios_restart: true, problem: ex.problem, exit_signal: ex.exit_signal });
+    }
+    if (ex && (ex.problem === "access-denied" || ex.problem === "not-authorized")) $("#access").hidden = false;
+    let msg = ex && (ex.message || ex.problem) || String(ex);
+    try { const j = JSON.parse(msg); if (j.error) msg = j.error; } catch (e) { /* not JSON */ }
+    throw Object.assign(new Error(msg), { problem: ex && ex.problem });
+  });
 }
 function systemctl(verb, unit) {
-  return cockpit.spawn(["systemctl", verb, unit], { superuser: "require", err: "message" });
+  return spawn(["systemctl", verb, unit], { superuser: "require", err: "message" });
 }
+
+/* After a backend restart: say so quietly, wait until helios-ctl answers again,
+ * then reload this frame (Cockpit's shell and its connection stay as they are). */
+const RESTART_WAIT_MS = 90000;
+let restartRecovery = null;
+function backendRestarted(call, ex) {
+  // A record of what failed and how, to match against the journal
+  console.warn(`Photosphere: ${call} failed (${failureCode(ex)}): a router service restarted; refreshing when it answers`);
+  if (restartRecovery) return;
+  const note = $("#restart-note");
+  const text = h("span", {}, RESTART_NOTE);
+  note.replaceChildren(text);
+  note.hidden = false;
+  const started = Date.now();
+  let delay = 500, gaveUp = false;
+  restartRecovery = { started };
+  const attempt = () => ctlRaw(null, ["pending"]).then(out => {
+    if (!JSON.parse(out).ok) throw new Error("helios-ctl not ready");
+    console.info(`Photosphere: router services answer again after ${Math.round((Date.now() - started) / 1000)} s; reloading`);
+    location.reload();
+  }).catch(e => {
+    if (!gaveUp && Date.now() - started > RESTART_WAIT_MS) {
+      gaveUp = true;
+      console.warn(`Photosphere: router services still not answering (${e && (e.problem || e.message)})`);
+      text.textContent = "Router services haven't come back yet.";
+      note.append(h("button", { class: "btn btn-secondary btn-sm", onclick: () => location.reload() }, "Reload now"));
+    }
+    delay = Math.min(delay * 2, gaveUp ? 15000 : 5000);
+    setTimeout(attempt, delay);
+  });
+  setTimeout(attempt, delay);
+}
+// Safety net: a restart failure nobody caught recovers the same way. Anything
+// else stays an unhandled rejection, so real bugs still show in the console.
+window.addEventListener("unhandledrejection", ev => {
+  const reason = ev.reason;
+  if (!isRestartFailure(reason)) return;
+  ev.preventDefault();
+  backendRestarted("an unhandled call", reason);
+});
 
 /* ------------------------------------------------- live traffic sampling */
 const samples = {};          // iface → [{t, down, up}] in bits/s, user's perspective
@@ -375,7 +444,7 @@ $("#head-pending").addEventListener("click", () => {
 $("#head-apply").addEventListener("click", () => $("#pending-apply").click());
 $("#pending-discard").addEventListener("click", () => {
   confirmDialog("Discard pending changes?", "Your edits since the last apply are thrown away. Nothing on the router changes.",
-    "Discard", true).then(ok => ok && api("discard").then(() => { toast("Pending changes discarded"); refreshPending(); rerender(); }));
+    "Discard", true).then(ok => ok && api("discard").then(() => { toast("Pending changes discarded"); refreshPending(); rerender(); }).catch(e => toast(e.message, true)));
 });
 $("#pending-apply").addEventListener("click", () => {
   api("apply-start").then(() => openApplyModal()).catch(e => {
@@ -451,11 +520,11 @@ function openApplyModal() {
       status.replaceChildren(h("div", { class: "alert alert-bad" }, h("strong", {}, update ? "The update failed. " : "The rebuild failed. "),
         update ? "Nothing on the router changed: it keeps the HeliOS it had. The log below says why."
           : "Nothing on the router changed. Your edits are still pending — fix them or discard them."));
-      setFoot(h("button", { class: "btn btn-secondary", onclick: () => api("apply-dismiss").then(done) }, "Close"));
+      setFoot(h("button", { class: "btn btn-secondary", onclick: () => api("apply-dismiss").then(done).catch(e => toast(e.message, true)) }, "Close"));
       clearInterval(timer);
     } else if (st.state === "rolledback") {
       status.replaceChildren(h("div", { class: "alert alert-warn" }, h("strong", {}, "Rolled back. "), st.message || ""));
-      setFoot(h("button", { class: "btn btn-secondary", onclick: () => api("apply-dismiss").then(done) }, "Close"));
+      setFoot(h("button", { class: "btn btn-secondary", onclick: () => api("apply-dismiss").then(done).catch(e => toast(e.message, true)) }, "Close"));
       clearInterval(timer);
     } else if (st.state === "done") {
       done();
@@ -1264,7 +1333,7 @@ function dnsTierManager(r, reload) {
           h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDnsTier(r, reload, id) }, "Edit"),
           saved && !isDefault ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog(
             `Remove ${tier.label}?`, "Apply removes the profile from service. Saved AdGuard data stays on disk.", "Remove profile")
-            .then(ok => ok && api("podman-tier-remove", id).then(() => hwSaved("DNS profile removed", reload)))
+            .then(ok => ok && api("podman-tier-remove", id).then(() => hwSaved("DNS profile removed", reload)).catch(e => toast(e.message, true)))
             .catch(e => toast(e.message, true)) }, "Remove") : null));
     })))));
 }
@@ -3019,7 +3088,7 @@ syncTabMenu();
 applyAdvanced();
 loadServices().catch(() => {});
 // Sessions end after helios.admin.session.maxMinutes (admin-session.nix): warn for the last 5
-const checkSession = () => cockpit.spawn(["helios-session-left"], { err: "ignore" }).then(out => {
+const checkSession = () => spawn(["helios-session-left"], { err: "ignore" }).then(out => {
   const s = JSON.parse(out), warn = $("#session-warn");
   warn.hidden = !(typeof s.remaining === "number" && s.remaining <= 300);
   if (!warn.hidden) warn.textContent = `You'll be signed out in ${Math.max(1, Math.ceil(s.remaining / 60))} min (sign-ins last ${s.maxMinutes} min). Staged changes are kept; sign in again to carry on.`;
