@@ -68,6 +68,14 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Log AI verdicts: after every check, Log AI posts a short low-priority note to a
+  new admin-only Solar Wind topic, `photon` (`helios.solarWind.topics.logwatch`):
+  what the model made of the new warnings ("nothing unusual", "3 new patterns,
+  likely harmless"), or one line when a check was skipped (busy-router pause, no
+  model yet) or failed. Same access as `corona`; not listed on the Notifications
+  page. Flare and aurora alerts are unchanged. On by default; turn it off under
+  Advanced → AI log triage → "Send each run's verdict". Subscribe to `photon` on
+  your own phone to read it.
 - Passkey sign-in: your own name for the sign-in page (Let's Encrypt, nothing to
   install) is set in Photosphere → Advanced → Passkey sign-in: name, DNS provider
   (Cloudflare or deSEC) and optional e-mail, applied with the usual confirm or

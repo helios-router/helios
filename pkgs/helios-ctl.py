@@ -2544,9 +2544,9 @@ def cmd_logwatch_set(a):
         elif k == "memoryMB":
             if v is not None:
                 num(k, 512, 262144, v)
-        elif k == "keepLoaded":
+        elif k in ("keepLoaded", "verdicts"):
             if not isinstance(v, bool):
-                fail("keepLoaded must be true or false")
+                fail(f"{k} must be true or false")
         elif k == "guard":
             if not isinstance(v, dict) or set(v) - {"enabled", "cpuPressure", "memoryPressure", "pauseHours"}:
                 fail("guard takes enabled, cpuPressure, memoryPressure and pauseHours")
@@ -2712,6 +2712,94 @@ def cmd_logwatch_resume(a):
         # not paused
         pass
     out({"ok": True})
+
+
+def _clip(text, n):
+    """At most n characters, spaces squeezed and blank lines dropped (an ellipsis marks a cut)."""
+    text = "\n".join(x for x in (" ".join(line.split()) for line in str(text or "").splitlines()) if x)
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def _plural(n, word):
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def lw_verdict_message(rec, result, exit_code, exit_status, pause, host):
+    """The Log AI topic's message for one logwatch run: (title, body).
+    rec: what logwatch.sh recorded (last-run.json), or None. result/exit_code/exit_status:
+    systemd's $SERVICE_RESULT, $EXIT_CODE and $EXIT_STATUS for the run. pause: the
+    guard's pause record, if any. rec's text comes from the model and the logs: data only.
+    The title stays ASCII: it goes out as an HTTP header."""
+    rec = rec if isinstance(rec, dict) else {}
+    def num(k):
+        v = rec.get(k)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+    crit = num("critical")
+    crit_line = f"{_plural(crit, 'critical line')} sent to Flare." if crit else ""
+    kind = rec.get("result")
+    if result == "exec-condition":
+        if pause:
+            reason = _clip(pause.get("reason") or "the router was busy", 80)
+            return f"{host} Log AI: skipped", f"Paused by the busy-router guard ({reason})."
+        return f"{host} Log AI: skipped", "The model isn't ready yet (still downloading?)."
+    if result not in ("success", None, "") and not kind:
+        what = {"timeout": "took too long and was stopped", "oom-kill": "ran out of memory",
+                "signal": "was killed", "core-dump": "crashed"}.get(result, "failed")
+        detail = f" ({exit_code} {exit_status})".replace(" )", ")") if exit_code else ""
+        return f"{host} Log AI: run failed", f"The run {what}{detail}. Details: journalctl -u logwatch"
+    if not kind:
+        if exit_code == "killed":
+            return f"{host} Log AI: run stopped", "Stopped before it finished (the guard paused it, or a shutdown)."
+        return f"{host} Log AI: first run", "Started reading the journal; the first check is next run."
+    if kind == "quiet":
+        title, body = f"{host} Log AI: nothing unusual", "No warnings since the last run."
+    elif kind == "notable":
+        title, body = f"{host} Log AI: nothing for the model", f"{_plural(num('notable'), 'notable line')} sent to Aurora."
+    elif kind == "known":
+        n = num("patterns")
+        title, body = f"{host} Log AI: nothing new", f"{_plural(n, 'warning pattern')}, all seen in the last 7 days."
+    elif kind == "unreachable":
+        title, body = f"{host} Log AI: couldn't reach the model", f"{_plural(num('new'), 'new pattern')} not triaged; they won't be asked about again."
+    elif kind == "verdict":
+        n = num("new")
+        sev = rec.get("severity") if rec.get("severity") in ("low", "medium", "high") else "low"
+        sent = rec.get("sent") if rec.get("sent") in ("flare", "aurora") else ""
+        if rec.get("alert") is True and sent:
+            judged = f"{sev} severity, sent to {sent.capitalize()}"
+        elif rec.get("alert") is True:
+            judged = "minor"
+        else:
+            judged = "likely harmless"
+        title = f"{host} Log AI: {_plural(n, 'new pattern')}, {judged}"
+        summary = _clip(rec.get("summary"), 300) or "(the model gave no summary)"
+        top = _clip(rec.get("top"), 360)
+        body = summary + (f"\n\n{top}" if top else "")
+    else:
+        return f"{host} Log AI: run finished", "Finished with an unknown result."
+    if crit_line:
+        body += "\n" + crit_line
+    return _clip(title, 120).replace("\n", " ").replace("…", "...").encode("ascii", "replace").decode(), body if len(body) <= 700 else body[:699] + "…"
+
+
+LW_LAST = os.path.join(os.environ.get("STATE_DIR", "/var/lib/logwatch"), "worker", "last-run.json")
+
+
+def cmd_logwatch_report(a):
+    """ExecStopPost of logwatch.service: post this run's verdict (or why there was none)
+    to the admin-only Log AI topic at low priority. Never fails the unit."""
+    rec = read_json(LW_LAST) or None
+    try:
+        os.remove(LW_LAST)
+    except OSError:
+        # nothing recorded this run
+        pass
+    pause = read_json(LW_PAUSE) or None
+    if not isinstance(pause, dict) or pause.get("until", 0) < now():
+        pause = None
+    title, body = lw_verdict_message(rec, os.environ.get("SERVICE_RESULT"), os.environ.get("EXIT_CODE"),
+                                     os.environ.get("EXIT_STATUS"), pause, CFG.get("hostName", socket.gethostname()))
+    sent = notify("logwatch", title, body, priority="low", tags="robot")
+    out({"ok": True, "sent": sent, "title": title})
 
 
 # ------------------------------------------------------------- services
@@ -4058,7 +4146,7 @@ def notify(kind, title, body, priority="default", tags="sunny"):
     """Publish to Solar Wind. kind = "flare" (urgent) or "aurora" (informational)."""
     if not SW.get("enable"):
         return False
-    topic = (SW.get("topics") or {}).get(kind, kind)
+    topic = (SW.get("topics") or {}).get(kind) or SW_DEFAULT_TOPICS.get(kind, kind)
     req = urllib.request.Request(f"{SW.get('url', 'http://127.0.0.1:2586')}/{topic}", data=body.encode(), method="POST")
     req.add_header("Title", title)
     req.add_header("Priority", priority)
@@ -4093,7 +4181,10 @@ def cmd_notify_setup(a):
     out({"ok": True, "created": created, "aclAdded": added})
 
 
-SW_DEFAULT_TOPICS = {"flare": "flare", "aurora": "aurora", "admin": "corona"}
+SW_DEFAULT_TOPICS = {"flare": "flare", "aurora": "aurora", "admin": "corona", "logwatch": "photon"}
+# Admin-only topics: sign-in codes, and Log AI's per-run verdicts. Read by the admin's
+# phone login only; not listed on the Notifications page.
+SW_ADMIN_KINDS = ("admin", "logwatch")
 
 
 def sw_topics():
@@ -4102,8 +4193,8 @@ def sw_topics():
 
 def sw_access(topics, phone_user):
     """ntfy's declarative ACL: the router writes every topic, the admin's phone
-    login reads them. The admin topic (sign-in codes) is in the list like the
-    others: nobody else has a login."""
+    login reads them. The admin-only topics (sign-in codes, Log AI verdicts) are in
+    the list like the others: nobody else has a login."""
     access = []
     for t in topics.values():
         access += [f"helios:{t}:write-only", f"{phone_user}:{t}:read-only"]
@@ -4132,7 +4223,7 @@ def sw_env_write(env):
 
 
 def sw_acl_ensure():
-    """Routers set up before a topic existed (the admin topic): add its ACL entries,
+    """Routers set up before a topic existed (admin, logwatch): add its ACL entries,
     keeping everything else byte for byte. Returns the entries added."""
     if not os.path.exists(SW_ENV):
         return []
@@ -4259,8 +4350,8 @@ def cmd_notify_recent(a):
     auth = base64.b64encode(f"{phone['user']}:{phone['password']}".encode()).decode()
     msgs = []
     for kind, topic in topics.items():
-        if kind == "admin":
-            continue   # sign-in codes: on the admin's phone only, not listed here
+        if kind in SW_ADMIN_KINDS:
+            continue   # sign-in codes, Log AI verdicts: on the admin's phone only, not listed here
         req = urllib.request.Request(f"{SW.get('url')}/{urllib.parse.quote(topic)}/json?poll=1&since=72h")
         req.add_header("Authorization", "Basic " + auth)
         try:
@@ -6920,7 +7011,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
+NO_GIT = {"dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
 
 
 def main():
@@ -7063,6 +7154,7 @@ def main():
     x.add_argument("--check", action="store_true")
     x.set_defaults(fn=cmd_logwatch_guard)
     sub.add_parser("logwatch-resume").set_defaults(fn=cmd_logwatch_resume)
+    sub.add_parser("logwatch-report").set_defaults(fn=cmd_logwatch_report)
     sub.add_parser("services").set_defaults(fn=cmd_services)
     x = sub.add_parser("service-set")
     x.add_argument("id")

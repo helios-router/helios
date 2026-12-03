@@ -73,6 +73,7 @@ without a power-cycle, pin the MAC the modem already knows: read it with
 | `helios.solarWind.iosRelay` | `false` | Let iPhones get instant push through ntfy.sh (only message IDs are relayed). |
 | `helios.solarWind.topics.flare` | `"flare"` | Urgent topic: critical logs, trap hits, failures. |
 | `helios.solarWind.topics.aurora` | `"aurora"` | Informational topic: internet back, AI summaries, backups. |
+| `helios.solarWind.topics.logwatch` | `"photon"` | Admin-only, low-priority topic: Log AI's own verdict after every run, or a one-line status when a run fails or is skipped. Same access as `admin`. Turn it off with `logwatch.verdicts` in `state.json` (Photosphere: "Send each run's verdict"). |
 | `helios.solarWind.topics.admin` | `"corona"` | Admin-only topic: the passkey sign-in page's one-time codes and alerts. Only the router (write) and the phone login (read) have access, so keep that login to yourself. |
 
 ### Printing
@@ -247,6 +248,7 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | `backend` | `site` | `site`, `vulkan`, `cpu`, `cuda`, `rocm`, `remote` |
 | `interval` | `10` | minutes, 5 to 240 |
 | `keepLoaded` | `false` | keep the model in memory between runs |
+| `verdicts` | `true` | post each run's verdict to the admin-only Log AI topic (`helios.solarWind.topics.logwatch`) |
 | `threads` | `2` | 1 to 64 |
 | `cpuPercent` | `150` | 25 to 6400 |
 | `memoryMB` | `null` | 512 to 262144; `null` uses the preset's RAM need, else 2560, plus 1536 with a GPU backend (driver, shader compiler, upload) |
