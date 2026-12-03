@@ -166,6 +166,13 @@ track `main` through the flake, and the commit hash is the version.
   request, so Photosphere fell back to Cockpit's administrative access. It then
   started the service again with no request, and systemd refused that. Requests
   in flight now finish, and the next one uses the updated service.
+- Updating HeliOS no longer cuts the Cockpit sign-in you're using, and Log AI no
+  longer reports `cockpit-session@… Invalid argument` with a burst of
+  `helios-admin … refused: not signed in to Cockpit`. The update restarted the
+  sign-in's `cockpit-session@` unit, the same way as the admin service above. The
+  page kept working, but HeliOS no longer counted it as signed in: Photosphere
+  fell back to Cockpit's administrative access, and the session's maximum length
+  stopped applying to it. Sign-ins now carry on through an update.
 - UPnP (miniupnpd) no longer fails its first start, and raises no false alert,
   when udev is slow to hand over the LAN VLANs at boot. networkd only sets up a
   link after udev has processed it, which on a busy machine took up to 110 s, so

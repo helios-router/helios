@@ -164,7 +164,16 @@ in
       # fallback above left cockpit-session@….service "failed with result 'signal'",
       # a warning that Log AI reported as a crashing service (flare). Crashes
       # (SIGSEGV, SIGABRT) and error exits still fail the unit.
-      systemd.services."cockpit-session@".serviceConfig.SuccessExitStatus = [ "KILL" ];
+      systemd.services."cockpit-session@" = {
+        serviceConfig.SuccessExitStatus = [ "KILL" ];
+        # Each instance is one live sign-in (Accept=yes, like helios-admin@ below).
+        # An update must not restart it: switch-to-configuration would stop the
+        # sign-in (its bridge can outlive cockpit-session, so the page keeps working
+        # but helios-admin refuses it as "not signed in" and the session limit no
+        # longer sees it) and start the instance again with no connection, which
+        # systemd refuses ("Failed at step SUCCESS spawning … Invalid argument").
+        restartIfChanged = false;
+      };
       systemd.timers.helios-session-limit = {
         wantedBy = [ "timers.target" ];
         timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "15s"; AccuracySec = "1s"; };
