@@ -41,6 +41,23 @@ let
   llmUrl = if local then "http://127.0.0.1:8090" else lw.remoteUrl;
   ctl = "${cfg.internal.helios-ctl}/bin/helios-ctl";
 
+  # helios-ai-model.service downloads the model at runtime (into /var/lib/llm, not the
+  # Nix store: a 2-10 GB blob there would be copied by every build, closure copy and
+  # installer, and kept by every generation). Source: helios.logwatch.fetch.*, else the
+  # selected preset on Hugging Face.
+  fetchUrl = if lw.fetch.url != null then lw.fetch.url
+    else if preset != null then "${catalog.baseUrl}/${preset.repo}/resolve/main/${preset.file}" else null;
+  fetchSha256 = if lw.fetch.sha256 != null then lw.fetch.sha256
+    else if preset != null then preset.sha256 else null;
+  # The size is only known for an unchanged preset file
+  fetchBytes = if preset != null && fetchSha256 == preset.sha256 then preset.bytes else 0;
+  fetchOn = local && lw.fetch.enable && fetchUrl != null;
+  fetchModel = pkgs.writeShellApplication {
+    name = "helios-ai-model";
+    runtimeInputs = with pkgs; [ coreutils curl ];
+    text = builtins.readFile ../pkgs/helios-ai-model.sh;
+  };
+
   # Lines matching these regexes are dropped before anything else
   noise = [
     "kernel: .*ACPI.*"
@@ -149,17 +166,16 @@ let
 in
 lib.mkMerge [
 # Always: a preset can be downloaded before logwatch is switched on. llama-cpp runs as this
-# fixed account instead of a DynamicUser, so the models can be its own (0400 files) and
-# nobody else's. The folder is root's with group llm (0750): llama-cpp can read it but not
-# write it, and systemd-tmpfiles can still fix a root-owned model someone copied in (it
-# won't step from a folder an ordinary account owns to a root-owned file inside it).
-# z only touches what already exists.
+# fixed account instead of a DynamicUser, so only it (and root) can read the models. Folder
+# and models are root's with group llm (0750 / 0640): llama-cpp can read them but can't
+# change, replace or chmod them, and nobody else can read them. systemd-tmpfiles puts a
+# model someone copied in back to that. z only touches what already exists.
 {
   users.users.llm = { isSystemUser = true; group = "llm"; };
   users.groups.llm = { };
   systemd.tmpfiles.rules = [
     "z /var/lib/llm 0750 root llm -"
-    "z /var/lib/llm/*.gguf 0400 llm llm -"
+    "z /var/lib/llm/*.gguf 0640 root llm -"
   ];
 }
 (lib.mkIf (cfg.internal.on "logwatch") {
@@ -171,7 +187,70 @@ lib.mkMerge [
   } {
     assertion = !local || !config.services.llama-cpp.enable;
     message = "HeliOS Log AI runs llama.cpp in Podman. Remove the native services.llama-cpp.enable setting.";
+  } {
+    assertion = !fetchOn || fetchSha256 != null;
+    message = "helios.logwatch.fetch.url needs helios.logwatch.fetch.sha256 for a model that isn't a Photosphere preset (or set helios.logwatch.fetch.enable = false and copy it in yourself).";
+  } {
+    assertion = !fetchOn || dirOf modelPath == "/var/lib/llm";
+    message = "helios.logwatch.fetch downloads into /var/lib/llm, so the model (${modelPath}) must be a file directly in /var/lib/llm.";
   }];
+  # The download needs the folder (z above only fixes one that's there already)
+  systemd.tmpfiles.rules = lib.optional fetchOn "d /var/lib/llm 0750 root llm -";
+  warnings = lib.optional (local && lw.fetch.enable && !fetchOn)
+    "Log AI: nothing downloads ${modelPath}. Copy the model there, or set helios.logwatch.fetch.url and .sha256 (helios.logwatch.fetch.enable = false silences this).";
+
+  # Download the model (once; checked against its pinned sha256), then start Log AI.
+  # A timer, not WantedBy=multi-user.target, so a slow download never holds up boot or
+  # nixos-rebuild switch; switch starts the new timer, which fires straight away.
+  systemd.services.helios-ai-model = lib.mkIf fetchOn {
+    description = "Download the HeliOS Log AI model";
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    environment = {
+      MODEL_URL = fetchUrl;
+      MODEL_PATH = modelPath;
+      MODEL_SHA256 = fetchSha256;
+      MODEL_BYTES = toString fetchBytes;
+    };
+    unitConfig.StartLimitIntervalSec = 0;              # keep retrying (with backoff, below)
+    serviceConfig = {
+      Type = "oneshot";
+      Slice = "helios-ai.slice";
+      Nice = 19;
+      CPUSchedulingPolicy = "idle";
+      IOSchedulingClass = "idle";
+      OOMScoreAdjust = 900;
+      ExecCondition = "${ctl} logwatch-guard --check";  # not while the router is busy
+      ExecStart = lib.getExe fetchModel;
+      # The model is here: cache the llama.cpp image now (not on the first logwatch
+      # run, which only waits 3 minutes for the model to load) and, with keepLoaded,
+      # start the server (multi-user.target skipped it at boot: no model then).
+      ExecStartPost = "${pkgs.systemd}/bin/systemctl start --no-block llama-cpp-image.service"
+        + lib.optionalString st.keepLoaded " llama-cpp.service";
+      TimeoutStartSec = "12h";
+      # Network down, Hugging Face busy, bad checksum: try again after 1 min, 2, 4...
+      # up to an hour between attempts. The partial download is kept and resumed.
+      Restart = "on-failure";
+      RestartSec = "1min";
+      RestartSteps = 6;
+      RestartMaxDelaySec = "1h";
+      StateDirectory = "helios-ai-model";
+      StateDirectoryMode = "0700";
+      ReadWritePaths = [ "/var/lib/llm" ];
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      NoNewPrivileges = true;
+      CapabilityBoundingSet = [ "CAP_CHOWN" "CAP_FOWNER" "CAP_DAC_OVERRIDE" ];
+    };
+  };
+  systemd.timers.helios-ai-model = lib.mkIf fetchOn {
+    description = "Download the HeliOS Log AI model when it's missing";
+    wantedBy = [ "timers.target" ];
+    # Hourly after that: a quick check of the verified file; downloads again if it was
+    # deleted, and carries on after the guard skipped it or the retries were stopped.
+    timerConfig = { OnBootSec = "2min"; OnUnitInactiveSec = "1h"; };
+  };
   hardware.graphics.enable = lib.mkIf (lib.elem backend [ "vulkan" "rocm" ]) true;
   hardware.nvidia-container-toolkit.enable = lib.mkIf (backend == "cuda"
     && (config.hardware.nvidia.datacenter.enable || lib.elem "nvidia" config.services.xserver.videoDrivers))
@@ -179,7 +258,11 @@ lib.mkMerge [
   # Pull outside the inference unit, whose cgroup allows only loopback.
   systemd.services.llama-cpp-image = lib.mkIf local {
     description = "Cache the llama.cpp ${backend} image";
-    after = [ "network-online.target" ];
+    # Ordered after a download that's under way (so a logwatch run waits for it), but
+    # doesn't pull one in: a Wants= here would restart a failed download on every
+    # logwatch run and cut short its backoff. helios-ai-model's timer runs it, and it
+    # starts this unit itself once the model is in place.
+    after = [ "network-online.target" ] ++ lib.optional fetchOn "helios-ai-model.service";
     wants = [ "network-online.target" ];
     unitConfig.ConditionPathExists = modelPath;
     serviceConfig = {
@@ -235,8 +318,6 @@ lib.mkMerge [
     # A timer job that waits up to 3 minutes for the model: a rebuild must not
     # restart it and sit waiting (the next timer run picks up the new version)
     restartIfChanged = false;
-    # No model downloaded yet (Photosphere → Advanced → Log AI): skip, like llama-cpp
-    unitConfig.ConditionPathExists = lib.mkIf local modelPath;
     after = lib.optional local "llama-cpp.service" ++ [ "network-online.target" ];
     wants = [ "network-online.target" ] ++ lib.optional local "llama-cpp.service";
     environment = {
@@ -252,7 +333,12 @@ lib.mkMerge [
     serviceConfig = {
       Type = "oneshot";
       Slice = "helios-ai.slice";
-      ExecCondition = "+${ctl} logwatch-guard --check";
+      # Paused by the guard, or no model yet (helios-ai-model is downloading it): skip.
+      # An ExecCondition, not ConditionPathExists: a unit skipped by a Condition never
+      # starts, so the timer's OnUnitActiveSec has nothing to count from and the timer
+      # can stop for good. A skipped ExecCondition still counts as a run.
+      ExecCondition = [ "+${ctl} logwatch-guard --check" ]
+        ++ lib.optional local "${pkgs.coreutils}/bin/test -e ${lib.escapeShellArg modelPath}";
       # Wait (up to 3 min) for the model to load when it's started on demand
       ExecStartPre = lib.mkIf local "${pkgs.bash}/bin/bash -c 'for i in $(seq 90); do ${pkgs.curl}/bin/curl -fsS -m 2 ${llmUrl}/health >/dev/null 2>&1 && exit 0; sleep 2; done; echo model did not load; exit 1'";
       ExecStart = lib.getExe runLogwatch;

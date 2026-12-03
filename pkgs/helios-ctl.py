@@ -2207,6 +2207,7 @@ def _lw_catalog():
 LW_CATALOG = _lw_catalog()
 LLM_DIR = os.environ.get("HELIOS_LLM_DIR", "/var/lib/llm")
 LLM_USER = "llm"                   # llama-cpp runs as this account (read-only view of the system)
+MODEL_MODE = 0o640                 # models: root's, group llm (llama-cpp reads, can't change them)
 LW_PAUSE = os.path.join(DATA_DIR, "logwatch-pause.json")
 LW_DOWNLOAD = os.path.join(DATA_DIR, "logwatch-download.json")
 LW_BACKENDS = ("site", "vulkan", "cpu", "cuda", "rocm", "remote")
@@ -2270,7 +2271,7 @@ def cmd_logwatch(a):
     pause = read_json(LW_PAUSE) or None
     if pause and pause.get("until", 0) < now():
         pause = None
-    units = unit_states(["logwatch.timer", "logwatch.service", "llama-cpp.service", "helios-ai-guard.timer"])
+    units = unit_states(["logwatch.timer", "logwatch.service", "llama-cpp.service", "helios-ai-guard.timer", "helios-ai-model.service"])
     out({"ok": True, "enabled": bool(LW.get("enabled", False)), "settings": st, "site": LW.get("site") or {},
          "hardware": hw, "recommended": lw_recommend(hw), "presets": presets, "files": files,
          "download": read_json(LW_DOWNLOAD) or None, "paused": pause, "pressure": lw_pressure(),
@@ -2380,7 +2381,15 @@ def cmd_logwatch_model_fetch(a):
     write_json(LW_DOWNLOAD, status)
     h = hashlib.sha256()
     try:
-        with urllib.request.urlopen(os.environ.get("HELIOS_MODEL_URL", url), timeout=60) as r, open(tmp, "wb") as f:
+        # A fresh file, never followed through a link: root's only until it's verified
+        try:
+            os.remove(tmp)
+        except FileNotFoundError:
+            # no leftover from an interrupted download
+            pass
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        # The file first, so a failed connection still closes it
+        with os.fdopen(fd, "wb") as f, urllib.request.urlopen(os.environ.get("HELIOS_MODEL_URL", url), timeout=60) as r:
             last = 0
             while True:
                 b = r.read(1 << 20)
@@ -2392,10 +2401,18 @@ def cmd_logwatch_model_fetch(a):
                 if now() - last >= 2:
                     write_json(LW_DOWNLOAD, status)
                     last = now()
-        if h.hexdigest() != pr["sha256"]:
-            raise RuntimeError("checksum mismatch: the file isn't the published model; deleted it")
-        os.chmod(tmp, 0o400)
-        give_to(tmp, LLM_USER)
+            if h.hexdigest() != pr["sha256"]:
+                raise RuntimeError("checksum mismatch: the file isn't the published model; deleted it")
+            # Verified: root's, group llm, 0640 (as helios-ai-model.service and the tmpfiles
+            # rule leave it), so llama-cpp can read the model but not change it. Through the
+            # descriptor, before it takes the name.
+            if os.geteuid() == 0:
+                try:
+                    os.fchown(f.fileno(), 0, pwd.getpwnam(LLM_USER).pw_gid)
+                except KeyError:
+                    # no llm account yet (Log AI off): tmpfiles fixes the group later
+                    pass
+            os.fchmod(f.fileno(), MODEL_MODE)
         os.replace(tmp, dest)
         status.update(state="done", finished=now())
     except Exception as e:  # noqa: BLE001
@@ -2448,7 +2465,7 @@ def cmd_logwatch_guard(a):
         return
     hours = g.get("pauseHours", 6)
     write_json(LW_PAUSE, {"since": now(), "until": now() + hours * 3600, "reason": ", ".join(over)})
-    run(["systemctl", "stop", "logwatch.service", "llama-cpp.service", "helios-model-download.service"], timeout=30)
+    run(["systemctl", "stop", "logwatch.service", "llama-cpp.service", "helios-model-download.service", "helios-ai-model.service"], timeout=30)
     notify("aurora", "AI log triage paused", f"The router was busy ({', '.join(over)}), so log triage stops for {hours} h to keep routing smooth.")
     out({"ok": True, "action": "paused", "reason": ", ".join(over), "hours": hours})
 

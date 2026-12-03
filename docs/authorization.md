@@ -56,7 +56,7 @@ Re-asking for the password there would be hardening, not a missing control.
 | `notify-setup` | `helios-solarwind-setup.service` | root |
 | `reboot-window`, `reboot-check`, `recover` | `modules/recovery.nix` timers | root |
 | `unit-failed <unit>` | `helios-unit-failed@.service` (OnFailure) | root; the unit name is validated (`UNIT_RE`) |
-| `logwatch-guard --check` | logwatch / llama-cpp `ExecCondition`, with `+` | root |
+| `logwatch-guard --check` | logwatch (with `+`), llama-cpp, llama-cpp-image and helios-ai-model `ExecCondition` | root |
 | `logwatch-guard` | `helios-ai-guard.service` | root |
 | `vulnix-report` | vulnix's `ExecStartPost`, with `+` | root (reads the report the sandboxed scan wrote) |
 | `detect` | `helios-detect.service` | DynamicUser, sandboxed; writes only its StateDirectory |
