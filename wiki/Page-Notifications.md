@@ -29,6 +29,7 @@ The messages from the last 72 hours, newest first, up to 40, from both topics. E
 
 The server only keeps messages for 72 hours.
 
+
 ### Notifications
 
 | Item | Meaning |
@@ -73,7 +74,8 @@ The card also shows the server address (with **Copy**), the username, and the pa
 | UPS: back on mains, communication restored | aurora |
 | Weekly security scan finds new critical or high findings | flare |
 | Weekly security scan finishes with only lower findings | aurora |
-| AI log triage: critical log events (including repeated hits of the router's admin-port trap and every successful SSH login), warnings it summarises | flare or aurora |
+| AI log triage: critical log events (including the router's trap: any try on an admin port, a third distinct trapped port, or repeated web-port tries from one device; and every successful SSH login), warnings it summarises | flare or aurora |
+| Router trap knock: a single try on the router's web ports (80, 443, an AdGuard or DNS web port) from a network without admin access, such as a tablet app checking its connection ("notable log events"; the try was dropped) | aurora |
 | AI log triage paused or resumed because the router was busy | aurora |
 | AI log triage: the model's verdict on every check, or why a check was skipped or failed | photon (low priority) |
 

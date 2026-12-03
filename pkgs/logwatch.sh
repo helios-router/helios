@@ -1,5 +1,5 @@
 # logwatch.sh — run by logwatch.service (modules/discovery.nix). Bash, set -euo pipefail via writeShellApplication.
-# Env (set by the unit): STATE_DIR LLM_URL NOISE_FILE CRITICAL_FILE NTFY_BASE TOPIC_FLARE TOPIC_AURORA MAX_LINES
+# Env (set by the unit): STATE_DIR LLM_URL NOISE_FILE CRITICAL_FILE NOTABLE_FILE NTFY_BASE TOPIC_FLARE TOPIC_AURORA MAX_LINES
 # LOGWATCH_FILTER: pkgs/logwatch-filter.jq (modules/discovery.nix sets it ahead of this text)
 # Publish token: $CREDENTIALS_DIRECTORY/ntfy-token (systemd LoadCredential)
 # Writes how the run went to $STATE_DIR/last-run.json; `helios-ctl logwatch-report`
@@ -23,12 +23,12 @@ raw="$(jq -r -f "$LOGWATCH_FILTER" \
   | grep -v -E -f "$NOISE_FILE" || true)"
 [[ -z "$raw" ]] && { record quiet; exit 0; }
 
-notify() {  # $1=topic $2=title $3=priority(default|high|urgent) $4=body
+notify() {  # $1=topic $2=title $3=priority(default|high|urgent) $4=body [$5=tags]
   [[ -z "$NTFY_BASE" ]] && { echo "Notifications disabled: $2" >&2; return 0; }
   auth=()
   tok="${CREDENTIALS_DIRECTORY:-/nonexistent}/ntfy-token"
   [[ -s "$tok" ]] && auth=(-H "Authorization: Bearer $(cat "$tok")")
-  curl -fsS -m 15 "${auth[@]}" -H "Title: $2" -H "Priority: $3" -H "Tags: rotating_light" \
+  curl -fsS -m 15 "${auth[@]}" -H "Title: $2" -H "Priority: $3" -H "Tags: ${5:-rotating_light}" \
     --data-binary "$4" "$NTFY_BASE/$1" >/dev/null || echo "Notification send failed" >&2
 }
 
@@ -37,6 +37,14 @@ crit="$(grep -i -E -f "$CRITICAL_FILE" <<<"$raw" | sort -u | head -n 20 || true)
 if [[ -n "$crit" ]]; then
   notify "$TOPIC_FLARE" "$(hostname): critical log events" urgent "$crit"
   crit_count=$(grep -c . <<<"$crit")
+fi
+
+# 2b. Notable: straight to the informational topic, and not to the model
+notable="$(grep -i -E -f "$NOTABLE_FILE" <<<"$raw" | sort -u | head -n 20 || true)"
+if [[ -n "$notable" ]]; then
+  notify "$TOPIC_AURORA" "$(hostname): notable log events" default "$notable" sunny
+  raw="$(grep -v -i -E -f "$NOTABLE_FILE" <<<"$raw" || true)"
+  [[ -z "$raw" ]] && exit 0
 fi
 
 # 3. Collapse repeats: numbers/hex/IPs -> '#', count occurrences

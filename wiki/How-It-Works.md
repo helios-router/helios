@@ -62,7 +62,10 @@ Input (traffic to the router):
 * source-address check: a non-admin network may only send from its own subnet (or `0.0.0.0`, a DHCP request) and, over IPv6, from a prefix the router routes to it;
 * invalid dropped, related accepted, replies to the router's own connections accepted. A client's packets on an open connection go through the rules below again, so taking away a network's admin access also ends its open SSH and Cockpit sessions;
 * ICMP accepted, with WAN echo requests above 10 per second dropped;
-* on non-admin networks, TCP to the trap ports (22, 23, 80, 443, 2222, 3000, 8080, 8090, 9090, and the notification port when Solar Wind is on) is dropped, and the source is added to a set and logged once per hour with the prefix `heliopause-trap:`. DNS, DHCP and NTP keep working;
+* on non-admin networks, TCP to the trap ports is dropped. DNS, DHCP and NTP keep working. How loudly a hit is reported depends on the port:
+  * admin ports (22, 23, 2222, 8080, 8090, 9090, and the notification port when Solar Wind is on): the source is added to the `trapped` set and logged once per hour at warning level with the prefix `heliopause-trap:`, which Log AI sends as a critical Flare;
+  * web ports (80, 443, the AdGuard web ports and the per-network DNS web ports): a phone or tablet may try these on its gateway by itself, for example an app's connectivity check. A lone hit is a knock, logged at warning level with the prefix `heliopause-knock:` once per device and port per hour. Log AI sends knocks to the informational topic (aurora), never to flare;
+  * a knock becomes a `heliopause-trap:` hit when, within the hour, the same device tries a third distinct trapped port (a sweep; http plus https of the same address is only two), or makes more than ten connection attempts on the web ports in a row (more than ten an hour, sustained). SYN retries from one source port count as one attempt;
 * admin networks, the rescue port and `tailscale0` are accepted;
 * WAN accepts DHCPv6 replies and, when Tailscale is enabled, UDP 41641.
 
@@ -150,7 +153,7 @@ Design notes: `docs/heliosphere.md` in the repository.
 
 ### Discovery (AI log triage) in detail
 
-* A timer (every 10 minutes by default) runs `logwatch`: it reads journal warnings since the last run, drops known noise, alerts immediately on hard-coded critical patterns (disk and kernel errors, link down, failed units, any successful SSH login, the `heliopause-trap:` hits) without any model, collapses repeats, and sends only patterns not seen in the last seven days to a local model.
+* A timer (every 10 minutes by default) runs `logwatch`: it reads journal warnings since the last run, drops known noise, alerts immediately on hard-coded critical patterns (disk and kernel errors, link down, failed units, any successful SSH login, the `heliopause-trap:` hits) without any model, sends hard-coded notable patterns (the trap's `heliopause-knock:` lines) to aurora without any model either and keeps them out of the triage, collapses repeats, and sends only patterns not seen in the last seven days to a local model.
 * Urgent results go to the `flare` topic, notable ones to `aurora`.
 * It must not hurt routing: a low-priority slice (CPU weight 10, memory cap), the model loaded only for each run unless "keep loaded" is set, and a guard that checks the CPU and memory pressure on the system services (not Log AI's own) every minute and pauses triage for hours when the router is busy.
 * The model runs in the selected llama.cpp Podman image (CPU, Vulkan, NVIDIA CUDA, or AMD ROCm) on 127.0.0.1:8090, or on an existing remote llama.cpp server. The router pulls the pinned local image on first use with a model available. Presets are Qwen3 models from Hugging Face, checked against a SHA-256 in `pkgs/logwatch-models.json`. `helios-ai-model.service` downloads the selected one (Qwen3-1.7B-Q8_0, about 1.8 GB, by default) into `/var/lib/llm` on its own, off a timer so boot doesn't wait. Logwatch skips its runs until the model is there; Photosphere can download other presets on request.

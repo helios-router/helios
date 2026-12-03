@@ -80,7 +80,12 @@ let
     "nftables.*(error|failed)" "kea-dhcp4.*(ERROR|FATAL)"
     "Failed to start" "entered failed state"
     "Accepted (password|publickey) for"          # any successful SSH login
-    "heliopause-trap: "                          # LAN device probing the router's admin ports
+    "heliopause-trap: "                          # admin port, or a sweep of the web ports (heliopause.nix)
+  ];
+  # Lines matching these go straight to the informational topic (aurora), no AI
+  # involved, and are kept out of the model's triage
+  notable = [
+    "heliopause-knock: "                         # a lone web-port hit on the trap (heliopause.nix)
   ];
   toFile = name: lines: pkgs.writeText name (lib.concatStringsSep "\n" lines + "\n");
 
@@ -169,10 +174,10 @@ let
         podman run --rm --interactive --name helios-logwatch --replace --pull=never \
           --network=host --uts=host --cgroups=disabled --read-only --cap-drop=all \
           --security-opt=no-new-privileges \
-          --env STATE_DIR=/work --env LLM_URL --env NOISE_FILE --env CRITICAL_FILE \
+          --env STATE_DIR=/work --env LLM_URL --env NOISE_FILE --env CRITICAL_FILE --env NOTABLE_FILE \
           --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES \
           --volume "$worker:/work" --volume "$NOISE_FILE:$NOISE_FILE:ro" \
-          --volume "$CRITICAL_FILE:$CRITICAL_FILE:ro" "''${credentials[@]}" ${logwatchImage}
+          --volume "$CRITICAL_FILE:$CRITICAL_FILE:ro" --volume "$NOTABLE_FILE:$NOTABLE_FILE:ro" "''${credentials[@]}" ${logwatchImage}
       mv "$next_cursor" "$cursor"
     '';
   };
@@ -349,6 +354,7 @@ lib.mkMerge [
       LLM_URL = llmUrl;
       NOISE_FILE = toString (toFile "logwatch-noise" noise);
       CRITICAL_FILE = toString (toFile "logwatch-critical" critical);
+      NOTABLE_FILE = toString (toFile "logwatch-notable" notable);
       NTFY_BASE = if cfg.internal.on "notifications" then cfg.internal.solarWindUrl else "";
       TOPIC_FLARE = sw.topics.flare;
       TOPIC_AURORA = sw.topics.aurora;
