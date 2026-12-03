@@ -17,7 +17,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
+import unittest.mock as mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
@@ -95,7 +95,8 @@ class AG(BaseHTTPRequestHandler):
             return
         ADGUARD["calls"].append(("GET", self.path, self.headers.get("Authorization")))
         if self.path == "/control/dns_info":
-            return self._send(ADGUARD["dns_info"])
+            self._send(ADGUARD["dns_info"])
+            return
         self._send({"clients": ADGUARD["clients"]})
 
     def do_POST(self):
@@ -110,7 +111,8 @@ class AG(BaseHTTPRequestHandler):
         body = json.loads(raw)
         ADGUARD["calls"].append(("POST", self.path, body))
         if self.path == "/control/test_upstream_dns":
-            return self._send({u: ADGUARD["upstream_errors"].get(u, "OK") for u in body["upstream_dns"]})
+            self._send({u: ADGUARD["upstream_errors"].get(u, "OK") for u in body["upstream_dns"]})
+            return
         if self.path.endswith("/add"):
             ADGUARD["clients"].append(body)
         elif self.path.endswith("/update"):

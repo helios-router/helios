@@ -1564,7 +1564,8 @@ def start_apply_run():
 
 def cmd_apply_run(a):
     if (read_json(APPLY_STATUS, {}) or {}).get("kind") == "update":
-        return update_run()
+        update_run()
+        return
     try:
         st = read_json(APPLY_STATUS, {}) or {}
         if st.get("state") != "running" or st.get("stateHash") != state_hash():
