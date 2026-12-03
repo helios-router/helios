@@ -31,6 +31,7 @@ import os
 import pwd
 import re
 import secrets
+import select
 import shlex
 import shutil
 import socket
@@ -1624,6 +1625,8 @@ def wait_for_confirm(**extra):
 def cmd_confirm(a):
     with Lock():
         st = read_json(APPLY_STATUS, {}) or {}
+        if st.get("state") == "running":
+            fail(f"still building: confirm once it says \"Waiting for confirmation\" (sudo tail -f {APPLY_LOG})")
         if st.get("state") != "confirm":
             fail("nothing waiting for confirmation")
         if st.get("kind") == "update":
@@ -1870,7 +1873,11 @@ def update_check():
         if lock_node(old) is None:
             raise UpdateError(f"{CONFIG_DIR} has no flake.lock with a {UPDATE_INPUT!r} input: update this setup by hand (see the wiki)")
         if git("status", "--porcelain", "--", LOCK_NAME, check=False).stdout.strip():
-            raise UpdateError("flake.lock has changes that aren't committed: commit or revert them first")
+            raise UpdateError(
+                "flake.lock has changes that aren't committed (a `nix flake update` by hand?). "
+                f"If the router already runs them (you ran nixos-rebuild switch), commit them: "
+                f"sudo git -C {CONFIG_DIR} -c user.name=helios -c user.email=helios@localhost commit -m 'Update HeliOS by hand' flake.lock. "
+                f"Otherwise throw them away: sudo git -C {CONFIG_DIR} checkout flake.lock")
         try:
             with open(os.path.join(CONFIG_DIR, "flake.nix")) as f:
                 flake_nix = f.read()
@@ -2021,7 +2028,64 @@ def cmd_update(a):
         set_apply(state="running", kind="update", started=now(), finished=None, deadline=None, changes=changes,
                   stateHash=state_hash(), lockHash=text_hash(chk["lock"]), system=None, message="Starting…")
     start_apply_run()
+    if not a.no_wait and (os.environ.get("HELIOS_INTERACTIVE") == "1" or (sys.stdin.isatty() and sys.stderr.isatty())):
+        follow_update(changes)
+        return
     out({"ok": True, "state": "running", "changes": changes, **update_public(chk)})
+
+
+def say(text=""):
+    print(text, file=sys.stderr, flush=True)
+
+
+def follow_update(changes):
+    """`helios-ctl update` on a terminal: show the build log as it runs, then ask
+    whether to keep the update. No answer before the deadline (or no input) rolls back."""
+    say(f"{changes[0]}: building. Follow along below; Ctrl+C stops watching, not the update.")
+    offset = 0
+    try:
+        while True:
+            try:
+                with open(APPLY_LOG) as f:
+                    f.seek(offset)
+                    chunk = f.read()
+                    offset = f.tell()
+            except OSError:
+                chunk = ""
+            if chunk:
+                sys.stderr.write(chunk)
+                sys.stderr.flush()
+            st = read_json(APPLY_STATUS, {}) or {}
+            if st.get("state") != "running":
+                break
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        say(f"\nStopped watching. The update keeps going: `sudo helios-ctl apply-status`, then `sudo helios-ctl confirm` "
+            f"or `rollback` within {CONFIRM_SECONDS} s of \"Waiting for confirmation\".")
+        out({"ok": True, "state": "running", "changes": changes})
+        return
+    if st.get("state") != "confirm":
+        out({"ok": False, "state": st.get("state"), "error": st.get("message") or "the update didn't start"})
+        sys.exit(1)
+    left = max(0, (st.get("deadline") or now()) - now())
+    say("\nThe update is live. Check that the internet and your devices work.")
+    sys.stderr.write(f"Keep this update? [y/N] (goes back by itself in {left // 60}:{left % 60:02d}) ")
+    sys.stderr.flush()
+    answer = None
+    try:
+        ready, _, _ = select.select([sys.stdin], [], [], left)
+        if ready:
+            answer = sys.stdin.readline()
+    except (KeyboardInterrupt, OSError, ValueError):
+        answer = ""
+    if answer is None:
+        say("\nNo answer in time: going back to the previous HeliOS.")
+    if (answer or "").strip().lower() in ("y", "yes"):
+        cmd_confirm(None)
+    else:
+        if answer is not None:
+            say("Going back to the previous HeliOS.")
+        cmd_rollback(argparse.Namespace(auto=answer is None))
 
 
 def update_run():
@@ -6893,6 +6957,8 @@ def main():
     x.add_argument("--check", action="store_true", help="fetch and list what changed, install nothing")
     x.add_argument("--rev", help="install only if the update found is this revision (what you reviewed)")
     x.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
+    x.add_argument("--no-wait", action="store_true",
+                   help="start the update and return (on a terminal, update otherwise follows the build and asks to keep it)")
     x.set_defaults(fn=cmd_update)
     sub.add_parser("update-status").set_defaults(fn=cmd_update_status)
     sub.add_parser("update-check-start").set_defaults(fn=cmd_update_check_start)

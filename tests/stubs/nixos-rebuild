@@ -5,6 +5,7 @@ case "$1" in
 esac
 echo "building the system configuration..."
 sleep 0.3
+[ -n "$STUB_SLOW" ] && sleep 1.5
 if [ -n "$STUB_FAIL" ]; then echo "error: attribute 'ceres' missing" ; exit 1; fi
 [ "$1" = boot ] && exit 0
 echo "activating the configuration..."
