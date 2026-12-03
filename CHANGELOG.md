@@ -174,6 +174,12 @@ track `main` through the flake, and the commit hash is the version.
   start above the model's estimated need instead of 10% under it. The guard
   reads the system services' pressure (`system.slice`), not the whole
   machine's, so Log AI's own stalls no longer count as the router being busy.
+- Log AI's memory limit allows for the GPU with a GPU backend: 1.5 GB on top
+  of the model's own estimate, for the driver, its shader compiler and the
+  weights held in memory while they upload. On an 8 GB router with an Intel
+  GPU the small model peaked at 3.7 GB, so it was killed at the old 3 GB cap
+  every run (and its re-reads came to 17 GB). An explicit `memoryMB` is used
+  as set.
 - Log AI models are root's with group `llm`, mode 0640 (were `llm`'s, 0400), so
   llama-cpp can read them but can't change them.
 - Printing works again. Every job failed with "Unable to open print file:

@@ -249,7 +249,7 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | `keepLoaded` | `false` | keep the model in memory between runs |
 | `threads` | `2` | 1 to 64 |
 | `cpuPercent` | `150` | 25 to 6400 |
-| `memoryMB` | `null` | 512 to 262144; `null` uses the preset's RAM need, else 2560 |
+| `memoryMB` | `null` | 512 to 262144; `null` uses the preset's RAM need, else 2560, plus 1536 with a GPU backend (driver, shader compiler, upload) |
 | `guard.enabled` | `true` | pause when the router is busy |
 | `guard.cpuPressure`, `guard.memoryPressure` | `40`, `20` | 5 to 95 (percent) |
 | `guard.pauseHours` | `6` | 1 to 72 |
