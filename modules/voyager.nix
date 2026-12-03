@@ -60,6 +60,18 @@ in
     # shaped through an IFB mirror of the WAN's ingress.
     boot.kernelModules = [ "sch_cake" "sch_fq_codel" "sch_htb" "ifb" "act_mirred" ];
 
+    # IFB devices are created by helios-sqm (and ifb0/ifb1 by the module).
+    # Without a .link of their own, udev applies 99-default.link to them, fails
+    # on settings an IFB can't take, and logs "Could not set Alias=,
+    # MACAddress=/MACAddressPolicy=, ..." on every SQM start. Match them first
+    # and ask udev to change nothing (only the first matching .link applies, so
+    # no name or alias policy either). A new .link only affects devices added
+    # later, so a switch or update doesn't touch the running IFB.
+    systemd.network.links."10-ifb" = {
+      matchConfig.Kind = "ifb";
+      linkConfig.MACAddressPolicy = "none";
+    };
+
     systemd.services.helios-sqm = lib.mkIf (qos.enabled && qos.down != null && qos.up != null) {
       description = "HeliOS QoS (${qos.algorithm}) on wan";
       after = [ "network-online.target" "sys-subsystem-net-devices-wan.device" ];

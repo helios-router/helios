@@ -20,6 +20,8 @@ let common = import ./common.nix; in
       imports = [ (common.router self) ];
       helios.dns.networkTiers = { iot = "lab"; trusted = "public"; };
       helios.state = lib.mkOverride 40 ((builtins.fromJSON (builtins.readFile ../../templates/state.json)) // {
+        # Generous rates: SQM (and its ifb4wan) runs without slowing the tests.
+        qos = { enabled = true; down = "1gbit"; up = "1gbit"; };
         dnsTiers = {
           lab = { label = "Lab"; resolver = "adguard"; slot = 1; };
           public = { label = "Public"; resolver = "quad9"; slot = 2; };
@@ -108,6 +110,15 @@ let common = import ./common.nix; in
         assert ran in ("", "0"), f"helios-unit-failed ran for miniupnpd (started at {ran})"
         # ...and the old symptom never appears in miniupnpd's log
         router.fail("journalctl -b --no-pager -o cat -u miniupnpd.service | grep -Eqi 'is down|valid interface name'")
+
+    with subtest("SQM: ifb4wan comes up without udev link warnings, also on restart"):
+        router.wait_for_unit("helios-sqm.service")
+        router.succeed("tc qdisc show dev ifb4wan | grep -q cake")
+        # A QoS edit restarts helios-sqm, which deletes and re-adds ifb4wan
+        router.succeed("systemctl restart helios-sqm.service")
+        router.succeed("ip link show ifb4wan && udevadm settle")
+        router.succeed("udevadm info /sys/class/net/ifb4wan | grep -q 'ID_NET_LINK_FILE=.*10-ifb.link'")
+        router.fail("journalctl -b --no-pager -o cat -u systemd-udevd.service | grep -E 'ifb[0-9]*wan' | grep -Eqi 'could not set|failed to set'")
 
     with subtest("DHCP on trusted and iot"):
         trusted_ip = lease(trusted, "vlan20", "10.20.0")
