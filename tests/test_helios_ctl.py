@@ -1645,9 +1645,12 @@ class HeliosCtl(unittest.TestCase):
         posts, err = logwatch(knock)
         self.assertEqual([(p["topic"], p["priority"], p["title"]) for p in posts], [("info-x", "default", "router1: notable log events")])
         self.assertIn("heliopause-knock: IN=iot", posts[0]["body"])
-        self.assertNotIn("LLM unreachable", err)              # a knock alone never reaches the model
-        self.assertEqual(load_json(os.path.join(self.tmp, "last-run.json")),
-                         {"result": "handled", "critical": 0, "muted": 1, "escalated": 0, "watching": 0})
+        # The knock's mute only quiets the push: the model and photon still see it (the
+        # model is unreachable here, which photon reports)
+        rec = load_json(os.path.join(self.tmp, "last-run.json"))
+        self.assertEqual((rec["result"], rec["muted"], rec["new"]), ("unreachable", 1, 1))
+        self.assertEqual([(x["mute"], x["count"]) for x in rec["mutedPatterns"]], [("heliopause-knock", 1)])
+        self.assertTrue(rec["mutedPatterns"][0]["pattern"].startswith("kernel: heliopause-knock: IN=iot"))
         posts, _ = logwatch(knock, trap)
         self.assertEqual([(p["topic"], p["priority"]) for p in posts], [("alerts-x", "urgent"), ("info-x", "default")])
         self.assertIn("heliopause-trap: IN=iot", posts[0]["body"])
@@ -3237,6 +3240,15 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("first check is next run", msg(None)[1])
         self.assertIn("couldn't reach the model", msg({"result": "unreachable", "new": 4})[0])
         self.assertEqual(msg({"result": "notable", "notable": 2}), ("router1 Log AI: nothing for the model", "2 notable lines sent to Aurora."))
+        # Mutes only quiet Flare: photon still lists what they caught
+        t, b = msg({"result": "known", "patterns": 2, "muted": 14, "newMuted": 1, "mutedPatterns": [
+            {"mute": "avahi", "count": 12, "pattern": "avahi-daemon.service: Invalid response packet from host #.#.#.#."},
+            {"mute": "u-fan", "count": 2, "pattern": "kernel: fan# speed very low"}, {"bad": 1}, "x"]})
+        self.assertEqual(b.splitlines()[1:], ["Muted for Flare (14 lines):",
+            "  12x avahi-daemon.service: Invalid response packet from host #.#.#.#. (muted for Flare)",
+            "  2x kernel: fan# speed very low (muted for Flare)",
+            "The model also saw 1 new muted pattern (not sent anywhere)."])
+        self.assertIn("6 lines muted for Flare.", msg({"result": "handled", "muted": 6})[1])
         for t, b in (msg(None, "timeout", "killed", "TERM"), msg({"result": "quiet"})):
             self.assertNotIn("\n", t)
             self.assertLessEqual(b.count("\n"), 0)
@@ -3675,7 +3687,7 @@ class LogwatchScript(unittest.TestCase):
         self.assertEqual(self.prompts, [])
         self.assertNotIn("log warning", r.stderr)
         # Still a verdict for the Log AI topic: nothing unusual
-        self.assertEqual(self.last_run(), {"result": "quiet", "critical": 0, "muted": 0, "escalated": 0, "watching": 0})
+        self.assertEqual(self.last_run(), {"result": "quiet", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "mutedPatterns": []})
 
     def test_records_the_run_for_the_verdict(self):
         self.run_logwatch(journal(ADGUARD_ERROR), journal("Failed to start foo.service"))
@@ -3689,11 +3701,11 @@ class LogwatchScript(unittest.TestCase):
         # The same line again: seen before, no model call (it's warming up)
         self.run_logwatch(journal(ADGUARD_ERROR))
         self.assertEqual(len(self.prompts), 1)
-        self.assertEqual(self.last_run(), {"result": "known", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "patterns": 1})
+        self.assertEqual(self.last_run(), {"result": "known", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "mutedPatterns": [], "patterns": 1})
         # The model unreachable: recorded, so the verdict says so
         self.env["LLM_URL"] = "http://127.0.0.1:1"
         self.run_logwatch(journal("something new went wrong"))
-        self.assertEqual(self.last_run(), {"result": "unreachable", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "new": 1})
+        self.assertEqual(self.last_run(), {"result": "unreachable", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "mutedPatterns": [], "new": 1})
 
     def test_adguard_error_line_warms_up_then_flares(self):
         r = self.run_logwatch(journal(ADGUARD_UPDATED), journal(ADGUARD_ERROR))
@@ -3758,9 +3770,11 @@ class LogwatchScript(unittest.TestCase):
         hangup = journal('2026/12/03 10:15:42.1 [error] dnsproxy: reading msg proto=tcp err="reading len: read tcp '
                          '192.0.2.1:53->192.0.2.50:51234: read: connection reset by peer"', unit="adguardhome-kids2.service")
         pushes = self.push(avahi, avahi, hangup)
-        self.assertEqual(pushes, [])
-        self.assertEqual(self.prompts, [])
-        self.assertEqual(self.last_run(), {"result": "handled", "critical": 0, "muted": 3, "escalated": 0, "watching": 0})
+        self.assertEqual(pushes, [])                                    # muted: no Flare, no Aurora
+        rec = self.last_run()
+        self.assertEqual((rec["muted"], rec["sent"], rec["alert"]), (3, "", True))   # the model said high; muted wins
+        self.assertEqual(sorted((x["mute"], x["count"]) for x in rec["mutedPatterns"]), [("adguard-client-hangup", 1), ("avahi", 2)])
+        self.assertIn("avahi-daemon.service: Invalid response packet from host #.#.#.#.", {x["pattern"] for x in rec["mutedPatterns"]})
         hits = {r[0]: r for r in (l.split("\t") for l in read_file(os.path.join(self.tmp, "mute-hits.tsv")).splitlines())}
         self.assertEqual((hits["avahi"][2], hits["adguard-client-hangup"][2]), ("2", "1"))
         self.push(avahi)
@@ -3779,7 +3793,7 @@ class LogwatchScript(unittest.TestCase):
         self.assertIn("fan2 speed very low", pushes[0]["body"])
         self.assertEqual(len(self.prompts), 1)                    # avahi reached the model
         self.assertIn("avahi-daemon.service: Invalid response packet.", self.prompts[0])
-        self.assertNotIn("fan", self.prompts[0])
+        self.assertIn("kernel: fan# speed very low [muted]", self.prompts[0])   # seen, not pushed by triage
 
     # ------------------------------------------------------------ shadow mode
     def shadow(self):
@@ -3831,6 +3845,50 @@ class LogwatchScript(unittest.TestCase):
         self.assertEqual(len(recs), 5000)
         self.assertIn("something new went wrong", recs[-1])
 
+    def test_mute_stops_a_warm_up_and_unmute_restarts_it(self):
+        failed = journal("Failed to start foo.service")
+        self.assertEqual(self.push(failed)[0]["title"], "router1: new log warning")      # warming up on Aurora
+        # Muted now (as helios-ctl would hand it over): the next sightings never reach Flare
+        self.write_mutes([{"id": "u-foo", "message": "Failed to start foo"}] + LOGWATCH_MUTES["defaults"])
+        for _ in range(3):
+            self.assertEqual(self.push(failed), [])
+        self.assertEqual(self.seen()[0][3], "muted")
+        self.assertEqual([(x["mute"], x["count"]) for x in self.last_run()["mutedPatterns"]], [("u-foo", 1)])
+        # Unmuted: it starts over, like a new warning
+        self.write_mutes(LOGWATCH_MUTES["defaults"])
+        self.assertEqual(self.push(failed)[0]["title"], "router1: new log warning")
+        self.assertEqual(self.seen()[0][3], "warm")
+
+    def test_muted_lines_go_to_the_model_marked_and_never_routed(self):
+        fan = journal("fan2 speed very low", unit="kernel")
+        self.write_mutes([{"id": "u-fan", "unit": "kernel", "message": "fan# speed [a-z]+ low"}] + LOGWATCH_MUTES["defaults"])
+        self.verdict = {**self.verdict, "routes": [{"n": 1, "route": "aurora", "why": "upstream blip"},
+                                                   {"n": 2, "route": "flare", "why": "fan failing"}]}
+        pushes = self.push(journal(ADGUARD_ERROR), fan)
+        sysmsg = self.requests[0]["messages"][0]["content"]
+        self.assertIn("Lines ending in [muted] were muted by the admin: leave them out of alert, severity and summary.", sysmsg)
+        self.assertEqual(self.prompts[0].splitlines()[1:], [
+            "1. 1 adguardhome.service: #/#/# #:#:#.# [error] filtering: updating filter id=#: dial tcp: lookup example.com: no such host",
+            "2. 1 kernel: fan# speed very low [muted]"])
+        # Only the unmuted warning is in the push, and its Mute button
+        self.assertEqual([p["title"] for p in pushes], ["router1: new log warning"])
+        self.assertNotIn("fan", pushes[0]["body"])
+        self.assertEqual(len(pushes[0]["actions"].split("#mutes/")[1].split(",")[0].split("-")), 1)
+        # Shadow mode compares fairly: the muted pattern has the model's route, rules "muted"
+        rec = {r["pattern"]: r for r in self.shadow()}
+        self.assertEqual((rec["kernel: fan# speed very low"]["verdict"], rec["kernel: fan# speed very low"]["rules"]), ("flare", "muted"))
+        # No muted lines: the prompt says nothing about them
+        self.push(journal("something else broke"))
+        self.assertNotIn("[muted]", self.requests[-1]["messages"][0]["content"])
+
+    def test_muted_patterns_capped_in_the_prompt(self):
+        self.write_mutes([{"id": "u-noise", "message": "noise line"}] + LOGWATCH_MUTES["defaults"])
+        self.run_logwatch(*(journal("noise line %s" % w) for w in [chr(97 + i) * 3 for i in range(26)]))
+        lines = self.prompts[0].splitlines()[1:]
+        self.assertEqual(len(lines), 20)                                # SHADOW_MUTED_MAX
+        self.assertEqual(self.last_run()["muted"], 26)
+        self.assertEqual(len(self.last_run()["mutedPatterns"]), 10)
+
     def test_flare_has_a_mute_button_and_no_credential(self):
         creds = os.path.join(self.tmp, "creds")
         os.mkdir(creds)
@@ -3861,8 +3919,9 @@ class LogwatchScript(unittest.TestCase):
 
     def test_adguard_client_hangup_never_flares(self):
         r = self.run_logwatch(journal(ADGUARD_CLIENT_RESET, unit="adguardhome-family.service"))
-        self.assertEqual(self.prompts, [])
-        self.assertNotIn("log warning", r.stderr)
+        self.assertNotIn("log warning", r.stderr)                      # the stub model says high: still no push
+        self.assertTrue(self.prompts[0].endswith(" [muted]"))          # but the model saw it, marked
+        self.assertEqual((self.last_run()["sent"], self.last_run()["newMuted"]), ("", 1))
 
     def test_adguard_client_hangups_muted_by_default(self):
         # The built-in mute adguard-client-hangup, for every AdGuard instance
@@ -3873,8 +3932,8 @@ class LogwatchScript(unittest.TestCase):
             hangups.append('2026/12/03 10:15:44.5 [error] dnsproxy: %s msg proto=tcp err="%s"' % (verb, err))
         for unit in ("adguardhome.service", "adguardhome-family.service", "adguardhome-kids2.service"):
             self.run_logwatch(*(journal(m, unit=unit) for m in hangups))
-            self.assertEqual(self.prompts, [], unit)
-            self.assertEqual(self.last_run()["muted"], len(hangups), unit)
+            self.assertTrue(all(l.endswith(" [muted]") for l in self.prompts[-1].splitlines()[1:]), unit)
+            self.assertEqual((self.last_run()["muted"], self.last_run()["sent"]), (len(hangups), ""), unit)
 
     def test_real_adguard_errors_not_muted(self):
         msgs = (ADGUARD_UPSTREAM_TIMEOUT, ADGUARD_ERROR,
@@ -3891,7 +3950,8 @@ class LogwatchScript(unittest.TestCase):
                               journal(ADGUARD_UPSTREAM_TIMEOUT, unit="adguardhome-family.service"))
         self.assertEqual(len(self.prompts), 1)
         self.assertIn("failed to exchange", self.prompts[0])
-        self.assertNotIn("reading msg", self.prompts[0])
+        self.assertIn("reading msg", self.prompts[0].splitlines()[-1])   # the muted one, last and marked
+        self.assertTrue(self.prompts[0].splitlines()[-1].endswith(" [muted]"))
         self.assertIn("new log warning", r.stderr)                     # Aurora first
 
 

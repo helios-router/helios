@@ -3298,8 +3298,20 @@ def lw_verdict_message(rec, result, exit_code, exit_status, pause, host):
     else:
         return f"{host} Log AI: run finished", "Finished with an unknown result."
     extra = [crit_line] if crit_line else []
-    if num("muted"):
-        extra.append(f"{_plural(num('muted'), 'line')} muted.")
+    # Mutes only quiet Flare (and Aurora): photon still lists what they caught
+    mp = [x for x in rec.get("mutedPatterns") or [] if isinstance(x, dict) and isinstance(x.get("pattern"), str)] \
+        if isinstance(rec.get("mutedPatterns"), list) else []
+    if mp:
+        extra.append(f"Muted for Flare ({_plural(num('muted'), 'line')}):")
+        for x in mp[:5]:
+            n = x.get("count") if isinstance(x.get("count"), int) and not isinstance(x.get("count"), bool) else 0
+            extra.append(f"  {n}x {_clip(x['pattern'], 90)} (muted for Flare)")
+        if len(mp) > 5:
+            extra.append(f"  and {_plural(len(mp) - 5, 'more pattern')}")
+    elif num("muted"):
+        extra.append(f"{_plural(num('muted'), 'line')} muted for Flare.")
+    if num("newMuted"):
+        extra.append(f"The model also saw {_plural(num('newMuted'), 'new muted pattern')} (not sent anywhere).")
     if num("escalated"):
         extra.append(f"{_plural(num('escalated'), 'warning')} kept coming back: sent to Flare.")
     if num("watching"):

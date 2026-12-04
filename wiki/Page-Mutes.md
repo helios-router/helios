@@ -9,7 +9,11 @@ Related pages: [Notifications](Page-Notifications) (the topics, and what sends w
 Each warning in the journal is a line `unit: message`, with every number shown as `#`. In order:
 
 1. **Severe** lines go to Flare at once: kernel oops, panic or BUG, out-of-memory kills, disk and filesystem errors, SMART and machine-check errors, segfaults, sign-ins (any successful SSH login, failed passwords) and the router's trap. No mute can touch them.
-2. **Mutes**: the first one that matches decides. *Ignore* drops the line; *Aurora* sends it to the Aurora topic as "notable log events" instead.
+2. **Mutes**: the first one that matches decides. A mute only quiets the pushes: *Ignore* means no Flare and no Aurora; *Aurora* sends the line to the Aurora topic as "notable log events" instead of Flare. A muted line never warms up or escalates, whatever the model says about it. It isn't hidden, though:
+   - the photon verdict lists what each check muted ("Muted for Flare", with the patterns and counts, each marked "(muted for Flare)");
+   - a muted warning Log AI hasn't seen in 7 days still goes to the model, at the end of its list and marked `[muted]` (up to 20 a check). The model is told to leave those out of its alert, severity and summary, and it gives them a shadow route like the rest, so the [shadow check](#log-ai-shadow-check) compares it fairly.
+
+   Muting a warning that's warming up stops the warm-up. Unmuting one makes it new again: it warms up from the start.
 3. A failed start, a failed unit, link down, and nftables or Kea errors are worth an alert without asking the model, but warm up first.
 4. Everything else goes to the model if Log AI hasn't seen it in the last 7 days.
 
@@ -70,12 +74,13 @@ Shadow mode (on by default; System → Log AI) asks the model, in the same call 
 | Misses | It said Aurora, but the warning is severe, or went to Flare and is still unmuted. |
 | No answer | Its answer didn't parse, or it skipped that line (it's asked about the first 20 per check). Not counted either way. |
 
-A few examples of each follow, with the model's reason. `helios-ctl logwatch-shadow-report` gives the same as JSON. Severe lines never go to the model (that would change its main verdict), so in practice misses are warnings that kept coming back.
+A few examples of each follow, with the model's reason. `helios-ctl logwatch-shadow-report` gives the same as JSON. Severe lines never go to the model (that would change its main verdict), so in practice misses are warnings that kept coming back. Muted warnings do go to the model, so a false alarm can be a line you muted that it would have sent to Flare.
 
 ## Gotchas
 
 - The table shows what's saved. Log AI picks it up at its next check, not straight away.
-- Turning a default off and back on, or removing your mute, doesn't bring back lines that were dropped while it was on.
+- Turning a default off and back on, or removing your mute, doesn't resend pushes for lines it quieted while it was on. Photon's verdicts from that time list them.
+- A check with only muted warnings can still ask the model (once per new pattern a week, for photon and the shadow check). It never sends a push.
 - Mute changes are committed on their own, like pausing a device. If other changes are pending, they wait with them (as "Change Flare mutes") but still apply from the next check.
 - A mute matches the line with numbers as `#`, so `wg0` is `wg#` and `EXT4-fs` is `EXT#-fs`.
 
