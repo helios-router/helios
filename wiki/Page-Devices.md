@@ -43,7 +43,7 @@ The banner's matching is by MAC address, so it covers IPv4 and IPv6.
 | --- | --- |
 | Network chips | **All** or one network. Each chip shows how many devices are on it. A device is counted on the network of its current lease if it has one, otherwise on its configured network. |
 | New only | Shows only unnamed devices. |
-| Search | Matches name, DHCP hostname, current IP, fixed IP, MAC and notes. |
+| Search | Matches name, DHCP hostname, current IP, fixed IP, MAC, notes and maker ("private wi-fi" finds randomised addresses). |
 
 The footer shows "N of M devices - K online". Your filter settings are remembered until you reload the page.
 
@@ -52,7 +52,7 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 | Column | Meaning |
 | --- | --- |
 | Pause button | Only on named devices whose network has internet access. A green play icon means the device has internet; a red pause icon means it is paused. Clicking toggles it immediately (see Pause below). |
-| Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname), and the MAC address under that. Unnamed devices show their hostname in italics and "Not named yet". |
+| Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname), the maker, and the MAC address under that. Unnamed devices show their hostname in italics (or the maker, if the device sent no hostname) and "Not named yet". See [Who made it](#who-made-it). |
 | Network | The network pill. If a named device is currently leasing on a different network than the one you reserved for it, a line "reserved on <network>" shows in amber. |
 | Address | The current IP. Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
 | DNS Profile | The effective profile and whether it comes from the network or a device override. |
@@ -72,6 +72,14 @@ On a phone, each device is a card with the same information, labelled per field.
 | Media / Casting | An existing media client or casting target. |
 | Media server | An existing media server awaiting migration. Hover to see its ports. |
 
+### Who made it
+
+To help you work out what an unknown device is, HeliOS looks up the maker from the first half of its MAC address (the OUI, assigned to each manufacturer). The lookup uses the nmap `mac-prefixes` table that ships on the router: it is **offline**, and MAC addresses never leave the router.
+
+- **Private Wi-Fi address.** Phones, tablets and laptops usually join Wi-Fi with a randomised address (the second hex digit is 2, 6, A or E). These have no maker to look up, so the page says "Private Wi-Fi address" instead. The DHCP hostname is then the best clue.
+- The maker is the chip or board maker, which isn't always the brand on the box: a smart plug may show "Espressif Inc." and a PC "Realtek Semiconductor".
+- The DHCP vendor class (option 60, e.g. `android-dhcp-14`) is not shown: Kea does not record it in its lease file.
+
 ### Pause
 
 The Pause button runs `helios-ctl block <mac> on|off`. It adds or removes the device's fixed IP in the firewall's `cutoff` set, which blocks its traffic and kills its open connections. It takes effect at once, **without Apply**, and the change is committed to the router's history straight away (unless other edits are pending, in which case it is saved with the rest). The block survives reboots because paused devices are rebuilt into the firewall from `state.json`.
@@ -84,7 +92,7 @@ Open it with **Name it** (unnamed device) or **Edit** (named). Saving runs `heli
 
 | Field | Details |
 | --- | --- |
-| Name | Lowercase letters, digits and dashes, up to 32 characters, starting with a letter or digit. Must be unique among devices and cannot start with `net-` (reserved for network defaults). The router's own name and `heliosphere` are left out of the suggestions, but saving does not check for them, so avoid using them. The device answers as `name.<your domain>` from every network. Under the field are one-click name suggestions: planets and moons for most networks, Kuiper-belt objects for networks whose role uses that theme (IoT and Mgmt by default). |
+| Name | Lowercase letters, digits and dashes, up to 32 characters, starting with a letter or digit. Must be unique among devices and cannot start with `net-` (reserved for network defaults). The router's own name and `heliosphere` are left out of the suggestions, but saving does not check for them, so avoid using them. The device answers as `name.<your domain>` from every network. Under the field are one-click name suggestions: planets and moons for most networks, Kuiper-belt objects for networks whose role uses that theme (IoT and Mgmt by default). For an unnamed device, the first suggestion comes **from the device**: its DHCP hostname, or else its maker ("samsung"). The line under the title shows the MAC, the hostname, the current IP and the maker. |
 | Network | Which network the device belongs to. The fixed IP is reserved on this network. |
 | DNS Profile | **Inherit from network** follows the network's profile. Choose a profile explicitly to override it for this device. Each profile defines both the resolver and the filtering policy. Edit profiles in [DNS & filtering](Page-Filtering). |
 | Firewall groups | Assign the device to one or more groups. A firewall rule can select the group in **From** or **To** and match all its members. Create custom groups in **Firewall → Rules → Advanced**. See [Firewall groups](Page-Firewall#firewall-groups). |
@@ -114,6 +122,7 @@ Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget devi
 ## Under the hood
 
 - Page: `viewDevices` (`pkgs/photosphere/photosphere.js:556`), editor `editDevice` (`:676`), presets `MEDIA_PRESETS` (`:654`).
+- Maker lookup: `oui_vendors` and `mac_is_private` in `pkgs/helios-ctl.py`; the table path is `ouiFile` in the generated config (`modules/options.nix`). Each device in `helios-ctl devices` has `vendor` (string or null) and `private` (bool).
 - Backend: `cmd_devices` (`pkgs/helios-ctl.py:414`), `cmd_device_set` (`:501`), `cmd_device_remove` (`:570`), `cmd_block` (`:779`), `cmd_restrict_unnamed` (`:462`), `restrict_status` (`:451`).
 - State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`, `dnsTier`) and `restrictUnnamed`.
 - Router side: DHCP reservations and `/etc/hosts` in `modules/galileo.nix`; pause set, media pinholes and restriction chains in `modules/heliopause.nix`.

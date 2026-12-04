@@ -291,6 +291,34 @@ async function checkNotifyHistory(page) {
   await range("1–25 of 30");
 }
 
+// Devices: the maker from the MAC (offline OUI table), private Wi-Fi addresses, search, and a name hint
+async function checkDeviceMakers(page) {
+  await page.goto(url + "#overview");
+  await page.goto(url + "#devices");
+  const row = text => page.getByRole("row").filter({ hasText: text });
+  await row("Galaxy-Tab-A8").getByText("Samsung Electronics Co.,Ltd", { exact: true }).waitFor();
+  await row("da:3f:91:5c:08:7e").getByText("Private Wi-Fi address", { exact: true }).waitFor();
+  const amazon = row("44:65:0d:3a:9e:51");
+  await amazon.locator(".unnamed").getByText("Amazon Technologies Inc.", { exact: true }).waitFor();   // no hostname: named by maker
+  const search = page.getByPlaceholder(/Search name, IP, MAC, maker/);
+  await search.fill("espressif");
+  await row("ESP_4A21F0").waitFor();
+  await row("Galaxy-Tab-A8").waitFor({ state: "hidden" });
+  await search.fill("private wi-fi");
+  await row("da:3f:91:5c:08:7e").waitFor();
+  await row("ESP_4A21F0").waitFor({ state: "hidden" });
+  await search.fill("");
+  await amazon.getByRole("button", { name: "Name it", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Name this device" });
+  await dialog.getByText(/made by Amazon Technologies Inc\./).waitFor();
+  await dialog.getByRole("button", { name: "amazon", exact: true }).click();
+  if (await dialog.getByLabel("Name").inputValue() !== "amazon") throw new Error("the maker name hint didn't fill the name");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await row("Galaxy-Tab-A8").getByRole("button", { name: "Name it", exact: true }).click();
+  await dialog.getByRole("button", { name: "galaxy-tab-a8", exact: true }).waitFor();                // hostname beats maker
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+}
+
 async function checkFirewall(page, size) {
   const button = name => page.getByRole("button", { name, exact: true });
   const heading = name => page.getByRole("heading", { name, exact: true });
@@ -709,6 +737,7 @@ async function run(engine, size) {
     await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
   } catch (error) { fail(`category navigation: ${error.message}`); }
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
+  await checkDeviceMakers(page).catch(error => fail(`device makers: ${error.message}`));
   try {
     // Overview warns about failing AdGuard upstreams, and only then
     const overview = async () => { await page.goto(url + "#devices"); await page.goto(url + "#overview"); await page.locator(".tiles .tile").first().waitFor(); };

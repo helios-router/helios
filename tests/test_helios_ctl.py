@@ -416,6 +416,37 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual(by["aa:aa:aa:00:00:01"]["hostname"], "Kids-PC")
         self.assertEqual(by["bb:bb:bb:00:00:02"]["lease_vlan"], "iot")
         self.assertNotIn("cc:cc:cc:00:00:03", by)                    # expired lease ignored
+        self.assertIsNone(by["bb:bb:bb:00:00:02"]["vendor"])         # no OUI table configured: no maker
+        self.assertFalse(by["bb:bb:bb:00:00:02"]["private"])
+
+    def test_devices_vendor_lookup_and_private_macs(self):
+        t = int(time.time())
+        with open(os.path.join(self.fake, "var/lib/kea/dhcp4.leases"), "a") as f:
+            f.write(f"10.30.0.40,8c:79:f5:00:00:40,,7200,{t + 3000},30,0,0,,0,,0\n")          # maker, no hostname
+            f.write(f"10.30.0.41,70:b3:d5:12:30:41,,7200,{t + 3000},30,0,0,cam,0,,0\n")       # MA-S block beats MA-L
+            f.write(f"10.30.0.42,da:a1:19:00:00:42,,7200,{t + 3000},30,0,0,Pixel-8,0,,0\n")   # randomised Wi-Fi MAC
+        oui = os.path.join(self.tmp, "mac-prefixes")
+        write_file(oui, "# comment\n8C79F5 Samsung Electronics\n70B3D5 IEEE Registration Authority\n"
+                        "70B3D5123 Example Cameras\nDAA119 Should Not Match\n")
+        conf = load_json(self.conf_path)
+        conf["ouiFile"] = oui
+        write_json(self.conf_path, conf)
+        by = {x["mac"]: x for x in self.helios("devices")["devices"]}
+        self.assertEqual((by["8c:79:f5:00:00:40"]["vendor"], by["8c:79:f5:00:00:40"]["private"]), ("Samsung Electronics", False))
+        self.assertEqual(by["70:b3:d5:12:30:41"]["vendor"], "Example Cameras")
+        self.assertEqual((by["da:a1:19:00:00:42"]["vendor"], by["da:a1:19:00:00:42"]["private"]), (None, True))
+        self.assertIsNone(by["11:22:33:44:55:66"]["vendor"])        # not in the table
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("helios_ctl_oui", CTL)
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        for mac, private in (("02:00:00:00:00:01", True), ("a6:00:00:00:00:01", True), ("fe:00:00:00:00:01", True),
+                             ("0E:00:00:00:00:01", True), ("00:00:00:00:00:01", False), ("8c:79:f5:00:00:40", False),
+                             ("", False), (None, False)):
+            self.assertEqual(mod.mac_is_private(mac), private, mac)
+        mod.CFG["ouiFile"] = None
+        self.assertEqual(mod.oui_vendors(["8c:79:f5:00:00:40"]), {})
+        mod.CFG["ouiFile"] = oui
+        self.assertEqual(mod.oui_vendors(["8c:79:f5:00:00:40", "00:11:22:33:44:55"]), {"8c:79:f5:00:00:40": "Samsung Electronics"})
 
     def test_media_server_set_validate_keep_and_clear(self):
         base = {"mac": "cc:cc:cc:00:00:03", "name": "test-nas", "vlan": "trusted", "profile": "admin"}

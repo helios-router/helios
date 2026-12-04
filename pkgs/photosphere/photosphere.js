@@ -700,10 +700,18 @@ function mountUpdatesSummary(box) {
 
 /* ------------------------------------------------------------ Devices */
 const devFilter = { vlan: "all", onlyNew: false, q: "" };
+// Who made a device, from the router's offline OUI table (MACs never leave the router).
+// A randomised (private) Wi-Fi address has no maker to look up.
+const deviceMaker = d => d.private ? "Private Wi-Fi address" : d.vendor || "";
+// A name suggestion for an unnamed device, from what it calls itself or who made it ("Samsung Electronics" → samsung)
+const deviceNameHint = d => {
+  const slug = x => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
+  return slug(d.hostname) || (d.private ? "" : slug(String(d.vendor || "").split(/[\s,.]+/)[0]));
+};
 function viewDevices(root) {
   const body = h("tbody");
   const chipsBox = h("div", { class: "chips" });
-  const search = h("input", { type: "search", placeholder: "Search name, IP, MAC…", value: devFilter.q,
+  const search = h("input", { type: "search", placeholder: "Search name, IP, MAC, maker…", value: devFilter.q,
     oninput: ev => { devFilter.q = ev.target.value.toLowerCase(); draw(); } });
   const newToggle = h("label", { class: "switch" }, h("input", { type: "checkbox", checked: devFilter.onlyNew,
     onchange: ev => { devFilter.onlyNew = ev.target.checked; draw(); } }), "New only");
@@ -738,7 +746,7 @@ function viewDevices(root) {
       if (devFilter.vlan !== "all" && v !== devFilter.vlan) return false;
       if (devFilter.onlyNew && d.known) return false;
       if (devFilter.q) {
-        const hay = [d.name, d.hostname, d.current_ip, d.ip, d.mac, d.notes].join(" ").toLowerCase();
+        const hay = [d.name, d.hostname, d.current_ip, d.ip, d.mac, d.notes, deviceMaker(d)].join(" ").toLowerCase();
         if (!hay.includes(devFilter.q)) return false;
       }
       return true;
@@ -761,13 +769,16 @@ function viewDevices(root) {
         h("td", {}, h("div", { style: "display:flex;gap:10px;align-items:center" },
           h("span", { class: "dot " + (d.blocked ? "bad" : d.online ? "ok" : "idle"), title: d.blocked ? "Paused" : d.online ? "Online" : "Offline" }),
           h("div", { class: "name-cell" },
-            h("div", { class: "primary" }, d.known ? d.name : h("span", { class: "unnamed" }, d.hostname || "Unknown device"),
+            h("div", { class: "primary" }, d.known ? d.name : h("span", { class: "unnamed" }, d.hostname || d.vendor || "Unknown device"),
               !d.known ? h("span", { class: "badge new" }, "NEW") : null,
               d.blocked ? h("span", { class: "badge paused" }, "PAUSED") : null,
               d.restricted ? h("span", { class: "badge restricted", title: "Not named yet: filtered internet only, no other networks or admin pages. Name it and apply to lift this." }, "RESTRICTED") : null,
               d.media ? h("span", { class: "badge media", title: mediaMigrated ? "Existing casting target" : "Legacy media client and casting target" }, mediaMigrated ? "Casting" : "Media") : null,
               d.mediaServer ? h("span", { class: "badge media", title: "Serves media: " + describePorts(d.mediaServer) }, "Media server") : null),
             h("div", { class: "secondary" }, d.known ? (d.notes || d.hostname || "") : "Not named yet"),
+            deviceMaker(d) && (d.known || d.hostname || d.private) ? h("div", { class: "secondary maker" + (d.private ? " muted" : ""), title: d.private
+              ? "This device uses a randomised address, so its maker can't be looked up. Phones and laptops do this on Wi-Fi."
+              : "Maker, looked up from the MAC address on the router (offline)" }, deviceMaker(d)) : null,
             h("div", { class: "secondary mono" }, d.mac)))),
         h("td", { "data-label": "Network" }, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null),
         h("td", { class: "mono", "data-label": "Address" }, d.current_ip || "—", d.known && d.ip ? h("div", { class: "muted small" }, d.ip === d.current_ip ? "fixed" : `fixed ${d.ip}`) : h("div", { class: "muted small" }, "DHCP")),
@@ -799,7 +810,7 @@ function viewDevices(root) {
       h("button", { class: "btn btn-secondary btn-sm", onclick: () => modal({ title: "Restrict unnamed devices?", body: [
           h("p", {}, `Devices you haven't named on ${nets} will only get filtered internet: no other networks, no router admin pages. Naming a device and applying lifts it.`),
           unnamed.length ? [h("p", { style: "margin-bottom:4px" }, h("strong", {}, `${unnamed.length} device${unnamed.length === 1 ? "" : "s"} would be restricted now:`)),
-            h("ul", { class: "small", style: "margin-top:0" }, unnamed.map(d => h("li", {}, `${d.hostname || d.mac} on ${netInfo(d.lease_vlan || d.vlan).label}`)))] : h("p", { class: "muted" }, "No unnamed devices on those networks right now."),
+            h("ul", { class: "small", style: "margin-top:0" }, unnamed.map(d => h("li", {}, `${d.hostname || d.vendor || d.mac} on ${netInfo(d.lease_vlan || d.vlan).label}`)))] : h("p", { class: "muted" }, "No unnamed devices on those networks right now."),
           h("div", { class: "alert alert-warn small" }, h("strong", {}, "Name the device you're using first. "), "Otherwise this page stops working for you when you apply; it rolls back by itself after two minutes if you can't confirm. Tailscale and the rescue port are never restricted.")],
         foot: close => [h("button", { class: "btn btn-primary", onclick: () => { close(); set(true); } }, "Restrict unnamed devices"), h("button", { class: "btn btn-link", onclick: close }, "Cancel")] }) }, "Restrict unnamed devices…")));
     if (ru.waitingForAdmin) return restrictBox.replaceChildren(h("div", { class: "alert alert-warn small" }, h("strong", {}, "Unnamed-device restriction is waiting. "),
@@ -831,7 +842,11 @@ function editDevice(d, all, reload, groups, dns) {
   const drawSuggest = () => {
     const kuiper = (ROLES[netInfo(model.vlan).role] || {}).names === "kuiper";
     const pool = (kuiper ? NAMES_KUIPER : NAMES_INNER).filter(n => !used.has(n));
-    suggestBox.replaceChildren(h("span", { class: "muted small" }, kuiper ? "Kuiper belt:" : "Planets & moons:"),
+    const hint = !d.known && deviceNameHint(d);
+    suggestBox.replaceChildren(
+      ...(hint && !used.has(hint) ? [h("span", { class: "muted small" }, "From the device:"),
+        h("button", { type: "button", class: "hint", onclick: () => { nameIn.value = hint; model.name = hint; } }, hint)] : []),
+      h("span", { class: "muted small" }, kuiper ? "Kuiper belt:" : "Planets & moons:"),
       ...pool.slice(0, 7).map(n => h("button", { type: "button", onclick: () => { nameIn.value = n; model.name = n; } }, n)));
   };
   const vlanSel = h("select", { onchange: ev => { model.vlan = ev.target.value;
@@ -866,7 +881,8 @@ function editDevice(d, all, reload, groups, dns) {
   const err = h("div", { class: "alert alert-bad", hidden: true });
   const body = [
     h("div", { class: "muted", style: "margin-bottom:14px" }, h("span", { class: "mono" }, d.mac),
-      d.hostname ? ` · calls itself “${d.hostname}”` : "", d.current_ip ? ` · now at ${d.current_ip}` : ""),
+      d.hostname ? ` · calls itself “${d.hostname}”` : "", d.current_ip ? ` · now at ${d.current_ip}` : "",
+      d.private ? " · private Wi-Fi address (maker unknown)" : d.vendor ? ` · made by ${d.vendor}` : ""),
     err,
     h("label", { class: "field" }, h("span", {}, "Name"), nameIn, suggestBox,
       h("span", { class: "help" }, "Lowercase letters, digits and dashes. Reachable as ", h("span", { class: "mono" }, `name.${DOMAIN}`), ".")),

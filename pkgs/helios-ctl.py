@@ -507,6 +507,11 @@ def cmd_devices(a):
         e["online"] = bool(n and n["state"] in ("REACHABLE", "DELAY", "PROBE", "STALE", "PERMANENT"))
         e["neigh_state"] = n["state"] if n else None
         e["current_ip"] = (n or {}).get("ip") or e.get("lease_ip") or e.get("ip")
+    # Maker from the offline OUI table; a randomised (private) Wi-Fi address has no maker to look up
+    vendors = oui_vendors(m for m in by_mac if not mac_is_private(m))
+    for mac, e in by_mac.items():
+        e["private"] = mac_is_private(mac)
+        e["vendor"] = None if e["private"] else vendors.get(mac)
     devs = sorted(by_mac.values(), key=lambda e: (e["known"], e.get("name") or e["mac"]))
     ru = restrict_status(s)
     for e in devs:
@@ -5544,22 +5549,35 @@ NET_VENDORS_RE = re.compile(r"ubiquiti|mikrotik|routerboard|ruckus|aruba|meraki|
                             r"netonix|tp-link omada|omada", re.I)
 
 
+def mac_is_private(mac):
+    """True for a locally administered MAC (second hex digit 2, 6, A or E): a randomised Wi-Fi address."""
+    m = (mac or "").replace(":", "").replace("-", "")
+    return len(m) >= 2 and m[1].upper() in "26AE"
+
+
 def oui_vendors(macs):
-    """Maker names for MACs, from the OUI table in config (nmap's mac-prefixes); {} without one."""
+    """Maker names for MACs, from the OUI table in config (nmap's mac-prefixes); {} without one.
+    Offline only: MACs never leave the router. One pass over the table for any number of MACs."""
     path = CFG.get("ouiFile")
     want = {m.replace(":", "").upper() for m in macs if m}
     if not path or not want:
         return {}
-    found = {}
+    # every prefix that could name one of the MACs (the table has MA-L, MA-M and MA-S blocks)
+    cands = {m[:n] for m in want for n in range(6, len(m) + 1)}
+    best = {}
     for line in read_plain(path).splitlines():       # a Nix store path: never under the fake root
         prefix, _, name = line.partition(" ")
-        if len(prefix) < 6 or line.startswith("#"):
+        prefix = prefix.upper()
+        if len(prefix) < 6 or line.startswith("#") or prefix not in cands:
             continue
-        for m in want:
-            # longest prefix wins (the table has MA-L, MA-M and MA-S blocks)
-            if m.startswith(prefix.upper()) and len(prefix) > len(found.get(m, ("", ""))[0]):
-                found[m] = (prefix, name.strip())
-    return {":".join(m[i:i + 2] for i in range(0, 12, 2)).lower(): v[1] for m, v in found.items()}
+        best[prefix] = name.strip()
+    found = {}
+    for m in want:
+        for n in range(len(m), 5, -1):               # longest prefix wins
+            if m[:n] in best:
+                found[m] = best[m[:n]]
+                break
+    return {":".join(m[i:i + 2] for i in range(0, 12, 2)).lower(): v for m, v in found.items()}
 
 
 def lan_network_gear(s):

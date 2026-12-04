@@ -13,6 +13,11 @@ track `main` through the flake, and the commit hash is the version.
   without Advanced mode; **Log AI**, next to Mutes; and **Services** (with
   Containers), in Advanced mode. Drivers and the security scan moved to Hardware
   & drivers. Advanced keeps the system details and tool links.
+- Photosphere: Devices shows who made each device, looked up from its MAC
+  address in the router's offline table (MACs never leave the router). Unnamed
+  devices without a hostname are titled by their maker, the search box matches
+  makers, and the name editor suggests a name from the hostname or maker.
+  Randomised Wi-Fi addresses show as "Private Wi-Fi address".
 - Photosphere: Overview has an **Updates** card: running version, whether an
   update is available, and Check and Install.
 
