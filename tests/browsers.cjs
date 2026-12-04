@@ -204,6 +204,42 @@ async function checkMovedCards(page) {
   await page.locator("#view").getByRole("heading", { name: "AI log triage", exact: true }).waitFor();
 }
 
+// System → Log AI → Instructions for the model: shows the default, a custom prompt
+// saves (bad length refused), and Reset to default brings the default back. Turns Log AI
+// on to get there, then discards the pending changes.
+async function checkLogAiPrompt(page) {
+  await page.goto(url + "#overview");
+  await page.goto(url + "#logai");
+  const view = page.locator("#view");
+  const turnOn = view.getByRole("button", { name: "Turn on", exact: true });
+  await view.getByRole("heading", { name: "AI log triage", exact: true }).waitFor();
+  if (await turnOn.count()) await turnOn.click();
+  const box = view.getByLabel("Instructions for the model", { exact: true });
+  await box.waitFor();
+  if (!(await box.inputValue()).startsWith("You triage Linux log warnings")) throw new Error("the default prompt isn't shown");
+  const section = view.locator(".card-section").filter({ has: page.getByRole("heading", { name: /^Instructions for the model/ }) });
+  await section.getByText("Default", { exact: true }).waitFor();
+  const reset = section.getByRole("button", { name: "Reset to default", exact: true });
+  if (!await reset.isDisabled()) throw new Error("Reset to default is on for the default prompt");
+  const save = view.getByRole("button", { name: "Save", exact: true });
+  await box.fill("too short");
+  await save.click();
+  await view.getByText("prompt must be 20 to 2000 characters").waitFor();
+  await box.fill("You watch a <b>test</b> router. Alert only on disk errors.");
+  await save.click();
+  await section.getByText("Custom", { exact: true }).waitFor();
+  if (await box.inputValue() !== "You watch a <b>test</b> router. Alert only on disk errors.") throw new Error("custom prompt not kept");
+  if (await view.locator("b").filter({ hasText: "test" }).count()) throw new Error("prompt rendered as HTML");
+  await reset.click();
+  await page.getByRole("dialog").getByRole("button", { name: "Reset to default", exact: true }).click();
+  await section.getByText("Default", { exact: true }).waitFor();
+  if (!(await box.inputValue()).startsWith("You triage Linux log warnings")) throw new Error("reset didn't bring the default back");
+  // Leave no pending changes for the tests after this one
+  if (await page.locator("#pending").isHidden()) await page.locator("#head-pending").click();
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+}
+
 // A backend restart under the page (problem "terminated"/"disconnected"): no uncaught
 // error (Cockpit's Oops), no error toast, a quiet note, then the frame reloads by itself.
 // Other failures still show as errors.
@@ -763,6 +799,7 @@ async function run(engine, size) {
   await checkMovedCards(page).catch(error => fail(`moved cards: ${error.message}`));
   await checkOverviewUpdates(page).catch(error => fail(`overview updates card: ${error.message}`));
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
+  await checkLogAiPrompt(page).catch(error => fail(`Log AI prompt: ${error.message}`));
   await checkKeyUpgrade(page).catch(error => fail(`key upgrade wizard: ${error.message}`));
   await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
   const adminPage = await ctx.newPage();

@@ -75,6 +75,17 @@ let
   userMutes = mutes.userMutes lwState;
   warmup = if builtins.isAttrs st.warmup then st.warmup else catalog.defaults.warmup;  # (asserted below)
   toFile = name: lines: pkgs.writeText name (lib.concatStringsSep "\n" lines + "\n");
+  # The model's instructions: state.json logwatch.prompt (Photosphere → Log AI), else the
+  # default in pkgs/logwatch-models.json. Same checks as helios-ctl (lw_prompt_problem);
+  # a bad one is ignored with a warning. logwatch.sh adds the fixed part.
+  promptProblem = v:
+    if v == null then null
+    else if !builtins.isString v then "prompt must be text"
+    else if builtins.stringLength (lib.trim v) < 20 || builtins.stringLength (lib.trim v) > 2000 then "prompt must be 20 to 2000 characters"
+    else if builtins.match "[^[:cntrl:]]*" (builtins.replaceStrings [ "\n" "\t" "\r" ] [ "" "" "" ] v) == null then "prompt must be plain text"
+    else null;
+  promptFile = pkgs.writeText "logwatch-prompt.txt"
+    (if (st.prompt or null) != null && promptProblem st.prompt == null then lib.trim st.prompt else catalog.prompt);
   mutesFile = pkgs.writeText "logwatch-mutes.tsv" (mutes.tsv (mutes.effective lwState));
   # Where a Flare's Mute button opens Photosphere: the passkey gate when it's on, else
   # Cockpit on the router's own name (an admin sign-in either way)
@@ -179,7 +190,7 @@ let
           --env STATE_DIR=/work --env LLM_URL --env MUTES_FILE=/work/mutes.tsv --env SEVERE_FILE --env WATCH_FILE \
           --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES --env MUTE_URL \
           --env WARMUP --env WARMUP_WINDOW --env WARMUP_COUNT --env WARMUP_RUNS --env WARMUP_GROWTH \
-          --env SHADOW --env MODEL_NAME \
+          --env SHADOW --env MODEL_NAME --env PROMPT_FILE --volume "$PROMPT_FILE:$PROMPT_FILE:ro" \
           --volume "$worker:/work" --volume "$SEVERE_FILE:$SEVERE_FILE:ro" \
           --volume "$WATCH_FILE:$WATCH_FILE:ro" "''${credentials[@]}" ${logwatchImage}
       mv "$next_cursor" "$cursor"
@@ -223,6 +234,7 @@ lib.mkMerge [
   systemd.tmpfiles.rules = lib.optional fetchOn "d /var/lib/llm 0750 root llm -";
   # A hand-edited mute that helios-ctl would refuse: left out (helios-ctl leaves it out too)
   warnings = map (p: "state.json logwatch.mutes: ${p} (ignored)") userMutes.problems
+    ++ lib.optional (promptProblem (st.prompt or null) != null) "state.json logwatch.prompt: ${promptProblem st.prompt} (using the default)"
     ++ lib.optional (local && lw.fetch.enable && !fetchOn)
     "Log AI: nothing downloads ${modelPath}. Copy the model there, or set helios.logwatch.fetch.url and .sha256 (helios.logwatch.fetch.enable = false silences this).";
 
@@ -377,6 +389,7 @@ lib.mkMerge [
       # aurora per pattern; recorded in worker/shadow.jsonl, never acted on
       SHADOW = if (st.shadow or true) == true then "on" else "off";
       MODEL_NAME = if local then baseNameOf modelPath else "remote";
+      PROMPT_FILE = toString promptFile;
       NTFY_BASE = if cfg.internal.on "notifications" then cfg.internal.solarWindUrl else "";
       TOPIC_FLARE = sw.topics.flare;
       TOPIC_AURORA = sw.topics.aurora;

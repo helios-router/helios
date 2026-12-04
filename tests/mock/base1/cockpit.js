@@ -952,7 +952,7 @@
         if (lwDl && lwDl.state === "running") { lwDl.done = Math.min(lwDl.bytes, lwDl.done + lwDl.bytes / 6); if (lwDl.done >= lwDl.bytes) { lwDl.state = "done"; lwFiles[lwDl.file] = lwDl.bytes; } }
         const st = JSON.parse(JSON.stringify({ ...LWC.defaults, ...lwState, guard: { ...LWC.defaults.guard, ...(lwState.guard || {}) },
           warmup: { ...LWC.defaults.warmup, ...(lwState.warmup || {}) } }));
-        return { ok: true, enabled: svcOn("logwatch", svcOver0), settings: st, site: { backend: "vulkan", model: "/var/lib/llm/model.gguf", remoteUrl: null }, hardware: hw, recommended: "medium",
+        return { ok: true, enabled: svcOn("logwatch", svcOver0), settings: st, defaultPrompt: LWC.prompt, site: { backend: "vulkan", model: "/var/lib/llm/model.gguf", remoteUrl: null }, hardware: hw, recommended: "medium",
           presets: Object.entries(LWC.presets).map(([id, v]) => ({ id, ...v, downloaded: lwFiles[v.file] === v.bytes, fits: v.ramMB <= budget })),
           files: lwFiles, download: lwDl, paused: lwPaused, pressure: { cpu: 3.2, memory: 0.4 },
           units: { "logwatch.timer": lwPaused ? "inactive" : "active", "llama-cpp.service": "inactive", "helios-ai-guard.timer": "active" }, dirty: changes().length > 0 };
@@ -961,6 +961,12 @@
         if (d.model && !["tiny", "small", "medium", "large", "xl", "site", "custom"].includes(d.model)) return { ok: false, error: "model must be a preset, custom or site" };
         if (d.model === "custom" && !d.customPath) return { ok: false, error: "a custom model needs customPath" };
         if (d.interval !== undefined && (d.interval < 5 || d.interval > 240)) return { ok: false, error: "interval must be a whole number from 5 to 240" };
+        if (typeof d.prompt === "string") {
+          const LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
+          const n = new TextEncoder().encode(d.prompt.trim()).length;
+          if (n < 20 || n > 2000) return { ok: false, error: "prompt must be 20 to 2000 characters" };
+          d.prompt = d.prompt.trim() === LWC.prompt.trim() ? null : d.prompt.trim();
+        }
         if (d.warmup && d.warmup.count !== undefined && (d.warmup.count < 2 || d.warmup.count > 1000)) return { ok: false, error: "warmup.count must be a whole number from 2 to 1000" };
         lwState = { ...lwState, ...d, guard: { ...(lwState.guard || {}), ...(d.guard || {}) }, warmup: { ...(lwState.warmup || {}), ...(d.warmup || {}) } }; return { ok: true, dirty: true }; }
       case "logwatch-mutes": {

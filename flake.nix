@@ -193,6 +193,9 @@
             [ "bad warm-up refused" (lib.any (x: !x.assertion && lib.hasInfix "warmup.count" x.message) badWarmup.assertions) ]
             [ "mute button url" (lib.hasSuffix ":9090/photosphere#mutes/" env.MUTE_URL) ]
             [ "severe and watch lists" (env ? SEVERE_FILE && env ? WATCH_FILE && !(env ? NOISE_FILE)) ]
+            [ "custom prompt file, a bad one warned about" (env ? PROMPT_FILE
+              && lib.any (lib.hasInfix "logwatch.prompt: prompt must be 20 to 2000") (withLw { prompt = "short"; }).warnings
+              && !lib.any (lib.hasInfix "logwatch.prompt") (withLw { prompt = "You watch a small office router. Alert on disk errors."; }).warnings) ]
             [ "shadow mode on by default, off from state.json" (env.SHADOW == "on" && env ? MODEL_NAME
               && (withLw { shadow = false; }).systemd.services.logwatch.environment.SHADOW == "off") ]
             [ "helios-ctl gets the catalog" (conf.logwatch.mutes.defaults == mutes.catalog.defaults) ]

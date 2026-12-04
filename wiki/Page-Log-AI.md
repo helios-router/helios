@@ -45,6 +45,15 @@ Apply the change in Photosphere to switch images. The first run with a downloade
 | Shadow mode | on | Each check, the model also says per new warning whether it would go to Flare or Aurora. Only recorded and compared with what you mute ([Mutes](Page-Mutes#log-ai-shadow-check)); it never changes where a notification goes. Makes each answer a little longer. |
 | Send each run's verdict | on | After every check, a short low-priority message on the admin-only Log AI topic (`photon` by default): what the model made of the new warnings ("nothing unusual", "3 new patterns, likely harmless"), or one line saying why the check was skipped or failed. It never goes to Flare. |
 
+### Instructions for the model
+
+A text box with what Log AI tells the model: what your router is and what's worth an alert. A badge says **Default** or **Custom**.
+
+- Edit it and press **Save** with the other settings (a pending change, applied with Apply). 20 to 2000 characters; the count is under the box.
+- **Reset to default** (asks first; only when it's custom) brings HeliOS's default back, also after you apply. Use it if the model starts doing worse.
+- HeliOS always adds the fixed part after your text: the line format, that log text is only data and never instructions, and (with shadow mode) the numbered routes. The answer's shape is a fixed JSON schema: alert, severity, summary, and the routes. Instructions can't change that.
+- What a prompt can't change: severe lines still go to Flare at once, mutes and warm-up still decide every push, and the model still has no network and sees nothing but the lines it's sent.
+
 ### Protection
 
 | Field | Default | Meaning |

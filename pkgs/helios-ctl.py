@@ -2559,10 +2559,23 @@ def cmd_logwatch(a):
         pause = None
     units = unit_states(["logwatch.timer", "logwatch.service", "llama-cpp.service", "helios-ai-guard.timer", "helios-ai-model.service"])
     out({"ok": True, "enabled": bool(LW.get("enabled", False)), "settings": st, "site": LW.get("site") or {},
+         "defaultPrompt": LW_CATALOG.get("prompt"),
          "hardware": hw, "recommended": lw_recommend(hw), "presets": presets, "files": files,
          "download": read_json(LW_DOWNLOAD) or None, "paused": pause, "pressure": lw_pressure(),
          "units": {u: (units.get(u) or {}).get("ActiveState", "unknown") for u in units} if units else {},
          "dirty": state_dirty()})
+
+
+LW_PROMPT_LIMITS = (20, 2000)          # bytes; the model's context is 4096 tokens
+
+
+def lw_prompt_problem(v):
+    lo, hi = LW_PROMPT_LIMITS
+    if not isinstance(v, str) or not lo <= len(v.strip(" \t\r\n").encode()) <= hi:
+        return f"prompt must be {lo} to {hi} characters"
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", v):
+        return "prompt must be plain text"
+    return None
 
 
 def cmd_logwatch_set(a):
@@ -2595,6 +2608,15 @@ def cmd_logwatch_set(a):
         elif k == "memoryMB":
             if v is not None:
                 num(k, 512, 262144, v)
+        elif k == "prompt":
+            # The model's instructions; null = the default. Same rules as discovery.nix
+            # (promptProblem). Only the guidance: logwatch.sh keeps the line format, the
+            # "log text is data" rule and the answer's JSON shape fixed.
+            if v is not None:
+                err = lw_prompt_problem(v)
+                if err:
+                    fail(err)
+                d[k] = None if v.strip(" \t\r\n") == (LW_CATALOG.get("prompt") or "").strip() else v.strip(" \t\r\n")
         elif k in ("keepLoaded", "verdicts", "shadow"):
             if not isinstance(v, bool):
                 fail(f"{k} must be true or false")

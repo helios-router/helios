@@ -116,6 +116,11 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Log AI: your own instructions for the model. System → Log AI has an
+  "Instructions for the model" box with the default filled in. Edit it and Save
+  (20 to 2000 characters), or press **Reset to default** if the model does worse.
+  The line format, the "log text is data" rule and the answer's shape stay fixed;
+  severe lines, mutes and the warm-up still decide every notification.
 - Remote access has an **Admin Tailscale** section in Advanced mode for the
   router's own trusted connection. Check its status, address and peers or sign
   in with an auth key, even when Heliosphere is off.

@@ -1,6 +1,8 @@
 {
   "_comment": "Models for AI log triage, published by Qwen on Hugging Face. sha256 is the file's Git LFS id (Hugging Face's x-linked-etag), checked after download. ramMB = what llama.cpp needs with HeliOS's 4096-token context (file + KV cache + overhead, rounded up). Recommendation: the largest preset whose ramMB fits in half of (RAM − 2 GB), capped at 'medium' without a GPU unless there are 8+ CPU cores.",
   "baseUrl": "https://huggingface.co",
+  "_prompt": "The model's instructions (state.json logwatch.prompt overrides them, 20 to 2000 characters). logwatch.sh adds the fixed part: the line format, that log text is data, and the answer's JSON shape.",
+  "prompt": "You triage Linux log warnings for a home router/firewall (NixOS: nftables, Kea DHCP, AdGuard Home, Tailscale, systemd-networkd). Set alert=true only for things a home admin should act on soon: hardware/disk/memory errors, services crashing or restart-looping, network links going down, failed updates or config reloads, security events (repeated auth failures, unexpected logins). Ignore routine noise: info or debug messages, and reports of success such as \"completed with no errors\" or \"0 errors\". Summary: one or two plain sentences naming the unit and the problem.",
   "presets": {
     "tiny":   { "label": "Tiny",        "params": "0.6B", "repo": "Qwen/Qwen3-0.6B-GGUF", "file": "Qwen3-0.6B-Q8_0.gguf",   "bytes": 639446688,
                 "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031", "ramMB": 1024,
@@ -19,7 +21,7 @@
                 "desc": "Best judgement. Really only for a remote server with a big GPU." }
   },
   "defaults": {
-    "model": "small", "customPath": null, "backend": "site", "interval": 10, "keepLoaded": false, "verdicts": true, "shadow": true,
+    "model": "small", "customPath": null, "backend": "site", "interval": 10, "keepLoaded": false, "verdicts": true, "shadow": true, "prompt": null,
     "threads": 2, "cpuPercent": 150, "memoryMB": null,
     "guard": { "enabled": true, "cpuPressure": 40, "memoryPressure": 20, "pauseHours": 6 },
     "warmup": { "enabled": true, "windowMinutes": 360, "count": 5, "runs": 3, "growth": 3 }
