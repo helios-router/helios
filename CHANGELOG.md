@@ -15,7 +15,11 @@ track `main` through the flake, and the commit hash is the version.
   from a small per-day table each check keeps; the model (thinking on, when it has a
   switch) reasons over that list and must cite the pattern ids it uses. Sent to the
   admin-only Log AI topic, and to Flare on "act now" but only between 08:00 and 22:00,
-  so it never wakes anyone. Still sent without the model, with the reason. Regular checks wait while it runs. Photosphere → Log AI shows the latest,
+  so it never wakes anyone. Still sent without the model, with the reason. Pick its time
+  and days in Photosphere.
+- Log AI: a **schedule for the regular checks** (Photosphere → Log AI → Schedule and
+  limits): only between set times, on set days (a window across midnight works).
+  Outside it nothing runs or is sent; the lines are read at the first check inside. Regular checks wait while it runs. Photosphere → Log AI shows the latest,
   14 days of history, Useful/Wrong per finding (tallied per model) and Run now.
 - Log AI: **add a model from a link**: Hugging Face (file links, `hf://`, or a repo with
   a quant picker), ModelScope, or any https `.gguf` link. https only (LAN mirrors on

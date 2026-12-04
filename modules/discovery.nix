@@ -421,7 +421,9 @@ lib.mkMerge [
       # Not while the daily summary runs either: on a small GPU it can take many minutes,
       # and a check alongside it would load the model's memory and CPU twice over. The
       # skipped run's journal lines stay for the next one (the cursor only moves on a run).
-      ExecCondition = [ "+${ctl} logwatch-guard --check"
+      # And only inside the schedule set in Photosphere (state.json logwatch.schedule, read
+      # each run: no Apply needed). Outside it the lines wait for the first run inside.
+      ExecCondition = [ "+${ctl} logwatch-guard --check" "+${ctl} logwatch-schedule --check"
         "+${pkgs.bash}/bin/bash -c '! { ${busy "helios-logwatch-digest.service"}; }'" ]
         ++ lib.optional local "${pkgs.coreutils}/bin/test -e ${lib.escapeShellArg modelPath}";
       # Wait (up to 3 min) for the model to load when it's started on demand
@@ -470,7 +472,8 @@ lib.mkMerge [
     serviceConfig = {
       Type = "oneshot";
       Slice = "helios-ai.slice";
-      ExecCondition = "${ctl} logwatch-guard --check";
+      # Not paused; and a day the summary is on (logwatch.digest.days; Run now always goes)
+      ExecCondition = [ "${ctl} logwatch-guard --check" "${ctl} logwatch-schedule --check --digest" ];
       # Waits for a running logwatch, starts the model, waits up to 3 min for it to load
       ExecStart = "${ctl} logwatch-digest";
       ExecStopPost = lib.optional (local && !st.keepLoaded) (stopLlama "logwatch.service");

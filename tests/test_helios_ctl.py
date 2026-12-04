@@ -4043,13 +4043,24 @@ class ModelSite(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def _redirect(self, path):
+        """/redirect/<a published path> → 302 to it (the Location is one of ours, not the request's)."""
+        if not path.startswith("/redirect/"):
+            return False
+        target = next((k for k in self.files if k == path[len("/redirect"):]), None)
+        self.send_response(302 if target else 404)
+        if target:
+            self.send_header("Location", target)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
+    def _json_none(self, obj, code=200):
+        self._json(obj, code)
+
     def do_HEAD(self):
-        if self.path.startswith("/redirect/"):
-            self.send_response(302)
-            self.send_header("Location", self.path[len("/redirect"):])
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
+        if self._redirect(self.path.split("?")[0]):
+            return None
         b = self.files.get(self.path.split("?")[0])
         self.send_response(200 if b is not None else 404)
         self.send_header("Content-Length", str(len(b or b"")))
@@ -4058,25 +4069,21 @@ class ModelSite(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/health":
-            return self._json({"status": "ok"})
+            return self._json_none({"status": "ok"})
         if path.startswith("/api/models/") and path.count("/") == 4:
             if self.gated and self.headers.get("Authorization") != "Bearer hf_" + "a" * 30:
-                return self._json({"error": "gated"}, 401)
-            return self._json({"cardData": {"license": "apache-2.0"}, "gated": self.gated})
+                return self._json_none({"error": "gated"}, 401)
+            return self._json_none({"cardData": {"license": "apache-2.0"}, "gated": self.gated})
         if "/tree/" in path:
-            return self._json(self.tree)
+            return self._json_none(self.tree)
         if path.startswith("/api/v1/models/"):
-            return self._json({"Data": {"Files": [{"Path": t["path"], "Size": t["lfs"]["size"], "Sha256": t["lfs"]["oid"], "Type": "blob"}
+            return self._json_none({"Data": {"Files": [{"Path": t["path"], "Size": t["lfs"]["size"], "Sha256": t["lfs"]["oid"], "Type": "blob"}
                                                   for t in self.tree]}})
-        if path.startswith("/redirect/"):
-            self.send_response(302)
-            self.send_header("Location", path[len("/redirect"):])
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
+        if self._redirect(path):
+            return None
         b = self.files.get(path)
         if b is None:
-            return self._json({"error": "not found"}, 404)
+            return self._json_none({"error": "not found"}, 404)
         start = 0
         rng = self.headers.get("Range")
         if rng and rng.startswith("bytes="):
@@ -4087,6 +4094,7 @@ class ModelSite(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b) - start))
         self.end_headers()
         self.wfile.write(b[start:])
+        return None
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -4491,6 +4499,43 @@ class LogAi(unittest.TestCase):
         self.helios("logwatch-set", json.dumps({"digest": {"notify": "off"}}))
         self.assertEqual(self.helios("logwatch-digest")["sent"], [])
 
+    def test_schedule(self):
+        In = self.mod.lw_in_schedule
+        at = lambda d, hm: dt.datetime(2026, 12, d, int(hm[:2]), int(hm[3:]))      # 2026-12-07 is a Monday
+        self.assertTrue(In({"enabled": False}, at(7, "03:00")))                      # off: always
+        day = {"enabled": True, "from": "07:00", "to": "23:00", "days": ["mon", "tue", "wed", "thu", "fri"]}
+        self.assertEqual([In(day, at(7, t)) for t in ("06:59", "07:00", "22:59", "23:00")], [False, True, True, False])
+        self.assertFalse(In(day, at(12, "12:00")))                                    # Saturday
+        night = {"enabled": True, "from": "22:00", "to": "06:00", "days": ["fri"]}   # across midnight
+        self.assertEqual([In(night, at(11, "23:00")), In(night, at(12, "05:59")), In(night, at(12, "06:00")), In(night, at(10, "23:00"))],
+                         [True, True, False, False])                                  # Fri night into Sat morning only
+        self.assertTrue(In({"enabled": True, "from": "bad"}, at(7, "03:00")))         # a broken setting never stops the checks
+        r = self.helios("logwatch-set", json.dumps({"schedule": {"enabled": True, "from": "08:00", "to": "20:00", "days": ["sat", "sun"]},
+                                                    "digest": {"days": ["mon"]}}))
+        self.assertEqual((r["settings"]["schedule"]["from"], r["settings"]["schedule"]["days"], r["settings"]["digest"]["days"]), ("08:00", ["sat", "sun"], ["mon"]))
+        for bad, msg in (({"schedule": {"from": "8:00"}}, "HH:MM"), ({"schedule": {"days": []}}, "at least one"), ({"schedule": {"days": ["mon", "mon"]}}, "list of days"),
+                         ({"schedule": {"from": "09:00", "to": "09:00"}}, "must differ"), ({"schedule": {"at": 1}}, "schedule takes"),
+                         ({"schedule": {"enabled": 1}}, "true or false"), ({"digest": {"days": ["funday"]}}, "digest.days")):
+            self.assertIn(msg, self.helios("logwatch-set", json.dumps(bad), ok=False)["error"], bad)
+        # The ExecCondition: exit codes; and a skip outside the schedule sends no note
+        def check(*args):
+            return subprocess.run([sys.executable, CTL, "logwatch-schedule", "--check", *args], env=self.env).returncode
+        today = DAYS_[dt.date.today().weekday()]
+        self.helios("logwatch-set", json.dumps({"schedule": {"enabled": True, "from": "00:00", "to": "23:59", "days": [d for d in DAYS_ if d != today]}}))
+        self.assertEqual(check(), 1)
+        NTFY["posts"] = []
+        r = json.loads(subprocess.run([sys.executable, CTL, "logwatch-report"], capture_output=True, text=True,
+                                      env=dict(self.env, SERVICE_RESULT="exec-condition", EXIT_CODE="exited", EXIT_STATUS="1")).stdout)
+        self.assertEqual((r["sent"], r["reason"]), (False, "outside the schedule"))
+        self.assertEqual(NTFY["posts"], [])
+        self.helios("logwatch-set", json.dumps({"schedule": {"enabled": False}}))
+        self.assertEqual(check(), 0)
+        # The summary: off today unless Run now asked for it
+        self.helios("logwatch-set", json.dumps({"digest": {"days": [d for d in DAYS_ if d != today]}}))
+        self.assertEqual(check("--digest"), 1)
+        write_json(os.path.join(self.state_dir, "worker", "digest-request.json"), {"day": dt.date.today().isoformat()})
+        self.assertEqual(check("--digest"), 0)
+
     def test_triage_still_sends_thinking_off(self):
         # logwatch.sh's triage request: enable_thinking false, JSON schema (unchanged by the summary)
         text = read_file(LOGWATCH_SH)
@@ -4511,6 +4556,7 @@ class LogAi(unittest.TestCase):
 
 
 LLAMA_CPP = load_json(os.path.join(HERE, "..", "pkgs", "llama-cpp.json"))
+DAYS_ = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
 class LogwatchDayTable(LogwatchScript):

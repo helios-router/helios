@@ -962,7 +962,8 @@
           if (lwDl.kind === "link" && !lwUserModels.some(m => m.file === lwDl.file)) lwUserModels.unshift({ ...lwUserModels[lwUserModels.length - 1], file: lwDl.file, name: lwDl.file.replace(/\.gguf$/, ""),
             verified: !!lwDl.verified, verifiedBy: lwDl.verified ? "source" : null, added: T0, bytes: lwDl.bytes }); } }
         const st = JSON.parse(JSON.stringify({ ...LWC.defaults, ...lwState, guard: { ...LWC.defaults.guard, ...(lwState.guard || {}) },
-          warmup: { ...LWC.defaults.warmup, ...(lwState.warmup || {}) }, digest: { ...LWC.defaults.digest, ...(lwState.digest || {}) } }));
+          warmup: { ...LWC.defaults.warmup, ...(lwState.warmup || {}) }, digest: { ...LWC.defaults.digest, ...(lwState.digest || {}) },
+          schedule: { ...LWC.defaults.schedule, ...(lwState.schedule || {}) } }));
         const userModels = lwUserModels.map(m => ({ ...m, fits: m.ramMB <= budget, inUse: st.model === "custom" && st.customPath === `/var/lib/llm/${m.file}` }));
         const preset = LWC.presets[st.model], cur = userModels.find(m => m.inUse);
         return { ok: true, enabled: svcOn("logwatch", svcOver0), settings: st, defaultPrompt: LWC.prompt, site: { backend: "vulkan", model: "/var/lib/llm/model.gguf", remoteUrl: null }, hardware: hw, recommended: "medium",
@@ -984,8 +985,10 @@
         if (d.warmup && d.warmup.count !== undefined && (d.warmup.count < 2 || d.warmup.count > 1000)) return { ok: false, error: "warmup.count must be a whole number from 2 to 1000" };
         if (d.digest && d.digest.time !== undefined && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(d.digest.time)) return { ok: false, error: "digest.time must be HH:MM (24-hour)" };
         if (d.digest && d.digest.maxTokens !== undefined && (d.digest.maxTokens < 300 || d.digest.maxTokens > 4000)) return { ok: false, error: "digest.maxTokens must be a whole number from 300 to 4000" };
+        if (d.schedule && d.schedule.enabled && d.schedule.from === d.schedule.to) return { ok: false, error: "schedule.from and schedule.to must differ" };
+        if ((d.schedule && d.schedule.days && !d.schedule.days.length) || (d.digest && d.digest.days && !d.digest.days.length)) return { ok: false, error: "schedule.days must be a list of days: mon tue wed thu fri sat sun (at least one)" };
         lwState = { ...lwState, ...d, guard: { ...(lwState.guard || {}), ...(d.guard || {}) }, warmup: { ...(lwState.warmup || {}), ...(d.warmup || {}) },
-          digest: { ...(lwState.digest || {}), ...(d.digest || {}) } }; return { ok: true, dirty: true }; }
+          digest: { ...(lwState.digest || {}), ...(d.digest || {}) }, schedule: { ...(lwState.schedule || {}), ...(d.schedule || {}) } }; return { ok: true, dirty: true }; }
       case "logwatch-model-resolve": case "logwatch-model-add": { let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return { ok: false, error: "Expected JSON on stdin" }; }
         const link = (d.link || "").trim();
         if (!link || /\s/.test(link)) return { ok: false, error: "paste one link (plain ASCII, no spaces)" };

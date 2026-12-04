@@ -2500,7 +2500,7 @@ def lw_settings(s):
     for k, v in (s.get("logwatch") or {}).items():
         if k in ("mutes", "disabledMutes"):
             continue           # not settings: see logwatch-mutes
-        if k in ("guard", "warmup", "digest") and isinstance(v, dict):
+        if k in ("guard", "warmup", "digest", "schedule") and isinstance(v, dict):
             d.setdefault(k, {}).update(v)
         else:
             d[k] = v
@@ -2637,8 +2637,10 @@ def cmd_logwatch_set(a):
                 num(k, 256, 262144, v)
         elif k == "digest":
             # Same rules as modules/discovery.nix for the parts that shape the timer
-            if not isinstance(v, dict) or set(v) - {"enabled", "time", "notify", "maxTokens", "thinking"}:
-                fail("digest takes enabled, time, notify, maxTokens and thinking")
+            if not isinstance(v, dict) or set(v) - {"enabled", "time", "days", "notify", "maxTokens", "thinking"}:
+                fail("digest takes enabled, time, days, notify, maxTokens and thinking")
+            if "days" in v:
+                lw_days_check("digest.days", v["days"])
             for bk in ("enabled", "thinking"):
                 if bk in v and not isinstance(v[bk], bool):
                     fail(f"digest.{bk} must be true or false")
@@ -2648,6 +2650,19 @@ def cmd_logwatch_set(a):
                 fail("digest.notify must be photon or off")
             if "maxTokens" in v:
                 num("digest.maxTokens", *LW_DIGEST_RANGES["maxTokens"], v["maxTokens"])
+        elif k == "schedule":
+            # When the regular checks run (helios-ctl logwatch-schedule --check, each run)
+            if not isinstance(v, dict) or set(v) - {"enabled", "from", "to", "days"}:
+                fail("schedule takes enabled, from, to and days")
+            if "enabled" in v and not isinstance(v["enabled"], bool):
+                fail("schedule.enabled must be true or false")
+            for tk in ("from", "to"):
+                if tk in v and not (isinstance(v[tk], str) and LW_DIGEST_TIME_RE.fullmatch(v[tk])):
+                    fail(f"schedule.{tk} must be HH:MM (24-hour)")
+            if "days" in v:
+                lw_days_check("schedule.days", v["days"])
+            if v.get("from") is not None and v.get("from") == v.get("to"):
+                fail("schedule.from and schedule.to must differ")
         elif k in ("keepLoaded", "verdicts", "shadow", "lanMirrors"):
             if not isinstance(v, bool):
                 fail(f"{k} must be true or false")
@@ -2672,7 +2687,7 @@ def cmd_logwatch_set(a):
         s = load_state()
         cur = dict(s.get("logwatch") or {})
         for k, v in d.items():
-            if k in ("guard", "warmup", "digest"):
+            if k in ("guard", "warmup", "digest", "schedule"):
                 cur[k] = {**(cur.get(k) or {}), **v}
             else:
                 cur[k] = v
@@ -3918,7 +3933,7 @@ def cmd_logwatch_model_fetch_link(a):
             os.fchmod(fd, MODEL_MODE)
         finally:
             os.close(fd)
-        os.chmod(side_path, MODEL_MODE)
+        os.chmod(side_path, 0o600)        # the sidecar is helios-ctl's: llama-cpp never reads it
         os.replace(tmp, dest)
         try:
             os.remove(tmp_meta)
@@ -4461,7 +4476,7 @@ def lw_wait_model(url, limit=180):
 def cmd_logwatch_digest(a):
     """Write (and send) the daily summary. --day YYYY-MM-DD, else a "Run now" request
     (today so far), else yesterday. --no-model: only the part code works out."""
-    s = load_state()
+    s = read_json(STATE, {}) or {}       # a router that never saved a setting has no state.json yet
     st = lw_settings(s)
     dg = st.get("digest") or {}
     req = read_json(LW_DIGEST_REQ) or {}
@@ -4562,7 +4577,7 @@ def lw_digest_list(limit=14):
 
 def cmd_logwatch_digests(a):
     """The latest daily summary in full and the 14 before it (Photosphere → Log AI)."""
-    st = lw_settings(load_state())
+    st = lw_settings(read_json(STATE, {}) or {})
     ds = lw_digest_list(15)
     req = read_json(LW_DIGEST_REQ) or None
     units = unit_states(["helios-logwatch-digest.service", "helios-logwatch-digest.timer"])
@@ -4633,6 +4648,45 @@ def lw_digest_tally(digests=None):
             if v in ("useful", "wrong"):
                 t[v] += 1
     return tally
+
+
+def lw_days_check(what, days):
+    if not isinstance(days, list) or not days or len(set(days)) != len(days) or any(x not in DAYS for x in days):
+        fail(f"{what} must be a list of days: mon tue wed thu fri sat sun (at least one)")
+
+
+def lw_in_schedule(sched, when=None):
+    """Is `when` (a datetime, default now) inside the checks' schedule? Off = always.
+    from > to is an overnight window (22:00-06:00); a day counts from its window's start."""
+    sched = sched if isinstance(sched, dict) else {}
+    if not sched.get("enabled"):
+        return True
+    when = when or dt.datetime.now()
+    days = sched.get("days") or DAYS
+    mins = lambda t: int(t[:2]) * 60 + int(t[3:])
+    try:
+        lo, hi = mins(sched.get("from") or "00:00"), mins(sched.get("to") or "00:00")
+    except (TypeError, ValueError):
+        return True                     # a broken setting never stops the checks
+    m = when.hour * 60 + when.minute
+    if lo < hi:
+        return DAYS[when.weekday()] in days and lo <= m < hi
+    if m >= lo:                         # overnight window, the evening part
+        return DAYS[when.weekday()] in days
+    return m < hi and DAYS[(when.weekday() - 1) % 7] in days
+
+
+def cmd_logwatch_schedule(a):
+    """ExecCondition: exit 1 outside the regular checks' schedule (or, --digest, on a day
+    the daily summary is off; a Run now request always goes). Read each run: no Apply."""
+    st = lw_settings(read_json(STATE, {}) or {})
+    if a.digest:
+        ok = bool(read_json(LW_DIGEST_REQ)) or DAYS[dt.datetime.now().weekday()] in ((st.get("digest") or {}).get("days") or DAYS)
+    else:
+        ok = lw_in_schedule(st.get("schedule"))
+    if a.check:
+        sys.exit(0 if ok else 1)
+    out({"ok": True, "inSchedule": ok, "schedule": st.get("schedule"), "digestDays": (st.get("digest") or {}).get("days")})
 
 
 def cmd_logwatch_guard(a):
@@ -4779,6 +4833,11 @@ def cmd_logwatch_report(a):
     pause = read_json(LW_PAUSE) or None
     if not isinstance(pause, dict) or pause.get("until", 0) < now():
         pause = None
+    # Skipped because it's outside the schedule you set: no note (or there'd be one every
+    # few minutes all night)
+    if os.environ.get("SERVICE_RESULT") == "exec-condition" and not lw_in_schedule(lw_settings(read_json(STATE, {}) or {}).get("schedule")):
+        out({"ok": True, "sent": False, "title": None, "reason": "outside the schedule"})
+        return
     # A oneshot that's running is "activating"
     digest = (unit_states(["helios-logwatch-digest.service"]).get("helios-logwatch-digest.service") or {}).get("ActiveState") == "activating"
     title, body = lw_verdict_message(rec, os.environ.get("SERVICE_RESULT"), os.environ.get("EXIT_CODE"),
@@ -9209,7 +9268,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"key-upgrades", "logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "logwatch-model-resolve", "logwatch-model-add", "logwatch-model-fetch-link", "logwatch-hf-token", "logwatch-digest", "logwatch-digests", "logwatch-digest-run", "logwatch-digest-feedback", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
+NO_GIT = {"key-upgrades", "logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-schedule", "logwatch-resume", "logwatch-report", "logwatch-model-resolve", "logwatch-model-add", "logwatch-model-fetch-link", "logwatch-hf-token", "logwatch-digest", "logwatch-digests", "logwatch-digest-run", "logwatch-digest-feedback", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
 
 
 def main():
@@ -9356,6 +9415,10 @@ def main():
     x = sub.add_parser("logwatch-model-remove")
     x.add_argument("file")
     x.set_defaults(fn=cmd_logwatch_model_remove)
+    x = sub.add_parser("logwatch-schedule", help="is it inside the Log AI schedule? --check: exit 1 if not")
+    x.add_argument("--check", action="store_true")
+    x.add_argument("--digest", action="store_true", help="the daily summary's days instead of the checks' hours")
+    x.set_defaults(fn=cmd_logwatch_schedule)
     x = sub.add_parser("logwatch-guard")
     x.add_argument("--check", action="store_true")
     x.set_defaults(fn=cmd_logwatch_guard)

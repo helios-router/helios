@@ -330,9 +330,24 @@ async function checkLogAiDigestAndModels(page) {
   await yours.locator("li").filter({ hasText: "Example-3B-Q4_K_M" }).getByText("checksum matched the source", { exact: true }).waitFor();
   await yours.locator("li").filter({ hasText: "Example-3B-Q4_K_M" }).getByRole("button", { name: "Use", exact: true }).click();
   await yours.locator("li").filter({ hasText: "Example-3B-Q4_K_M" }).getByText("in use", { exact: true }).waitFor();
-  // Daily summary settings: a bad time is refused by the backend
+  // Daily summary settings, and a schedule for the regular checks (a window across midnight is fine)
   const sec = view.locator(".card-section").filter({ has: page.getByRole("heading", { name: "Daily summary", exact: true }) });
   await sec.getByText("Your regular checks pause while it runs", { exact: false }).waitFor();
+  await sec.getByRole("group", { name: "Summary days" }).getByText("Sun", { exact: true }).click();
+  const sched = view.locator(".card-section").filter({ has: page.getByRole("heading", { name: "Schedule and limits", exact: true }) });
+  await sched.getByText("Only check at set times", { exact: true }).click();
+  await sched.getByLabel("Checks from", { exact: true }).fill("23:00");
+  await sched.getByLabel("Checks to", { exact: true }).fill("23:00");
+  await view.getByRole("button", { name: "Save", exact: true }).click();
+  await view.getByText("schedule.from and schedule.to must differ", { exact: true }).waitFor();
+  await sched.getByLabel("Checks to", { exact: true }).fill("07:00");
+  await sched.getByRole("group", { name: "Check days" }).getByText("Sat", { exact: true }).click();
+  await view.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("AI log triage settings saved", { exact: false }).waitFor();
+  const saved = await page.evaluate(() => window.cockpit.spawn(["helios-ctl", "logwatch"]).then(JSON.parse));
+  const s = saved.settings;
+  if (!s.schedule.enabled || s.schedule.from !== "23:00" || s.schedule.to !== "07:00" || s.schedule.days.includes("sat") || s.digest.days.includes("sun"))
+    throw new Error(`schedule not saved: ${JSON.stringify([s.schedule, s.digest.days])}`);
   // Leave no pending changes for the tests after this one
   if (await page.locator("#pending").isHidden()) await page.locator("#head-pending").click();
   await page.locator("#pending-discard").click();

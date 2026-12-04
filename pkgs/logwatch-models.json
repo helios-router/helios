@@ -26,7 +26,8 @@
     "memoryMB": null,
     "guard": {"enabled": true, "cpuPressure": 40, "memoryPressure": 20, "pauseHours": 6},
     "warmup": {"enabled": true, "windowMinutes": 360, "count": 5, "runs": 3, "growth": 3},
-    "digest": {"enabled": true, "time": "10:00", "notify": "photon", "maxTokens": 1500, "thinking": true},
+    "digest": {"enabled": true, "time": "10:00", "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], "notify": "photon", "maxTokens": 1500, "thinking": true},
+    "schedule": {"enabled": false, "from": "07:00", "to": "23:00", "days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
     "digestPrompt": null,
     "lanMirrors": false,
     "customRamMB": null

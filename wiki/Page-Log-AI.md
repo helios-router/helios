@@ -14,7 +14,7 @@ Once a day (10:00 by default, plus up to 20 minutes) Log AI looks at the whole o
 
 On the card: the latest summary, its findings (each pattern id links to the [Mutes](Page-Mutes) page), **Useful** / **Wrong** per finding, **What it looked at**, the 14 days before, and **Run now** (today so far; at most every 10 minutes). Summaries are kept 30 days. The Useful/Wrong tally per model shows on the Mutes page's shadow check, so you can compare a model you added against a preset on your own logs.
 
-Settings (in the AI log triage card, **Daily summary**): on/off, the time (needs Apply), answer length in tokens (300–4000, default 1500), thinking on/off, and where it goes (photon, or only this page). The instructions are in `pkgs/logwatch-models.json` (`digestPrompt`); `logwatch.digestPrompt` in state.json overrides them.
+Settings (in the AI log triage card, **Daily summary**): on/off, the time (needs Apply), the days it runs (Run now works any day), answer length in tokens (300–4000, default 1500), thinking on/off, and where it goes (photon, or only this page). The instructions are in `pkgs/logwatch-models.json` (`digestPrompt`); `logwatch.digestPrompt` in state.json overrides them.
 
 ## AI log triage card
 
@@ -50,6 +50,8 @@ If paused: a warning with the reason and when it resumes, and **Resume now**.
 Apply the change in Photosphere to switch images. The first run with a downloaded model pulls the selected image from GHCR. Later runs reuse that pinned image and the existing model file.
 
 ### Schedule and limits
+
+**Only check at set times**: off (the default), checks run all day. On: only between **From** and **To** (a To earlier than From is a window across midnight, counted on the day it starts) and on the chosen days. Outside the window a check is skipped without a note, nothing is sent (severe lines included: they wait for the first check inside the window), and the journal lines are read then. It's read at each check, so no Apply is needed.
 
 | Field | Default | Range |
 |---|---|---|

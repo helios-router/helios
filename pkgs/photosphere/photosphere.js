@@ -2564,8 +2564,10 @@ function logwatchCard(r, reload) {
     section("Daily summary",
       opt(S.digest, "enabled", "Send a daily summary", "Once a day, Log AI looks at the whole day before for connections a single check can't see: one warning starting right after another, a unit failing at the same hour, one address in several units' lines. Your regular checks pause while it runs."),
       h("div", { class: "inline-fields" },
-        h("label", { class: "field" }, h("span", {}, "At (local time)"), h("input", { type: "time", class: "mono", value: S.digest.time || "04:00", oninput: ev => { S.digest.time = ev.target.value; } }),
+        h("label", { class: "field" }, h("span", {}, "At (local time)"), h("input", { type: "time", class: "mono", value: S.digest.time || "10:00", oninput: ev => { S.digest.time = ev.target.value; } }),
           h("span", { class: "help" }, "Plus up to 20 minutes; changing it needs Apply. Keep it in the daytime: an \u201cact now\u201d only goes to Flare between 08:00 and 22:00.")),
+        h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "On"), dayPicker(S.digest, "days", "Summary days"))),
+      h("div", { class: "inline-fields" },
         h("label", { class: "field" }, h("span", {}, "Answer length (tokens)"), numIn(S.digest, "maxTokens", { min: 300, max: 4000 }), h("span", { class: "help" }, "Thinking and answer together."))),
       opt(S.digest, "thinking", "Let the model think first", "Better at spotting connections, but slow on a small GPU (several minutes). Off: a quicker, plainer summary."),
       h("label", { class: "field" }, h("span", {}, "Send it to"), h("select", { onchange: ev => { S.digest.notify = ev.target.value; } },
@@ -2578,6 +2580,13 @@ function logwatchCard(r, reload) {
         h("label", { class: "field" }, h("span", {}, "CPU threads"), numIn(S, "threads", { min: 1, max: 64 })),
         h("label", { class: "field" }, h("span", {}, "CPU limit (%)"), numIn(S, "cpuPercent", { min: 25, max: 6400 }), h("span", { class: "help" }, "100% = one core.")),
         h("label", { class: "field" }, h("span", {}, "Memory cap (MB)"), numIn(S, "memoryMB", { min: 512, placeholder: chosen ? String(chosen.ramMB) : "auto" }), h("span", { class: "help" }, "Empty = what the model needs."))),
+      opt(S.schedule, "enabled", "Only check at set times", "Off: checks run all day, every day. On: only between these times, on these days. Outside them nothing runs, nothing is sent (not even severe lines: they wait for the first check inside the window), and the lines are read then."),
+      h("div", { class: "inline-fields" },
+        h("label", { class: "field" }, h("span", {}, "From"), h("input", { type: "time", class: "mono", value: S.schedule.from, "aria-label": "Checks from", oninput: ev => { S.schedule.from = ev.target.value; } })),
+        h("label", { class: "field" }, h("span", {}, "To"), h("input", { type: "time", class: "mono", value: S.schedule.to, "aria-label": "Checks to", oninput: ev => { S.schedule.to = ev.target.value; } }),
+          h("span", { class: "help" }, "Later than From for a daytime window; earlier for one across midnight."))),
+      h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "On"), dayPicker(S.schedule, "days", "Check days")),
+      h("p", { class: "muted small" }, "Takes effect from the next check, no Apply needed."),
       opt(S, "keepLoaded", "Keep the model loaded", "Faster checks, but holds its memory all the time. Off: the model loads for each check and is unloaded after."),
       opt(S, "shadow", "Shadow mode", "The model also says, per new warning, whether it would go to Flare or Aurora. Only recorded, to judge it against what you mute (System → Mutes): it never changes where a notification goes. Makes each answer a little longer."),
       opt(S, "verdicts", "Send each run's verdict", "After every check, a short low-priority note on the admin-only Log AI topic (photon by default): what the model made of the new warnings, or why the check was skipped. It never goes to Flare.")),
@@ -2606,6 +2615,10 @@ function logwatchCard(r, reload) {
       h("span", { class: "spacer" }), h("span", { class: "muted small" }, "Switch it off under Services above.")));
 }
 
+// Day chips (Mon–Sun) bound to obj[key], like the reboot window's
+const dayPicker = (obj, key, label) => h("div", { class: "net-grid", role: "group", "aria-label": label }, ...DAY_LABELS.map(([k, l]) => h("label", { class: "net-chip" + (obj[key].includes(k) ? " on" : "") },
+  h("input", { type: "checkbox", checked: obj[key].includes(k), onchange: ev => { const set = new Set(obj[key]); ev.target.checked ? set.add(k) : set.delete(k);
+    obj[key] = DAY_LABELS.map(([d]) => d).filter(d => set.has(d)); ev.target.parentElement.classList.toggle("on", ev.target.checked); } }), l)));
 const THINKING_TEXT = { switch: "can think before answering: HeliOS turns that off for each check and on for the daily summary",
   always: "always thinks before answering (slower checks)", none: "doesn't think first: the daily summary asks it to reason in its answer" };
 const fmtParams = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${Math.round(n / 1e6)}M` : String(n || "?");
