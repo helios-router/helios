@@ -19,11 +19,11 @@ The header shows up to seven tabs. Open one to see its sections in a bar under t
 | Devices | Clients | Hardware |
 | Networks | Networks, Internet & QoS | DNS & filtering |
 | Firewall | Rules, UPnP & Port Forwarding | |
-| Remote access | Remote access | |
+| Remote access | Heliosphere | Admin Tailscale |
 | Insights | Traffic, Activity & history | |
 | System | Notifications, Mutes, Log AI, Updates, Account & sign-in | Printing, Services, Advanced |
 
-Remote access is shown only when the Remote access service is on. The Devices tab has a red number for unnamed devices. The active tab stays highlighted when you open one of its sections.
+Remote access is shown when Heliosphere or the router's Admin Tailscale connection is enabled. The Devices tab has a red number for unnamed devices. The active tab stays highlighted when you open one of its sections.
 
 Old links still work. `#upnp` opens Firewall, UPnP & Port Forwarding, `#firewall/filtering` opens DNS & filtering, and bookmarks such as `#qos`, `#history` and `#printing` open the same pages as before.
 
