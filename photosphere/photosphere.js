@@ -1186,12 +1186,100 @@ function phoneLoginForm(currentUser, reload) {
     err, h("div", { style: "margin-top:10px" }, save));
 }
 
+// Notification history: one tab per topic notify-recent lists (never the sign-in
+// codes), paged on the router. Tab, page size and what's been read stay in this browser.
+const NOTIFY_SIZE_KEY = "photosphere-notify-page-size", NOTIFY_SEEN_KEY = "photosphere-notify-seen";
+const NOTIFY_SIZES = [25, 50, 100];
+const NOTIFY_ABOUT = { flare: "Urgent", aurora: "Information", logwatch: "Log AI's verdict after every check" };
+let notifyTab = "flare";
+const stored = key => { try { return localStorage.getItem(key); } catch (e) { return null; } };
+const store = (key, value) => { try { localStorage.setItem(key, value); } catch (e) { /* storage blocked */ } };
+const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
+
+function notifyHistory(onRetention) {
+  let offset = 0, request = 0;
+  let size = Number(stored(NOTIFY_SIZE_KEY));
+  if (!NOTIFY_SIZES.includes(size)) size = NOTIFY_SIZES[0];
+  let seen = {};
+  try { seen = JSON.parse(stored(NOTIFY_SEEN_KEY)) || {}; } catch (e) { /* damaged: start over */ }
+  const kept = h("span", { class: "muted small" });
+  const tabs = h("div", { class: "segmented notify-tabs", role: "tablist", "aria-label": "Topics" });
+  const about = h("p", { class: "muted small" });
+  const list = h("div", { role: "tabpanel" });
+  const range = h("span", { class: "muted small num", "aria-live": "polite" });
+  const newer = h("button", { class: "btn btn-secondary btn-sm", onclick: () => { offset = Math.max(0, offset - size); load(); } }, "Newer");
+  const older = h("button", { class: "btn btn-secondary btn-sm", onclick: () => { offset += size; load(); } }, "Older");
+  const sizes = h("select", { onchange: () => { size = Number(sizes.value); store(NOTIFY_SIZE_KEY, size); offset = 0; load(); } },
+    NOTIFY_SIZES.map(n => h("option", { value: n, selected: n === size }, n)));
+  const el = card("Recent notifications", kept, tabs, about, list,
+    h("div", { class: "notify-pager" }, h("label", { class: "small" }, "Per page ", sizes), range, h("span", { class: "notify-step" }, newer, older)));
+
+  const draw = r => {
+    offset = r.offset;
+    onRetention(r.retention);
+    kept.textContent = `Last ${r.retention.days} day${r.retention.days === 1 ? "" : "s"}, up to ${r.retention.maxPerTopic} per topic`;
+    // First visit in this browser: nothing counts as unread. The open page is read.
+    for (const t of r.topics) if (!(t.kind in seen) && !t.error) seen[t.kind] = t.latest;
+    const current = r.topics.find(t => t.kind === notifyTab);
+    if (current && !current.error && offset === 0) { seen[current.kind] = current.latest; current.unread = 0; }
+    store(NOTIFY_SEEN_KEY, JSON.stringify(seen));
+    // Redrawing the tabs must not drop keyboard focus
+    const focused = tabs.contains(document.activeElement) ? document.activeElement.dataset.kind : null;
+    tabs.replaceChildren(...r.topics.map(t => h("button", { type: "button", role: "tab", "data-kind": t.kind,
+      "aria-selected": String(t.kind === notifyTab),
+      onclick: () => { if (notifyTab === t.kind) return; notifyTab = t.kind; offset = 0; load(); } },
+      capital(t.topic), t.unread ? h("span", { class: "tab-badge", title: `${t.unread} unread` }, t.unread) : null)));
+    if (focused) tabs.querySelector(`[data-kind="${focused}"]`)?.focus();
+    about.textContent = NOTIFY_ABOUT[notifyTab] || "";
+    list.replaceChildren(current && current.error ? h("div", { class: "empty" }, "Couldn't read this topic. Is the notification server running?")
+      : r.messages.length ? h("ul", { class: "list" }, r.messages.map(m => h("li", {},
+        h("div", { class: "name-cell" },
+          h("div", { class: "primary" }, m.title || "(no title)"),
+          h("div", { class: "secondary", style: "white-space:pre-line" }, m.message.length > 220 ? m.message.slice(0, 220) + "…" : m.message)),
+        h("span", { class: "muted small", style: "white-space:nowrap", title: fmtTime(m.time) }, fmtAgo(m.time)))))
+      : h("div", { class: "empty" }, notifyTab === "logwatch" ? "No verdicts in the history yet." : "Nothing sent yet. Use “Send test” to try it."));
+    range.textContent = r.total ? `${offset + 1}–${offset + r.messages.length} of ${r.total}` : "0 messages";
+    newer.disabled = offset === 0;
+    older.disabled = offset + r.messages.length >= r.total;
+  };
+  const load = () => {
+    const mine = ++request;
+    const args = ["--topic", notifyTab, "--limit", String(size), "--offset", String(offset)];
+    for (const [kind, time] of Object.entries(seen)) if (Number.isInteger(time)) args.push("--seen", `${kind}=${time}`);
+    return api("notify-recent", ...args).then(r => { if (mine === request) draw(r); })
+      .catch(e => { if (mine !== request) return; list.replaceChildren(h("div", { class: "empty" }, "Couldn't load the notifications.")); toast(e.message, true); });
+  };
+  return { el, load, atStart: () => offset === 0 };
+}
+
+// How long the router keeps notifications (state.json, applied like other changes)
+function retentionForm(reload) {
+  const number = (min, max) => h("input", { type: "number", min, max, step: 1, class: "retention-field" });
+  const days = number(1, 90), count = number(25, 5000);
+  const err = hwErr();
+  let edited = false;
+  for (const input of [days, count]) input.addEventListener("input", () => { edited = true; });
+  const el = card("History", null,
+    h("label", { class: "field" }, h("span", {}, "Keep for (days)"), days, h("span", { class: "help" }, "1 to 90. The server deletes older messages.")),
+    h("label", { class: "field" }, h("span", {}, "Messages per topic"), count, h("span", { class: "help" }, "25 to 5000. The newest are listed here; the rest stay on the server until they expire.")),
+    err, h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: () => {
+      err.hidden = true;
+      api("notify-retention-set", JSON.stringify({ days: Number(days.value), maxPerTopic: Number(count.value) }))
+        .then(() => { edited = false; hwSaved("History setting saved", reload); }).catch(e => hwShowErr(err, e));
+    } }, "Save")));
+  return { el, show(r) { if (edited || el.contains(document.activeElement)) return; days.value = r.days; count.value = r.maxPerTopic; } };
+}
+
 function viewSolarWind(root) {
   const host = h("div", { class: "grid g-main" });
   root.append(host);
   let revealed = null;
+  let retention = null, ready = false;
+  const retentionCard = retentionForm(() => recent.load());
+  const recent = notifyHistory(r => { retention = r; retentionCard.show(r); });
   const kindPill = k => h("span", { class: "pill" }, h("i", { class: "swatch", style: `border-radius:50%;background:${k === "flare" ? "var(--bad)" : "var(--primary)"}` }), k);
-  const load = () => Promise.all([api("notify-info"), api("notify-recent").catch(() => ({ messages: [] }))]).then(([info, recent]) => {
+  const load = () => api("notify-info").then(info => {
+    ready = !!info.configured;
     if (!info.enabled) {
       host.replaceChildren(card("Notifications are off", null, h("p", {}, "Set ", h("span", { class: "mono" }, "helios.solarWind.enable = true"), " in site.nix to get push notifications on your phone.")));
       return;
@@ -1200,14 +1288,7 @@ function viewSolarWind(root) {
     const copy = text => h("button", { class: "btn btn-plain btn-sm", onclick: () => navigator.clipboard.writeText(text).then(() => toast("Copied")) }, "Copy");
     const pw = revealed || "••••••••••••";
     host.replaceChildren(
-      h("div", { class: "grid" },
-        card("Recent notifications", h("span", { class: "muted small" }, "Last 72 hours"),
-          recent.messages.length ? h("ul", { class: "list" }, recent.messages.map(m => h("li", {},
-            h("div", { class: "name-cell" },
-              h("div", { class: "primary" }, kindPill(m.kind), m.title || "(no title)"),
-              h("div", { class: "secondary", style: "white-space:pre-line" }, m.message.length > 220 ? m.message.slice(0, 220) + "…" : m.message)),
-            h("span", { class: "muted small", style: "white-space:nowrap" }, fmtAgo(m.time)))))
-            : h("div", { class: "empty" }, "Nothing sent yet. Use “Send test” to try it."))),
+      h("div", { class: "grid" }, recent.el),
       h("div", { class: "grid" },
         card("Notifications", info.configured ? statusEl("ok", "Ready") : statusEl("warn", "Starting up"),
           h("dl", { class: "kv" },
@@ -1215,8 +1296,9 @@ function viewSolarWind(root) {
             h("dt", {}, "Server"), h("dd", { class: "mono" }, info.url || "—"),
             h("dt", {}, "Topics"), h("dd", {}, kindPill("flare"), " ", h("span", { class: "muted small" }, "urgent"), "  ", kindPill("aurora"), " ", h("span", { class: "muted small" }, "info"))),
           h("div", { style: "display:flex;gap:8px;margin-top:14px;flex-wrap:wrap" },
-            h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("notify-test", "flare").then(() => { toast("Flare sent"); setTimeout(load, 800); }).catch(e => toast(e.message, true)) }, "Send test flare"),
-            h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("notify-test", "aurora").then(() => { toast("Aurora sent"); setTimeout(load, 800); }).catch(e => toast(e.message, true)) }, "Send test aurora"))),
+            h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("notify-test", "flare").then(() => { toast("Flare sent"); setTimeout(recent.load, 800); }).catch(e => toast(e.message, true)) }, "Send test flare"),
+            h("button", { class: "btn btn-secondary btn-sm", onclick: () => api("notify-test", "aurora").then(() => { toast("Aurora sent"); setTimeout(recent.load, 800); }).catch(e => toast(e.message, true)) }, "Send test aurora"))),
+        retentionCard.el,
         card("Phone login", null, phoneLoginForm(info.user, load)),
         card("Subscribe on your phone", null,
           h("ol", { style: "margin:0;padding-left:18px;line-height:1.9" },
@@ -1226,17 +1308,21 @@ function viewSolarWind(root) {
             info.topics.admin ? h("li", {}, "On your own phone only, also ", h("span", { class: "mono" }, info.topics.admin),
               ": the passkey sign-in page's one-time codes, and an alert each time someone uses the admin password there. This login can read it, so keep the login to yourself.") : null,
             info.topics.logwatch ? h("li", {}, "Optional, on your own phone: ", h("span", { class: "mono" }, info.topics.logwatch),
-              ": Log AI's verdict after every check, at low priority. Not listed on this page.") : null),
+              ": Log AI's verdict after every check, at low priority.") : null),
           h("dl", { class: "kv", style: "margin-top:12px" },
             h("dt", {}, "Server"), h("dd", { class: "mono" }, info.url || "—", info.url ? copy(info.url) : null),
             h("dt", {}, "Username"), h("dd", { class: "mono" }, info.user || "—"),
             h("dt", {}, "Password"), h("dd", { class: "mono" }, pw,
               revealed ? copy(revealed) : h("button", { class: "btn btn-plain btn-sm", onclick: () => api("notify-info", "--reveal").then(r => { revealed = r.password; load(); }) }, "Show"))),
           info.exposure === "local" ? h("p", { class: "muted small", style: "margin-bottom:0" }, "With exposure = \"local\", phones receive notifications only on your network or over Tailscale. Use \"funnel\" (no domain needed) or \"proxy\" to reach them anywhere.") : null)));
+    if (retention) retentionCard.show(retention);
+    return recent.load();
   }).catch(e => toast(e.message, true));
   load();
-  // Skip the refresh while a login is being typed, so it isn't wiped
-  every(20000, () => [...host.querySelectorAll("input[type=password].login-field")].some(i => i.value) || document.activeElement?.classList.contains("login-field") ? null : load());
+  // Only the newest page refreshes by itself, so older pages don't shift while being
+  // read. Until the server is set up, the whole page does (not while a login is typed).
+  every(20000, () => ready ? (recent.atStart() ? recent.load() : null)
+    : [...host.querySelectorAll("input[type=password].login-field")].some(i => i.value) || document.activeElement?.classList.contains("login-field") ? null : load());
 }
 
 /* ----------------------------------------------------------------- router */
