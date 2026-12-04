@@ -57,6 +57,18 @@ let
   # OpenVPN's own account, fixed uid/gid so host and container agree on who owns crl.pem
   ovpnId = 1194;
   ovpnUser = { isSystemUser = true; uid = ovpnId; group = "heliosphere-ovpn"; };
+  # OpenVPN's control-channel wrapping (helios-ctl hs_tcv2_*). Clients made since tls-crypt-v2
+  # ("tlsCryptV2": true) each have their own key; older ones share tls-crypt.key. The server
+  # takes both at once (it tells them apart per connection) and drops the shared key once no
+  # active client needs it, so an old .ovpn stops working when its last user is upgraded.
+  ovpnActive = builtins.filter (c: !(c.revoked or false)) R.openvpn.clients;
+  ovpnV2 = builtins.any (c: c.tlsCryptV2 or false) ovpnActive;
+  ovpnShared = !ovpnV2 || builtins.any (c: !(c.tlsCryptV2 or false)) ovpnActive;
+  # Hybrid post-quantum key exchange (TLS 1.3, OpenSSL 3.5+): X25519MLKEM768 for clients that
+  # offer it, else X25519; secp256r1 stays for TLS 1.2 clients, whose ECDHE (and P-256
+  # certificate checks) need a curve both ends list. Older OpenSSL doesn't know the group
+  # name and would refuse the whole list, so the line is only there when it can work.
+  ovpnPq = lib.versionAtLeast pkgs.openssl.version "3.5";
   # 3proxy's own account (the NixOS module would use a DynamicUser, which can't read a root file)
   proxyId = 1195;
   proxyUser = { isSystemUser = true; uid = proxyId; group = "heliosphere-proxy"; };
@@ -83,6 +95,7 @@ lib.mkIf (cfg.internal.on "remote") {
     "z ${dir}/openvpn/server/ca.crt 0600 root root -"
     "z ${dir}/openvpn/server/server.crt 0600 root root -"
     "z ${dir}/openvpn/ca/ca.crt 0600 root root -"
+    "z ${dir}/openvpn/server/tls-crypt-v2.key 0600 root root -"
     "z ${dir}/wireguard/public 0600 root root -"
     "d ${dir}/wireguard/psk 0700 root root -"
     "d ${dir}/proxy 0700 heliosphere-proxy heliosphere-proxy -"
@@ -174,9 +187,11 @@ lib.mkIf (cfg.internal.on "remote") {
             cert ${dir}/openvpn/server/server.crt
             key ${dir}/openvpn/server/server.key
             dh none
-            tls-crypt ${dir}/openvpn/server/tls-crypt.key
+            ${lib.optionalString ovpnShared "tls-crypt ${dir}/openvpn/server/tls-crypt.key"}
+            ${lib.optionalString ovpnV2 "tls-crypt-v2 ${dir}/openvpn/server/tls-crypt-v2.key"}
             crl-verify ${dir}/openvpn/server/crl.pem
             tls-version-min 1.2
+            ${lib.optionalString ovpnPq "tls-groups X25519MLKEM768:X25519:secp256r1"}
             data-ciphers AES-256-GCM:CHACHA20-POLY1305
             push "redirect-gateway def1"
             push "dhcp-option DNS ${hostIp}"

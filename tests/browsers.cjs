@@ -131,30 +131,43 @@ async function checkUpdate(page) {
   if (await updates.getByRole("button", { name: "Install update" }).count()) throw new Error("Install update still offered after confirming");
 }
 
-// Key upgrade: Overview offers it for the demo's laptop-1 (made before preshared keys);
-// the wizard makes its new setup, asks that it's added, applies; then nothing is left
+// Key upgrade: Overview offers it for the demo's laptop-1 (WireGuard, made before preshared
+// keys) and tablet-1 (OpenVPN, made before tls-crypt-v2); the wizard makes each new setup
+// (a QR code, then a .ovpn file to import), asks that it's added, applies; then nothing is left
 async function checkKeyUpgrade(page) {
   await page.goto(url + "#devices"); await page.goto(url + "#overview");
   const banner = page.locator("#key-upgrades");
-  await banner.getByText(/Security upgrade for 1 remote device/).waitFor();
+  await banner.getByText(/Security upgrade for 2 remote devices/).waitFor();
   await banner.getByRole("button", { name: "Upgrade devices…" }).click();
   const wiz = page.getByRole("dialog", { name: "Security upgrade for remote devices" });
   await wiz.getByText("What is this about?").waitFor();
+  await wiz.getByText(/OpenVPN:/).waitFor();
   await wiz.getByRole("button", { name: "Start", exact: true }).click();
-  await wiz.getByText("Device 1 of 1").waitFor();
+  await wiz.getByText("Device 1 of 2").waitFor();
   await wiz.getByRole("button", { name: "Make the new setup for laptop-1" }).click();
   await wiz.getByRole("img", { name: /QR code of the new setup for laptop-1/ }).waitFor();
-  const cont = wiz.getByRole("button", { name: "Continue", exact: true });
-  if (await cont.isEnabled()) throw new Error("Continue before the device has its new setup");
+  const next = wiz.getByRole("button", { name: "Next device", exact: true });
+  if (await next.isEnabled()) throw new Error("Next device before laptop-1 has its new setup");
   await wiz.getByLabel(/It's added on laptop-1/).check();
+  await next.click();
+  await wiz.getByText("Device 2 of 2").waitFor();
+  await wiz.getByText(/open the OpenVPN Connect app/).waitFor();
+  await wiz.getByRole("button", { name: "Make the new setup for tablet-1" }).click();
+  await wiz.getByRole("link", { name: "Download tablet-1.ovpn" }).waitFor();
+  if (await wiz.getByRole("img", { name: /QR code/ }).count()) throw new Error("QR code offered for an OpenVPN device");
+  const cont = wiz.getByRole("button", { name: "Continue", exact: true });
+  if (await cont.isEnabled()) throw new Error("Continue before tablet-1 has its new setup");
+  await wiz.getByLabel(/It's added on tablet-1/).check();
   await cont.click();
   await wiz.getByText("Last step: switch over").waitFor();
   await wiz.getByRole("button", { name: "Apply now", exact: true }).click();
   await page.getByRole("button", { name: "Keep changes", exact: true }).click();
   await page.goto(url + "#remote");
-  const row = page.locator("tr").filter({ hasText: "laptop-1" });
-  await row.waitFor();
-  if (await row.getByText("Needs upgrade").count()) throw new Error("laptop-1 still marked after the upgrade");
+  for (const name of ["laptop-1", "tablet-1"]) {
+    const row = page.locator("tr").filter({ hasText: name });
+    await row.waitFor();
+    if (await row.getByText("Needs upgrade").count()) throw new Error(`${name} still marked after the upgrade`);
+  }
   if (await page.locator("#key-upgrades").count()) throw new Error("upgrade banner still shown on Remote access");
 }
 

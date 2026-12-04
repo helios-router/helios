@@ -1,8 +1,17 @@
 #!/bin/sh
-# openvpn --genkey secret FILE (the box may not have openvpn)
-if [ "$1" = "--genkey" ]; then
-  for last; do :; done
-  printf -- '-----BEGIN OpenVPN Static key V1-----\nstubstubstubstub\n-----END OpenVPN Static key V1-----\n' > "$last"
-  exit 0
-fi
-exit 1
+# openvpn --genkey secret FILE / --genkey tls-crypt-v2-server / --tls-crypt-v2 SRV --genkey
+# tls-crypt-v2-client (the v2 keys on stdout, as the real one prints them; the box may not
+# have openvpn). Records argv.
+echo "openvpn $*" >> "${STUB_LOG:-/dev/null}"
+case "$*" in
+  "--genkey secret "*)
+    for last; do :; done
+    printf -- '-----BEGIN OpenVPN Static key V1-----\nstubstubstubstub\n-----END OpenVPN Static key V1-----\n' > "$last" ;;
+  "--genkey tls-crypt-v2-server")
+    printf -- '-----BEGIN OpenVPN tls-crypt-v2 server key-----\nc3R1Yi1zZXJ2ZXIta2V5\n-----END OpenVPN tls-crypt-v2 server key-----\n' ;;
+  "--tls-crypt-v2 "*" --genkey tls-crypt-v2-client")
+    [ -s "$2" ] || { echo "no server key $2" >&2; exit 1; }
+    # a log line around the key, as with a higher --verb
+    printf -- 'Testing client-side key loading...\n-----BEGIN OpenVPN tls-crypt-v2 client key-----\nc3R1Yi1jbGllbnQta2V5LSQkJA==\n-----END OpenVPN tls-crypt-v2 client key-----\n' ;;
+  *) exit 1 ;;
+esac

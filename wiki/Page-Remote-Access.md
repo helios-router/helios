@@ -59,7 +59,7 @@ Shows the server's **public** key (Copy button), or "Not created yet: enable Wir
 
 ### Peers
 
-When some peers were made before HeliOS added preshared keys, a **Security upgrade** banner at the top of the tab opens the same wizard as on the [Overview](Page-Overview#security-upgrade-for-remote-devices).
+When some peers were made before HeliOS added preshared keys (or OpenVPN clients before their own tls-crypt-v2 key), a **Security upgrade** banner at the top of the tab opens the same wizard as on the [Overview](Page-Overview#security-upgrade-for-remote-devices).
 
 Table: Name (with a **Needs upgrade** badge on peers made before HeliOS added preshared keys), Address (10.61.0.x), Last connected ("never" or "3m ago", from the last WireGuard handshake), Down / up (bytes counted by WireGuard since it started).
 
@@ -78,7 +78,11 @@ For devices or networks that only allow OpenVPN. Use TCP on a common port to get
 | Protocol | UDP | UDP or TCP. |
 | Home networks they can reach | none | All internet traffic goes through home; these networks are reachable too. |
 
-Clients: Name and serial, Status (**Connected** / **Not connected** / dash, or a **revoked** badge), and a **Revoke** button. **Add client** asks for a name; the first client also creates the certificate authority (an EC P-256 CA, server certificate and a shared `tls-crypt` key), which can take a moment. You get an inline `.ovpn` file once (download button), including the client's private key. Revoke makes the certificate stop working for good (the revocation list is regenerated at once; the state change applies at Apply).
+Clients: Name and serial (with a **Needs upgrade** badge on clients made before each one got its own tls-crypt-v2 key), Status (**Connected** / **Not connected** / dash, or a **revoked** badge), and **New config** and **Revoke** buttons. **Add client** asks for a name; the first client also creates the certificate authority (an EC P-256 CA, server certificate and server keys), which can take a moment. You get an inline `.ovpn` file once (download button), including the client's private key and its own tls-crypt-v2 key. Revoke makes the certificate stop working for good (the revocation list is regenerated at once; the state change applies at Apply).
+
+- **New config**: a new key, certificate and `.ovpn` file, for a lost or reset device, or to upgrade one marked **Needs upgrade** (the Security upgrade wizard does this for you, with instructions). The old file keeps working until you apply; once the apply is confirmed, its certificate is revoked.
+- Key exchange: clients that support it (OpenVPN 2.6 or OpenVPN Connect built with OpenSSL 3.5 or later) use a hybrid post-quantum key exchange (X25519 with ML-KEM-768); others use X25519 as before. New files also ask the app to use TLS 1.3 whenever it can.
+- Older clients share one `tls-crypt` key. The router keeps accepting it until the last of them is upgraded and applied.
 
 Gotcha: client files embed the host, port and protocol at the time you create them. If you change the port or protocol later, existing files do not follow; revoke and add new clients.
 
@@ -133,7 +137,7 @@ The way out's public address is found by the container asking an external addres
 
 ## Secrets and what is immediate
 
-Stored under `/var/lib/heliosphere/`, never in `state.json` or git: Tailscale state, WireGuard server key and peers' preshared keys, the OpenVPN CA and server files, proxy users, and way-out files. The following happen immediately, not through the pending bar: rotate/import key, uploading or removing way-out files, adding or removing a proxy user. Peer and client lists, ports and modes are pending. Discard does not undo the immediate ones.
+Stored under `/var/lib/heliosphere/`, never in `state.json` or git: Tailscale state, WireGuard server key and peers' preshared keys, the OpenVPN CA and server files (including the tls-crypt-v2 server key), proxy users, and way-out files. The following happen immediately, not through the pending bar: rotate/import key, uploading or removing way-out files, adding or removing a proxy user. Peer and client lists, ports and modes are pending. Discard does not undo the immediate ones.
 
 ## State
 
