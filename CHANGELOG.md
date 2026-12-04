@@ -8,6 +8,9 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Changed
+- Notifications: a long message in the history is no longer cut off for good. It
+  shows its start; click it (or **Show all**) to read the whole message, line breaks
+  and all, and **Show less** to fold it again.
 - Mutes only quiet Flare (and Aurora, for an Ignore mute). Log AI's photon verdict
   now lists what each check muted, by pattern and count, marked "(muted for Flare)",
   instead of only "N lines muted". New muted warnings still go to the model, last and
