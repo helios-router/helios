@@ -14,7 +14,7 @@ Related pages: [Devices](Page-Devices), [Traffic](Page-Traffic), [Hardware](Page
 | --- | --- |
 | Title | `HeliOS on <hostname>`. The browser tab title uses the same text. |
 | Subtitle | `Up <time>`: the router's uptime. |
-| Tabs | Overview, Devices, Networks, Firewall, Remote access (only when that service is on), Insights, System. |
+| Tabs | Overview, Devices, Networks, Firewall, Remote access (when Admin Tailscale or Heliosphere is enabled), Insights, System. |
 | Section bar | Under the tabs, when the tab has more than one section. |
 | Red number on the Devices tab | How many devices have a DHCP lease but are not named yet. Clicking the tab takes you to them. |
 | Pending pill and Apply | "N changes pending" and an Apply button, shown when there are unapplied changes. |
