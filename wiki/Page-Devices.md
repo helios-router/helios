@@ -22,11 +22,11 @@ Above the table, one of three messages appears. They control whether unnamed dev
 
 | State | What you see | What it means |
 | --- | --- | --- |
-| Off (default) | Blue banner "New devices get full access" with a **Restrict unnamed devices...** button. | An unnamed device gets the same access as any named device on its network until you notice it. |
+| Off | Blue banner "New devices get full access" with a **Restrict unnamed devices...** button. | An unnamed device gets the same access as any named device on its network until you notice it. |
 | Waiting | Amber banner "Unnamed-device restriction is waiting". | The setting is on, but it does not start until at least one device on an admin network (such as Trusted) is named. This stops you locking yourself out. |
 | Active | A grey line "Unnamed devices on ... only get filtered internet until you name them" with a **Turn off** link. | Restriction is enforced. |
 
-**Restrict unnamed devices...** opens a dialog that lists the unnamed devices that would be restricted now and warns you to name the device you are using first. Pressing the button runs `helios-ctl restrict-unnamed on`, which is a pending change: it takes effect when you apply. **Turn off** does the same with `off`.
+New USB installations start in **Waiting**. **Restrict unnamed devices...** opens a dialog that lists the unnamed devices that would be restricted now and warns you to name the device you are using first. Pressing the button runs `helios-ctl restrict-unnamed on`, which is a pending change: it takes effect when you apply. **Turn off** does the same with `off`.
 
 What restriction does on the router (after apply):
 
@@ -82,7 +82,7 @@ To help you work out what an unknown device is, HeliOS looks up the maker from t
 
 ### Pause
 
-The Pause button runs `helios-ctl block <mac> on|off`. It adds or removes the device's fixed IP in the firewall's `cutoff` set, which blocks its traffic and kills its open connections. It takes effect at once, **without Apply**, and the change is committed to the router's history straight away (unless other edits are pending, in which case it is saved with the rest). The block survives reboots because paused devices are rebuilt into the firewall from `state.json`.
+The Pause button runs `helios-ctl block <mac> on|off`. It adds or removes the device's fixed IP and hardware address in the firewall's cutoff sets, which blocks its traffic and kills its open connections. It takes effect at once, **without Apply**, and the change is committed to the router's history straight away (if other edits are pending, HeliOS still updates the live firewall and saves the toggle with those pending edits). The block survives reboots because paused devices are rebuilt into the firewall from `state.json`.
 
 Pausing needs a named device (it needs the fixed IP). If the live firewall update fails, a red message says so; the paused flag is still saved.
 

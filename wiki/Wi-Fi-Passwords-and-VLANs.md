@@ -20,7 +20,7 @@ The admin network only gets you as far as the sign-in page. Photosphere still as
 
 ## What the router side needs
 
-Nothing new. The access point's switch port must be **tagged** with every VLAN its passwords use (20, 30 and 40 in the table above). See [Installation → Set up the switch and access points](Installation#set-up-the-switch-and-access-points). On the [Hardware](Page-Hardware) page you can list the access point's Wi-Fi network once per VLAN to keep its checklist accurate.
+Nothing new. The access point's switch port must be **tagged** with every VLAN its passwords use (20, 30 and 40 in the table above). See [wired devices and Wi-Fi](Configuration#wired-devices-and-wi-fi). On the [Hardware](Page-Hardware) page you can list the access point's Wi-Fi network once per VLAN to keep its checklist accurate.
 
 ## Setting it up on the access point
 

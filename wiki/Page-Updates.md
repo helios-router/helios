@@ -15,7 +15,7 @@ Header: **Update available** (yellow), **Up to date** after a check, or nothing 
 | **Check for updates** | Fetches the newest HeliOS in the background (`helios-ctl update-check-start`). Installs nothing. While it runs, the card shows the elapsed time and a live log of what Nix is downloading; it keeps running if you leave the page. If it fails, the card shows the error, with the log under **Show the log**. |
 | **Install update** | Confirms, then installs exactly the revision shown (`helios-ctl update --rev …`) and opens the Updating HeliOS dialog. Disabled while settings changes are pending or an apply is running. |
 
-The dialog works like Apply: the update runs at once, but the router keeps booting the old HeliOS until you press **Keep update**. **Revert now**, or two minutes without a confirm, switches back. See [Updates and Security](Updates-and-Security#how-an-update-is-applied).
+The dialog works like Apply: the update runs at once, but the router keeps booting the old HeliOS until you press **Keep update**. **Revert now**, or two minutes without a confirm, switches back. See [Update and security reference](Update-and-Security-Reference#how-an-update-is-applied).
 
 If `flake.lock` has no `helios` input (a non-flake setup), the card says the router is updated by hand.
 

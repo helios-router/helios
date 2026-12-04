@@ -68,8 +68,9 @@ file by hand, keep the live file's values for those lines.
 
 Private keys, passwords and tokens (Tailscale auth key, WireGuard and OpenVPN keys,
 proxy and notification passwords) live under `/var/lib` and are never in the
-repository. So a backup reveals your network's layout and device names, but no
-credentials.
+repository through Photosphere. A backup still reveals your network's layout and
+device names and contains anything you added to the repository by hand. Keep
+it private.
 
 ### Setting up an off-site copy (private GitHub repository)
 

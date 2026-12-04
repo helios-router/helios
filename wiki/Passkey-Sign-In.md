@@ -41,7 +41,7 @@ browser ──https──▶ Caddy :9090 ──▶ Authelia (the sign-in page, /
 
 * **Off by default.** Without it, Cockpit serves port 9090 itself, exactly as before.
 * **Turning it on** (System → Services → Passkey sign-in, or `helios.gate.enable = true;`) downloads Authelia and Caddy at the next Apply. Cockpit then listens on the router itself only, and Caddy serves 9090.
-* **Nothing changes for sign-in until you finish the setup and press "Require it at sign-in".** Until then Cockpit is reached as before, so turning it on can't lock you out.
+* **Cockpit keeps its existing password and second-factor requirements while you set up passkeys.** Turning on the service changes how port 9090 is served. The additional sign-in step takes effect when you select **Require at sign-in**.
 * **The rescue port** (if you have one) always skips the sign-in page: admin password only. It's recognised by the client's address, which the firewall only accepts on the rescue port.
 * SSH (keys only), `sudo` and the console are not affected.
 
@@ -60,7 +60,7 @@ System → Account & sign-in → **Passkey sign-in** card → **Turn on passkey 
 
 ### 2. A certificate your browsers trust
 
-Browsers only allow passkeys on a page whose certificate they trust. Chrome, Edge and Brave refuse passkeys after you click through a certificate warning, and so do Firefox (since version 140) and, by all accounts, Safari. Pick one:
+Set up a certificate your browser trusts before registering a passkey. Use one of the two options below and check that the sign-in page opens without a certificate warning.
 
 #### A. A name of your own (recommended: nothing to install on any device)
 
@@ -154,7 +154,7 @@ The sign-in page uses the same time limits as Cockpit: 15 minutes idle, 60 minut
 
 1. Open the sign-in page (link in the dialog) and sign in with your admin login name and the admin password.
 2. **Settings** (top right) → **Two-Factor Authentication** → under **WebAuthn Credentials** (Authelia's name for passkeys) → **Add**, and give it a name like "pico-fido".
-3. The sign-in page asks for a **one-time code** to confirm it's you. With [notifications](Notifications) on, it arrives on your phone (the admin-only topic, `corona` by default). Or press **Show latest code** in the Photosphere dialog and type it in. (Authelia would normally e-mail it; on HeliOS it's written to a file on the router, which Photosphere reads and pushes.) Codes last 5 minutes.
+3. The sign-in page asks for a **one-time code** to confirm it's you. With [notifications](Page-Notifications) on, it arrives on your phone (the admin-only topic, `corona` by default). Or press **Show latest code** in the Photosphere dialog and type it in. (Authelia would normally e-mail it; on HeliOS it's written to a file on the router, which Photosphere reads and pushes.) Codes last 5 minutes.
 4. Your browser offers where to save the passkey: this device (Windows Hello, Apple, Google), your password manager (Bitwarden etc. pop up here if they're installed), a phone (scan the QR code), or a security key (plug it in, enter its **PIN**, then **touch** it). Pick one and confirm with your fingerprint, face, PIN or master password.
 5. Press **Done** in Photosphere. The passkey is listed with when it was last used.
 
@@ -172,7 +172,7 @@ Open the sign-in page in a private window → **Sign in with a passkey** → con
 
 ### 7. Require it
 
-**Require it at sign-in** (asks for the admin password). From now on:
+**Require at sign-in** (asks for the admin password). From now on:
 
 * Go to `https://<your sign-in name>:9090`. Other names and addresses redirect there.
 * Sign in with the passkey (one confirmation on your device, password manager or key), then Cockpit asks for the admin password. That's it.
@@ -217,7 +217,7 @@ In order of convenience:
 ## Under the hood
 
 * `modules/gate.nix`: Caddy, Authelia and the switch between certificates. Authelia's rule is `two_factor` for the sign-in name; a passkey that checks its PIN satisfies it on its own (Authelia's `experimental_enable_passkey_uv_two_factors`). Authelia plans to replace that option; HeliOS pins Authelia and its VM test starts it with this setting, so an update that drops it is caught before it reaches a router.
-* Authelia comes from stable nixpkgs unless stable lacks a security fix, then from HeliOS's pinned `nixpkgs-unstable` input (`autheliaSecure` in the module names the oldest release with every advisory fixed). See [Updates and Security](Updates-and-Security).
+* Authelia comes from stable nixpkgs unless stable lacks a security fix, then from HeliOS's pinned `nixpkgs-unstable` input (`autheliaSecure` in the module names the oldest release with every advisory fixed). See [Update and security reference](Update-and-Security-Reference).
 * `pkgs/caddy-dns.nix`: Caddy with the Cloudflare or deSEC DNS plugin, pinned by version and hash.
 * `helios-ctl gate*` commands: what Photosphere calls; see [Development](Development).
 * Files: `/var/lib/authelia-helios/` (Authelia's database, its copy of the password hash, its secrets), `/var/lib/helios-gate/` (the "required" flag, the encrypted DNS token, which certificate config Caddy uses). All root- or service-only.

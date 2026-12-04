@@ -1,170 +1,63 @@
-# Installation
+# Install HeliOS
 
-There are two routes: the installer ISO, which wipes a disk and sets everything up, or adding HeliOS to a NixOS machine you already have. Both end with the same layout: `/etc/nixos` as a git repository holding `site.nix` and `state.json`.
+Follow this guide to put HeliOS on a dedicated computer and open its dashboard from a wired laptop. Get that connection working first, then set up Wi-Fi in the [configuration guide](Configuration).
 
-Keep that repository private. It will hold your MAC addresses, names and keys.
+## What you need
 
-## Before you start
+- A 64-bit Intel or AMD computer that can boot in UEFI mode, with an Ethernet port, a drive you can erase, and a screen and keyboard for setup.
+- A USB drive large enough for the installer image, and another computer with room to store the download and the extracted image. The download is a few gigabytes.
+- A managed switch that supports **802.1Q VLANs**. Its settings let you split the switch into separate networks, each identified by a number.
+- Your internet provider's modem or fiber box (sometimes called an ONT), Ethernet cables, and a computer to manage the router. An Ethernet adapter works for a laptop without an Ethernet port.
+- For Wi-Fi, a separate access point that supports VLANs. You can add it after the wired setup works.
 
-* A small x86-64 box with one NIC for the switch trunk. A second NIC is optional and becomes the rescue port.
-* A managed switch that supports VLANs, and VLAN-aware access points if you use Wi-Fi. HeliOS does not configure them.
-* A modem or ONT. It sits in its own VLAN (default 10) on the switch.
-* Internet during the install is optional: the installer image carries everything for a standard install.
-* Optional: a Tailscale account (or Headscale server), a tagged auth key.
+The standard setup expects your modem or fiber box to give HeliOS an internet address automatically. If your provider requires a broadband username and password (PPPoE), check how your internet equipment handles that before switching routers.
 
-## Route 1: the installer ISO
+Keep your existing router and its settings available until HeliOS is working. You can install without internet and switch over the modem when you're ready to test. If you already run NixOS, see [adding HeliOS to an existing machine](Installation-Reference#add-helios-to-an-existing-nixos-machine).
 
-There is one image, a few GB: build it with `nix build --impure .#installer-iso` in a
-checkout of the repository, or download it from a CI run on `main` (artifact
-`helios-installer-iso`, kept 14 days; pull request runs don't build it).
+## 1. Make the installer USB
 
-It carries complete HeliOS systems for the installer's choices, the tools to adapt
-them to your answers, and the exact HeliOS and nixpkgs sources it was built from, so
-it installs with no network. A router usually has no internet until it's installed.
+1. Sign in to GitHub and open the [HeliOS build runs for the main branch](https://github.com/helios-router/helios/actions/workflows/ci.yml?query=branch%3Amain).
+2. In a recent run, look for a successful **installer ISO** job. Download **helios-installer-iso** from **Artifacts** on the run summary. Downloads expire after 14 days. If no recent run has the download, see [how to build the installer](Installation-Reference#installer-image-and-disk-layout). [GitHub's artifact download guide](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+3. Extract the downloaded archive to get the `.iso` file. Use a USB image writer to write that file to the USB drive. **Writing the image erases the USB drive**, so check that you selected the right drive.
 
-If it does find internet (a cable with DHCP on any port), the installer first asks
-**Download updates during the install?** (default yes):
+## 2. Install on the router computer
 
-* **yes**: `flake.lock` is moved to the newest HeliOS and NixOS (`nix flake update`)
-  and whatever changed since the image was made is downloaded. If fetching the update
-  fails, it falls back to the image's versions.
-* **no**: it installs the versions on the image, downloading only what isn't on it.
+1. Insert the USB drive, turn on the router computer, and choose the USB drive from its startup menu. If it shows a UEFI option for the drive, choose it. Select **Install HeliOS**.
+2. If the installer finds internet, it offers to download updates. A standard install also works offline using the versions on the USB drive.
+3. Pick the destination disk by checking its size and model. You can leave the filesystem at `ext4` and swap at `0`.
+4. Keep the suggested router name `helios`, local domain `home.arpa` and admin name `admin`, or write down your own choices. You can leave the SSH public key blank for browser-based setup.
+5. At the **trunk** prompt, select the router's Ethernet port that will connect to the managed switch. If there are several ports, match the hardware address shown by the installer to the one for that port. Leave the modem's **WAN VLAN** at `10` if you're following the switch settings below.
+6. You can set up optional services later. Choose **no** for Tailscale and Remote access for now if you're setting up a local router. Offline installs can add [passkey sign-in](Passkey-Sign-In) once the router is online.
+7. Review the summary. **Typing the disk name confirms that HeliOS can erase that entire disk.** Back up anything you need from it before confirming.
+8. Set the admin password when prompted. You'll use it to sign in to the dashboard. Remove the USB drive at the reboot prompt, then confirm the reboot.
 
-Log AI and Passkey sign-in need a download, so without internet the installer
-doesn't offer them; turn them on later in Photosphere (System → Services).
+## 3. Set up the switch and access points
 
-Write the image to a USB stick and boot the router from it. The boot menu has two
-entries:
+Use the switch's own setup screen. Start with three switch ports and write down which cable goes into each. Have the modem port settings in place before connecting the modem.
 
-| Entry | What it does |
-|---|---|
-| **Install HeliOS** (default) | Starts the install wizard on the console. Leaving it (Ctrl+C) drops to a shell; `sudo helios-install` starts it again. |
-| **Recovery shell** | A root shell for repairing an installed router; see [Recovery shell](#recovery-shell). |
+| Cable to | Switch port settings |
+| --- | --- |
+| Internet modem or fiber box | **Untagged** VLAN 10 only. Set the port's default VLAN (**PVID**) to 10. |
+| HeliOS router's chosen Ethernet port | **Tagged** VLANs 10, 20, 30, 40, 50 and 99. A port that carries several tagged networks is often called a **trunk**. |
+| Setup laptop | **Untagged** VLAN 20 only. Set its PVID to 20. This is the **Trusted** network. |
 
-Below them are NixOS's usual extras: **Options** (no kernel mode setting, serial
-console, copy to RAM), firmware setup and shutdown.
+**Tagged** means the cable carries a VLAN number with the traffic. **Untagged** is what a device such as your laptop normally sends. The switch's **PVID** tells it which VLAN to use for that incoming untagged traffic. Your switch may call a port for a single untagged network an **access** port. If you picked a different WAN VLAN during installation, use that number in place of 10 on the modem and router switch ports.
 
-The installer asks, in order:
+Keep the modem's VLAN separate from your home devices and the switch's own management interface. Follow the switch manual for saving changes and keeping access to its setup screen.
 
-| Step | Question | Default |
-|---|---|---|
-| Disk | Which disk (shown with size, model, transport) | none |
-| Filesystem | `ext4` or `btrfs` (btrfs gets subvolumes `@`, `@home`, `@nix`, `@log`, zstd compression) | `ext4` |
-| Swap | Swap partition size in GiB | `0` |
-| Name | Router host name (lowercase letters, digits, dashes) | `helios` |
-| Domain | Local DNS domain | `home.arpa` |
-| Admin | Admin login name (not `root`) | `admin` |
-| SSH key | One public key line, or empty | empty |
-| Trunk | The port cabled to the switch trunk, chosen from a list with MAC addresses | none |
-| WAN VLAN | Switch VLAN the modem's port is in | `10` |
-| Software | Tailscale (and an optional Headscale URL, which must start with `https://`), Notifications, Print server, Remote access, Log AI, Passkey sign-in | Tailscale, Notifications and Passkey sign-in yes, others no |
+You can add Wi-Fi after the wired connection works. See [wired devices and Wi-Fi](Configuration#wired-devices-and-wi-fi) for the access point settings.
 
-It then prints a summary. Nothing is written until you type the disk's name to confirm. After that it:
+## 4. Sign in and check the connection
 
-1. wipes the disk and creates an EFI partition (1 GiB), optional swap, and the root filesystem, mounted under `/mnt`;
-2. runs `nixos-generate-config`, then installs `flake.nix`, `site.nix`, `state.json` and `tailnet-policy.hujson` from `templates/` into `/mnt/etc/nixos`, filling in your answers;
-3. makes `/etc/nixos` a git repository with a first commit;
-4. runs `nixos-install` from that flake (no root password is set);
-5. asks you to set the admin user's password, used for `sudo` and for logging in to Cockpit;
-6. offers to reboot (remove the stick first).
+1. Connect the laptop to the Trusted port and let it get a network address automatically. If it's also on another Wi-Fi network, disconnect from that Wi-Fi for this check.
+2. Open `https://helios.home.arpa:9090` in your browser, using the router name and local domain you picked. If the name fails, try `https://10.20.0.1:9090`, the router's default address on Trusted. A new installation can show a certificate warning because the router uses a certificate it issued itself. Confirm you're on your own wired network and at the expected address before accepting it.
+3. Sign in with the admin name and password from the installer. The **Overview** screen should open.
+4. Check the internet status in **Overview**, then open a website from the laptop. If the dashboard opens but the internet is down, check that the modem's port is untagged on the WAN VLAN and that the router's switch port carries that same VLAN tagged. Your modem may need a restart after changing routers.
 
-The installed router follows `github:helios-router/helios` for updates. Unless you chose to download updates, its `flake.lock` starts pinned to the exact HeliOS and nixpkgs versions on the image, and those sources are copied onto the router, so it can rebuild before it ever goes online; `nix flake update` moves it to the latest. The boot loader is systemd-boot.
+If neither dashboard address opens, check both cables, the laptop port's PVID and the router port's tagged VLAN 20. With the defaults, the laptop should get an address starting with `10.20.0.`. If you're using a different router name or network setup, use the address for that setup.
 
-The installer ends by recommending a second factor, and says which: **passkeys are HeliOS's preferred second factor** (any passkey: built into a phone or computer, a password manager like Bitwarden, or a hardware key). Set it up after the first sign-in under Photosphere → System → Account & sign-in (step by step in [Passkey Sign-In](Passkey-Sign-In)); a code from an authenticator app is the fallback.
+You're ready to [configure devices, Wi-Fi and sign-in](Configuration).
 
-### Recovery shell
+## Recovery shell
 
-Boot the installer stick and pick **Recovery shell** to get a root shell (no wizard). From there:
-
-| Command | What it does |
-|---|---|
-| `helios-mount` | Finds the installed system by its partition labels (`nixos`, `ESP`, `swap`) and mounts it at `/mnt`, btrfs subvolumes included |
-| `nixos-enter --root /mnt` | A root shell inside the installed system |
-| `passwd <admin>` (inside) | Reset the admin password |
-| `rm /var/lib/helios/totp/<admin>` (inside) | Turn off the code Cockpit asks for |
-| `helios-ctl gate-off` (inside) | Stop requiring passkey sign-in (the gate) |
-| `nix-env -p /nix/var/nix/profiles/system --rollback && /nix/var/nix/profiles/system/bin/switch-to-configuration boot` (inside) | Make the previous generation the default boot entry |
-
-The systemd-boot menu on the router also lists earlier generations, which is usually the quicker way back from a bad update.
-
-## Route 2: an existing NixOS machine
-
-### With a flake
-
-In `/etc/nixos`:
-
-```
-nix flake init -t github:helios-router/helios
-```
-
-This writes `flake.nix`, `site.nix`, `state.json`, `configuration.nix`, the tailnet policy and the Caddyfile. Then:
-
-1. Edit `site.nix` and fill in every `CHANGE-ME`: `helios.admin.user`, `helios.interfaces.trunkMac`. Find the MAC with `ip link`.
-2. Keep the configuration name in `flake.nix` (`nixosConfigurations.helios` by default) equal to `helios.hostName`. Photosphere runs a plain `nixos-rebuild switch`, which picks the configuration by host name.
-3. Make sure a `hardware-configuration.nix` exists in `/etc/nixos` (the template imports it).
-4. Put the directory under git: `git init && git add -A && git commit -m "HeliOS site"`. Flakes only see tracked files.
-5. `sudo nixos-rebuild switch`.
-
-### Without a flake
-
-```
-cd /etc/nixos
-git clone https://github.com/helios-router/helios
-cp helios/templates/{configuration.nix,site.nix,state.json} .
-$EDITOR site.nix          # fill in every CHANGE-ME
-git init && git add -A && git commit -m "HeliOS site"
-sudo nixos-rebuild switch
-```
-
-`templates/configuration.nix` imports `./hardware-configuration.nix`, `./helios/modules` and `./site.nix`, enables systemd-boot and sets `system.stateVersion = "25.11"`. Check these against your machine. `helios/` is its own git checkout; Photosphere commits only `state.json` and `backups/` in `/etc/nixos`.
-
-## Set up the switch and access points
-
-The router carries every network as a tagged VLAN on one cable. Your switch must match.
-
-| Where | Setting |
-|---|---|
-| Modem's port | Untagged in the WAN VLAN (`helios.interfaces.wanVlan`, default 10). |
-| Router's trunk port | Tagged with every network's VLAN id (defaults: 20, 30, 40, 50, 99) and with the WAN VLAN. |
-| Access points' ports | Tagged with the VLANs their SSIDs use. Map each SSID to a network, or give one SSID a password per network (see [Wi-Fi Passwords and VLANs](Wi-Fi-Passwords-and-VLANs)). |
-| Other ports | Untagged (access) in the VLAN of the network that device belongs on. |
-
-Use [Page-Hardware](Page-Hardware) to describe your switch and access points; HeliOS writes a per-device checklist you follow in the device's own web page. The VLAN ids must match the ones on the [Networks](Page-Networks) page.
-
-Optional extras:
-
-* **Rescue port.** Set `helios.interfaces.rescueMac` to a spare NIC. It gets `192.168.255.1/24` (change with `rescueAddress`), and is the only place SSH password login is allowed. Plug in a laptop at `192.168.255.2` if the trunk or switch ever fails.
-* **Extra router ports.** If the router has more NICs or a switch chip, map them on the Hardware page as access ports, trunks or the WAN port. The trunk NIC and ports join a VLAN-aware bridge, `lan0`.
-
-## First boot
-
-1. **AdGuard Home.** The default instance starts automatically on port 3000. Its login is in the root-only file `/var/lib/helios/adguard-default.json`. In **Networks → DNS tiers**, create a tier using its own AdGuard container or a public DNS provider, assign it to a network, then apply. The Family, Kids, and Strict presets start dedicated instances when assigned. See [Filtering](Page-Filtering).
-2. **Tailscale.** First the policy, then the key. The router treats Tailscale like an admin network, and a new tailnet's default policy lets every device in. In the admin console, open **Access controls → JSON editor** and apply `templates/tailnet-policy.hujson` (also in `/etc/nixos`). Its header walks through it: replace a fresh tailnet's default policy, or merge into an existing one; replace the example emails; and save. Its built-in tests refuse a policy that would let non-admins reach the router. Then make a tagged auth key and paste it into the Tailscale card on Photosphere's Overview (or put it in `/var/lib/tailscale/authkey` yourself). The router advertises `tag:helios`, the Remote access container `tag:heliosphere`.
-3. **Photosphere.** From a device on an admin network (Trusted or Mgmt by default), open `https://<host>.<domain>:9090` or `https://<admin gateway>:9090`. Log in as your admin user. The HeliOS Overview opens by default. HeliOS pages do not need Cockpit's "Administrative access" switch while you are signed in. Sign-ins end after 15 minutes idle or 60 minutes in total. See [Header and navigation](Page-Header-and-Navigation).
-4. **Name your devices** on the [Devices](Page-Devices) page. Unnamed devices on Trusted, Family and Mgmt are limited to filtered internet once at least one device on an admin network is named.
-5. **Notifications.** Open [Notifications](Page-Notifications) and follow "Subscribe on your phone" in the ntfy app.
-6. Optional: set QoS speeds ([Internet & QoS](Page-QoS)), review [Firewall](Page-Firewall) and [UPnP](Page-UPnP).
-
-If you use the `funnel` or `proxy` exposure for notifications, or Remote access, see [Configuration](Configuration) for the options and the tailnet policy template for the matching rules.
-
-On an existing installation, remove any explicit native `services.adguardhome.enable` or `services.printing.enable` settings from your site configuration before upgrading. HeliOS starts those daemons through Podman.
-
-## Headscale
-
-To use your own control server instead of Tailscale's, set in `site.nix`:
-
-```
-helios.tailscale.loginServer = "https://headscale.example.com";
-```
-
-* The value must start with `https://`. It applies to the router and to the Remote access container.
-* `helios.solarWind.exposure = "funnel"` needs Tailscale's own servers, so the build fails with a Headscale server; use `local` or `proxy`.
-* The installer asks for this URL when you enable Tailscale.
-* `templates/tailnet-policy.hujson` is written for Tailscale's policy format. Check which of its parts your server supports, and keep the tags `helios.tailscale.tag` and `helios.heliosphere.tag` allowed for your auth keys.
-
-## What to check afterwards
-
-* [Overview](Page-Overview): internet online, services all running.
-* Reach the router by SSH from an admin network and by the rescue port if you set one.
-* Run an apply once ([How It Works](How-It-Works)) and confirm it, so you know the confirm-or-rollback flow before you need it.
-* Back up the `/etc/nixos` repository somewhere private. The nightly backup pushes to a git remote if one is configured there.
+The installer USB also has a **Recovery shell** menu entry. See [recovery commands](Installation-Reference#recovery-shell) to reset a password or repair an installed system.

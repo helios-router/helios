@@ -2,7 +2,7 @@
 
 The Mutes page (System tab, next to Notifications) lists every rule that keeps a log line from alerting: the ones HeliOS ships and your own, in one table. A Log AI notification's **Mute** button opens it with that warning filled in. Mutes apply from Log AI's next check (every 10 minutes by default); there is nothing to Apply.
 
-Related pages: [Notifications](Page-Notifications) (the topics, and what sends what), [Log AI](Page-Log-AI) (AI log triage settings: warm-up and shadow mode), [Configuration](Configuration#mute-regexes) (the regex rules).
+Related pages: [Notifications](Page-Notifications) (the topics, and what sends what), [Log AI](Page-Log-AI) (AI log triage settings: warm-up and shadow mode), [Configuration reference](Configuration-Reference#mute-regexes) (the regex rules).
 
 ## How Log AI decides
 
@@ -37,7 +37,7 @@ Only when you came from a Mute button: each warning from that notification, what
 | Message | A regex that may match anywhere in the message. Numbers are `#`. Keep the part that names the problem. |
 | Drop it / Send to Aurora instead | The action. |
 | Why | Optional, one line. |
-| Mute… | Asks to confirm, then saves. Refused, with the reason, if the regex breaks [the rules](Configuration#mute-regexes), matches every line of a unit, or would hide a line that always alerts. |
+| Mute… | Asks to confirm, then saves. Refused, with the reason, if the regex breaks [the rules](Configuration-Reference#mute-regexes), matches every line of a unit, or would hide a line that always alerts. |
 
 ### All mutes
 

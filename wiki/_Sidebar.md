@@ -1,33 +1,41 @@
-**HeliOS**
+**Set up HeliOS**
 
 * [Home](Home)
-* [How It Works](How-It-Works)
-* [Configuration](Configuration)
-* [Installation](Installation)
-* [Passkey Sign-In](Passkey-Sign-In)
-* [Wi-Fi Passwords and VLANs](Wi-Fi-Passwords-and-VLANs)
-* [Updates and Security](Updates-and-Security)
-* [Development](Development)
+* [Install HeliOS](Installation)
+* [Configure your router](Configuration)
+* [Updates and security](Updates-and-Security)
 
-**Photosphere (web UI)**
+**Photosphere dashboard**
 
-* [Header and Navigation](Page-Header-and-Navigation)
+* [Photosphere guide](Photosphere)
+* [Header and navigation](Page-Header-and-Navigation)
 * [Overview](Page-Overview)
-* [Hardware](Page-Hardware)
 * [Devices](Page-Devices)
+* [Hardware & drivers](Page-Hardware)
 * [Networks](Page-Networks)
-* [Firewall](Page-Firewall)
 * [DNS & filtering](Page-Filtering)
+* [Internet & QoS](Page-QoS)
+* [Firewall rules](Page-Firewall)
+* [UPnP & Port Forwarding](Page-UPnP)
+* [Remote access](Page-Remote-Access)
 * [Traffic](Page-Traffic)
+* [Activity & history](Page-History)
 * [Notifications](Page-Notifications)
 * [Mutes](Page-Mutes)
 * [Log AI](Page-Log-AI)
 * [Updates](Page-Updates)
 * [Account & sign-in](Page-Account)
-* [Services](Page-Services)
-* [Remote Access](Page-Remote-Access)
-* [Internet & QoS](Page-QoS)
-* [UPnP & Port Forwarding](Page-UPnP)
+* [Passkey sign-in](Passkey-Sign-In)
 * [Printing](Page-Printing)
-* [Activity & history](Page-History)
+* [Services](Page-Services)
 * [Advanced](Page-Advanced)
+
+**Components and technical reference**
+
+* [Heliosphere remote access](Heliosphere)
+* [Wi-Fi passwords and VLANs](Wi-Fi-Passwords-and-VLANs)
+* [How HeliOS works](How-It-Works)
+* [Installation and recovery reference](Installation-Reference)
+* [Configuration reference](Configuration-Reference)
+* [Update and security reference](Update-and-Security-Reference)
+* [Development](Development)

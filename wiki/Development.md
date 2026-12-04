@@ -16,7 +16,7 @@
 
 ## Architecture in one paragraph
 
-Nix modules read `config.helios` (from `site.nix`) and the parsed `state.json`. `options.nix` resolves networks and service switches into `config.helios.internal`, which every module shares, and writes `/etc/helios/config.json`. `helios-ctl.py` is a single Python file (standard library plus `bcrypt` for ntfy password hashes) that reads that JSON and `state.json`, and prints JSON. Photosphere is plain JavaScript that calls `helios-ctl` through Cockpit's `cockpit.spawn` with superuser rights. See [How It Works](How-It-Works).
+Nix modules read `config.helios` (from `site.nix`) and the parsed `state.json`. `options.nix` resolves networks and service switches into `config.helios.internal`, which every module shares, and writes `/etc/helios/config.json`. `helios-ctl.py` is a single Python file (standard library plus `bcrypt` for ntfy password hashes) that reads that JSON and `state.json`, and prints JSON. Photosphere is plain JavaScript. It calls the `helios-admin` session helper through `cockpit.spawn` and can fall back to Cockpit's superuser channel. See [How It Works](How-It-Works).
 
 ## Running the tests
 
@@ -150,5 +150,5 @@ HeliOS is public; your router is not. Nothing household-specific belongs in `mod
 * `python3 tests/test_helios_ctl.py` passes and ShellCheck is clean.
 * `nix flake check` passes.
 * For UI changes, the demo renders every page, in light and dark themes and at phone width.
-* Sensitive paths (see [Updates and Security](Updates-and-Security)) will get extra review; say in the description why they change.
+* Sensitive paths (see [Update and security reference](Update-and-Security-Reference)) will get extra review; say in the description why they change.
 * Add or update tests and, if behaviour changes, the relevant wiki page.
