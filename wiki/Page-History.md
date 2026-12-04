@@ -57,8 +57,6 @@ Config backup runs automatically every night at about 03:17 (with up to 10 minut
 
 What a backup does: it copies the settings for each AdGuard Home instance into `backups/adguard` in the configuration repository and commits it. If the repository has a git remote, it then pushes the current branch there, which also sends all your earlier change entries.
 
-The same backup button exists on [Advanced](Page-Advanced).
-
 ### What a backup contains
 
 The whole `/etc/nixos` repository: `site.nix` (admin user name, SSH *public* keys, MAC

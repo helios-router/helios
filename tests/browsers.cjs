@@ -21,7 +21,7 @@ const CATEGORIES = {
   firewall: [],
   remote: [],
   traffic: ["history"],
-  notifications: ["mutes", "printing", "advanced"],
+  notifications: ["mutes", "logai", "updates", "account", "printing", "services", "advanced"],
 };
 const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "notifications"];
 // Phones: the bottom bar has the first four; the rest are under More
@@ -33,7 +33,7 @@ async function checkPasskeyName(page) {
   await page.goto(url + "#notifications");
   const advanced = page.locator('#category-mode button[data-mode="advanced"]');
   if (await advanced.getAttribute("aria-pressed") !== "true") await advanced.click();
-  await page.goto(url + "#advanced");
+  await page.goto(url + "#account");
   const card = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Passkey sign-in", exact: true }) });
   const turnOn = card.getByRole("button", { name: "Turn on passkey sign-in", exact: true });
   await card.waitFor();
@@ -69,11 +69,10 @@ async function checkPasskeyName(page) {
   await card.getByText("Certificate for gate.example.com", { exact: true }).waitFor();
 }
 
-// HeliOS updates (Advanced): check → read the changelog → install → confirm window → keep
+// HeliOS updates (System → Updates, no Advanced mode needed): check → read the
+// changelog → install → confirm window → keep
 async function checkUpdate(page) {
-  await page.goto(url + "#advanced");
-  const mode = page.locator('#category-mode button[data-mode="advanced"]');
-  if (await mode.getAttribute("aria-pressed") !== "true") await mode.click();
+  await page.goto(url + "#updates");
   const updates = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "HeliOS updates", exact: true }) });
   await updates.getByText("Never", { exact: true }).waitFor();
   await updates.getByRole("button", { name: "Check for updates", exact: true }).click();
@@ -92,6 +91,39 @@ async function checkUpdate(page) {
   await applying.waitFor({ state: "detached" });
   await updates.getByText("Up to date", { exact: true }).waitFor();
   if (await updates.getByRole("button", { name: "Install update" }).count()) throw new Error("Install update still offered after confirming");
+}
+
+// Overview's Updates card: check there, install through the same confirm dialog
+// (cancelled here; checkUpdate takes it through), and reach the full page
+async function checkOverviewUpdates(page) {
+  await page.goto(url + "#devices");
+  await page.goto(url + "#overview");
+  const box = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Updates", exact: true }) });
+  await box.getByText("Running", { exact: true }).waitFor();
+  await box.getByRole("button", { name: "Check for updates", exact: true }).click();
+  await box.getByRole("button", { name: "Install update", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: /^Install HeliOS 9d3b7a1/ });
+  await dialog.getByText(/two minutes to confirm/).waitFor();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await box.getByRole("link", { name: /What's new/ }).click();
+  await page.waitForURL(current => current.hash === "#updates");
+  await page.getByRole("heading", { name: "Maintenance", exact: true }).waitFor();
+  // The mock keeps its state across navigation: reload for a router that never checked
+  await page.reload();
+}
+
+// Each moved card is on its new page and gone from Advanced
+async function checkMovedCards(page) {
+  const places = { updates: ["HeliOS updates", "Maintenance"], account: ["Admin account", "Passkey sign-in"],
+    services: ["Services", "Podman"], hardware: ["Drivers", "Security scan"], advanced: ["System"] };
+  for (const [tab, titles] of Object.entries(places)) {
+    await page.goto(`${url}#${tab}`);
+    for (const name of titles) await page.locator("#view").getByRole("heading", { name, exact: true }).waitFor();
+  }
+  if (await page.locator("#view > div .card").count() !== 1) throw new Error("Advanced has more than the System card");
+  // Log AI: off offers to turn it on, on shows the settings
+  await page.goto(url + "#logai");
+  await page.locator("#view").getByRole("heading", { name: "AI log triage", exact: true }).waitFor();
 }
 
 // A backend restart under the page (problem "terminated"/"disconnected"): no uncaught
@@ -579,9 +611,9 @@ async function run(engine, size) {
     if (await page.locator("#adv-btn").count()) fail("the gear button is back; Basic/Advanced lives in the section bar");
     await mode("basic").click();
     await page.waitForURL(current => current.hash === "#notifications");
-    // Basic: System shows only Notifications and Mutes (the advanced pages are hidden)
+    // Basic: System hides only the advanced pages
     const sysNav = page.getByRole("navigation", { name: "System sections" });
-    await sysNav.getByRole("link", { name: "Mutes", exact: true }).waitFor();
+    for (const name of ["Mutes", "Log AI", "Updates", "Account & sign-in"]) await sysNav.getByRole("link", { name, exact: true }).waitFor();
     await sysNav.getByRole("link", { name: "Printing", exact: true }).waitFor({ state: "detached" });
     if (await mode("basic").getAttribute("aria-pressed") !== "true" || await mode("advanced").getAttribute("aria-pressed") !== "false")
       fail("switching to Basic left the switch out of sync");
@@ -612,6 +644,8 @@ async function run(engine, size) {
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   await checkNotifyTopics(page).catch(error => fail(`notification topics: ${error.message}`));
   await checkNotifyHistory(page).catch(error => fail(`notification history: ${error.message}`));
+  await checkMovedCards(page).catch(error => fail(`moved cards: ${error.message}`));
+  await checkOverviewUpdates(page).catch(error => fail(`overview updates card: ${error.message}`));
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
   await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));

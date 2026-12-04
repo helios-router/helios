@@ -2,7 +2,7 @@
 
 The Mutes page (System tab, next to Notifications) lists every rule that keeps a log line from alerting: the ones HeliOS ships and your own, in one table. A Log AI notification's **Mute** button opens it with that warning filled in. Mutes apply from Log AI's next check (every 10 minutes by default); there is nothing to Apply.
 
-Related pages: [Notifications](Page-Notifications) (the topics, and what sends what), [Advanced](Page-Advanced) (AI log triage settings: warm-up and shadow mode), [Configuration](Configuration#mute-regexes) (the regex rules).
+Related pages: [Notifications](Page-Notifications) (the topics, and what sends what), [Log AI](Page-Log-AI) (AI log triage settings: warm-up and shadow mode), [Configuration](Configuration#mute-regexes) (the regex rules).
 
 ## How Log AI decides
 
@@ -15,7 +15,7 @@ Each warning in the journal is a line `unit: message`, with every number shown a
 
 ### Warm-up
 
-A new warning that would alert (the model rates it high, or step 3) goes to **Aurora** first, as "new log warning", saying what will send it to Flare: "Goes to Flare if it comes back: 5 times or in 3 checks within 6h." It goes to **Flare** ("recurring log warning", high priority) when, within the window (6 hours), it has shown up 5 times, or in 3 separate checks, or a check had 3 times as many of it as the one before. A warning that's already 5 times in its first check goes to Flare at once. After it has been to Flare it doesn't alert again until it's 7 days old. The numbers, and warm-up itself, are in Advanced → AI log triage → Warm-up.
+A new warning that would alert (the model rates it high, or step 3) goes to **Aurora** first, as "new log warning", saying what will send it to Flare: "Goes to Flare if it comes back: 5 times or in 3 checks within 6h." It goes to **Flare** ("recurring log warning", high priority) when, within the window (6 hours), it has shown up 5 times, or in 3 separate checks, or a check had 3 times as many of it as the one before. A warning that's already 5 times in its first check goes to Flare at once. After it has been to Flare it doesn't alert again until it's 7 days old. The numbers, and warm-up itself, are in System → Log AI → Warm-up.
 
 ## The Mute button
 
@@ -61,7 +61,7 @@ Warnings that went to Flare or Aurora, or are warming up, in the last 7 days, ne
 
 ### Log AI shadow check
 
-Shadow mode (on by default; Advanced → AI log triage) asks the model, in the same call it already makes each check, whether each new warning should go to Flare or Aurora, with a short reason. That answer is only recorded (`/var/lib/logwatch/worker/shadow.jsonl`, the last 5000): the rules, mutes and warm-up still decide where every notification goes. The card compares its answers with what happened, per warning:
+Shadow mode (on by default; System → Log AI) asks the model, in the same call it already makes each check, whether each new warning should go to Flare or Aurora, with a short reason. That answer is only recorded (`/var/lib/logwatch/worker/shadow.jsonl`, the last 5000): the rules, mutes and warm-up still decide where every notification goes. The card compares its answers with what happened, per warning:
 
 | Number | Meaning |
 | --- | --- |

@@ -1,7 +1,7 @@
 # Airlock: the one controlled way in.
 # Admin access: your user, SSH (keys only; password only on the physical rescue port).
 # Cockpit sign-in: password, plus a one-time code once two-factor sign-in is on
-# (Photosphere → Advanced → Admin account). The code's secret lives in
+# (Photosphere → System → Account & sign-in). The code's secret lives in
 # /var/lib/helios/totp/<user>, root-only; deleting that file turns it off
 # again (from SSH, the console or the installer's recovery shell).
 { config, lib, pkgs, ... }:

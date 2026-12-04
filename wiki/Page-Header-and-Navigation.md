@@ -21,7 +21,7 @@ The header shows up to seven tabs. Open one to see its sections in a bar under t
 | Firewall | Rules, UPnP & Port Forwarding | |
 | Remote access | Remote access | |
 | Insights | Traffic, Activity & history | |
-| System | Notifications | Printing, Advanced |
+| System | Notifications, Mutes, Log AI, Updates, Account & sign-in | Printing, Services, Advanced |
 
 Remote access is shown only when the Remote access service is on. The Devices tab has a red number for unnamed devices. The active tab stays highlighted when you open one of its sections.
 
@@ -80,7 +80,7 @@ What it does **not** cover:
 - Pausing and resuming a device is committed right away when nothing else is pending. If other edits are already pending, the pause is part of them instead.
 - Discard only reverts the settings file. Secret files that were written immediately are not undone.
 
-Some pages (Remote access, Advanced, Printing) say "apply to activate" in their notices: that is this bar.
+Some pages (Remote access, Services, Printing) say "apply to activate" in their notices: that is this bar.
 
 ## Apply dialog
 
@@ -106,7 +106,7 @@ Most updates take effect when you apply. A new kernel, kernel modules or boot im
 - **Overview banner** (Overview only): when a reboot is waiting, a blue banner says "Reboot to finish an update", names the running and installed kernel, and shows either "It reboots by itself *Sun 04:00*" (if a reboot window is set) or "Everything else is already updated." Buttons: **Reboot now**, and **Schedule...** (only shown when no window is set; opens Advanced).
 - **Reboot now** asks for confirmation ("Everything on your network loses internet for a minute or two"). It is refused while an apply is running or waiting for confirmation.
 - **Notification**: once a day HeliOS checks, and sends one notification per new kernel ("Reboot needed") through [Notifications](Page-Notifications), if that service is on.
-- The schedule itself lives on the Advanced tab: see [Advanced](Page-Advanced), "Maintenance".
+- The schedule itself lives on System > Updates: see [Updates](Page-Updates), "Maintenance".
 
 ## Messages ("toasts")
 

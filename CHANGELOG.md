@@ -7,6 +7,15 @@ track `main` through the flake, and the commit hash is the version.
 
 ## [Unreleased]
 
+### Changed
+- Photosphere: the crowded System → Advanced page is split up. New pages under
+  System: **Updates** (with the reboot window) and **Account & sign-in**, both
+  without Advanced mode; **Log AI**, next to Mutes; and **Services** (with
+  Containers), in Advanced mode. Drivers and the security scan moved to Hardware
+  & drivers. Advanced keeps the system details and tool links.
+- Photosphere: Overview has an **Updates** card: running version, whether an
+  update is available, and Check and Install.
+
 ### Security
 - Passkey sign-in: once required, Cockpit's own password login works again. The
   gate (Authelia) read Cockpit's `Authorization: Basic` header as a failed

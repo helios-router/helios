@@ -158,7 +158,7 @@ in
       enable = mkOption {
         type = types.bool;
         default = false;
-        description = "Sign-in gate (Authelia + Caddy) in front of Cockpit: passkeys (preferred) or a code as the second factor. Usually switched on in Photosphere → Advanced → Services.";
+        description = "Sign-in gate (Authelia + Caddy) in front of Cockpit: passkeys (preferred) or a code as the second factor. Usually switched on in Photosphere → System → Services.";
       };
       domain = mkOption {
         type = types.nullOr (types.strMatching gateDomainRegex);
@@ -170,12 +170,12 @@ in
           yourname.dedyn.io names). The router gets a Let's Encrypt certificate for it (through a DNS
           record, so nothing is exposed), and browsers trust it without installing the
           router's own certificate. The router answers this name on your networks.
-          Set the provider's API token in Photosphere → Advanced (Passkey sign-in); it
+          Set the provider's API token in Photosphere → System → Account & sign-in (Passkey sign-in); it
           stays on the router, never in git. Until a certificate is issued, and if renewal keeps
           failing, the router's own certificate is used. Passkeys are tied to this name:
           changing it means registering them again.
 
-          Usually set in Photosphere → Advanced → Passkey sign-in (state.json "gate").
+          Usually set in Photosphere → System → Account & sign-in (state.json "gate").
           Set here, it wins over Photosphere, which then shows it read-only.
           null = Photosphere's setting, else <hostName>.<domain>.
         '';

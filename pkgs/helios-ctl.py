@@ -2419,7 +2419,7 @@ def cmd_recover(a):
             notify("flare", f"{_unit_label(unit)} is still down",
                    f"{unit} has been down since {dt.datetime.fromtimestamp(rec['failedAt']).strftime('%H:%M %d %b')}"
                    + (f" and {len(rec['attempts'])} restarts didn't fix it." if restartable else ". It needs a person to look at it.")
-                   + " Check Advanced → Services or the logs.\n\n" + _journal_tail(unit, 10), priority="urgent", tags="rotating_light")
+                   + " Check System → Services or the logs.\n\n" + _journal_tail(unit, 10), priority="urgent", tags="rotating_light")
             rec["escalated"] = True
             done["escalated"].append(unit)
         st[unit] = rec
@@ -6970,7 +6970,7 @@ GATE_USER = "authelia-helios"
 
 def gate_on():
     if not GATE.get("enabled"):
-        fail("Passkey sign-in is off: turn it on under Advanced → Services and apply first")
+        fail("Passkey sign-in is off: turn it on under System → Services and apply first")
 
 
 def gate_synced():
@@ -7188,7 +7188,7 @@ def gate_code_message(n, mode, host):
     if n["code"] and mode == "code":
         return title, f"One-time code: {n['code']}\n(valid 5 minutes, for adding a passkey or code)\n\n{warn}"
     if n["code"]:
-        return title, f"A one-time code was asked for. Read it in Photosphere → Advanced → Passkey sign-in (Show latest code).\n\n{warn}"
+        return title, f"A one-time code was asked for. Read it in Photosphere → System → Account & sign-in → Passkey sign-in (Show latest code).\n\n{warn}"
     return f"HeliOS ({host}): sign-in page", f"{n['subject'] or 'A notification from the sign-in page'}.\n\n{warn}"
 
 

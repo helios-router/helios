@@ -132,7 +132,7 @@ Roles and flags live in `pkgs/networks.json`. A new flag needs an entry in `acce
 
 ### A Photosphere page
 
-Add a tab link in `index.html`, a `view<Name>(root)` function in `photosphere.js`, and register it in the `VIEWS` table. Pages talk to the backend only through `api("<command>", ...)`. Advanced pages go in `ADV_TABS`. Extend `tests/mock/base1/cockpit.js` so the demo and browser tests render the page.
+Add a tab link in `index.html`, a `view<Name>(root)` function in `photosphere.js`, and register it in the `VIEWS` table. Pages talk to the backend only through `api("<command>", ...)`. Sub-pages go in `CHILD_PAGES` (`advanced: true` hides one outside Advanced mode). Extend `tests/mock/base1/cockpit.js` so the demo and browser tests render the page.
 
 ## Keeping the public and private split
 
