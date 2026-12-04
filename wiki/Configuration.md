@@ -160,6 +160,7 @@ Top-level keys. All are optional except where noted; missing keys take the defau
 | `upnp` | UPnP / NAT-PMP settings. |
 | `dnsTiers` | DNS Profile definitions. Each has a resolver and can include filtering settings for AdGuard. |
 | `maintenance` | Reboot window. |
+| `notifications` | How much notification history is kept. |
 | `logwatch` | AI log triage settings. |
 | `drivers` | Built-in driver switches and settings. |
 | `hardware` | The router's ports, switches, access points and UPSes. |
@@ -238,6 +239,10 @@ Each profile: `name` (id), `label`, `desc`, and the switches below. Devices and 
 ### maintenance
 
 `rebootWindow`: `{ "enabled": false, "days": ["sun"], "time": "04:00" }`. Reboots only inside the window, only when an update needs it.
+
+### notifications
+
+`retention`: `{ "days": 7, "maxPerTopic": 1000 }`. `days` (1 to 90) is how long the notification server keeps a message (ntfy's `cache-duration`). `maxPerTopic` (25 to 5000) is the most Photosphere lists per topic; the server has no count limit. Set in Photosphere (Notifications, History).
 
 ### logwatch
 

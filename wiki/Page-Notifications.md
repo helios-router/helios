@@ -13,7 +13,7 @@ Messages go to one of these topics. Subscribe to flare and aurora on your phone;
 | Flare | `flare` | Urgent things: a service that stopped or stays down, critical log events, new serious security findings, UPS trouble. Sent at high priority. |
 | Aurora | `aurora` | Information: internet is back, a service recovered, a reboot is needed or about to happen, AI log summaries, a finished security scan, normal UPS events. Sent at default priority. |
 | Corona | `corona` | Admin only: the passkey sign-in page's one-time codes, and an alert each time someone asks for one (which means the admin password was used). Sent at high priority. Subscribe on your own phone only; it isn't listed on this page. |
-| Photon | `photon` | Admin only, optional: Log AI's own verdict after every check ("nothing unusual", "3 new patterns: sshd noisy, likely harmless"), or one line when a check was skipped (busy-router pause, model not downloaded yet) or failed. Sent at low priority, so the phone doesn't ping. Same access as corona; not listed on this page. Turn it off under Advanced → AI log triage → "Send each run's verdict". |
+| Photon | `photon` | Admin only, optional: Log AI's own verdict after every check ("nothing unusual", "3 new patterns: sshd noisy, likely harmless"), or one line when a check was skipped (busy-router pause, model not downloaded yet) or failed. Sent at low priority, so the phone doesn't ping. Same access as corona; listed on its own tab here. Turn it off under Advanced → AI log triage → "Send each run's verdict". |
 
 The topic names can be changed in the site configuration (`helios.solarWind.topics`). The page shows the real names.
 
@@ -25,10 +25,26 @@ If notifications are switched off in the site configuration, the tab shows one c
 
 ### Recent notifications
 
-The messages from the last 72 hours, newest first, up to 40, from both topics. Each row has a coloured pill (red flare, blue aurora), a title, the message (shortened after 220 characters) and how long ago it was sent. If there are none: "Nothing sent yet. Use Send test to try it."
+The history, one tab per topic: **Flare**, **Aurora** and **Photon** (the tabs carry the configured topic names). Each lists that topic's messages, newest first: a title, the message (shortened after 220 characters) and how long ago it was sent (hover for the date). Corona is never listed, because it carries sign-in codes.
 
-The server only keeps messages for 72 hours.
+| Control | What it does |
+| --- | --- |
+| Tabs | Switch topic. A number on a tab is how many messages arrived there since you last had it open, counted per browser. Nothing counts as unread on your first visit. |
+| Per page | 25, 50 or 100. Remembered in this browser. |
+| Newer / Older | Move through the pages. The router sends one page at a time. |
 
+The newest page refreshes every 20 seconds. Older pages stay still while you read them.
+
+### History
+
+How long notifications are kept. The default is 7 days and 1000 messages per topic. **Save** adds a pending change; Apply it as usual (the notification server restarts).
+
+| Field | Meaning |
+| --- | --- |
+| Keep for (days) | 1 to 90. The notification server deletes older messages, and the page stops showing them as soon as you save. |
+| Messages per topic | 25 to 5000. The page lists at most this many per topic, the newest ones. The server has no count limit, so older ones stay on it until they expire. |
+
+The server stamps each message's expiry when it arrives. A longer age applies to messages sent after you apply it. A shorter one hides older messages from the page at once, but the server removes already stored messages at their original expiry.
 
 ### Notifications
 
@@ -51,7 +67,7 @@ The phone gets its own read-only login. A first login named `phone` with a rando
 | Confirm password | Must match. |
 | Save | Saves the login straight away (not a pending change) and restarts the notification server. The old phone login stops working. The password is sent to the router on its input stream, not in a command line. |
 
-The password is stored hashed for the server, and also kept in plain text in a root-only file on the router (`/var/lib/helios/solarwind-phone.json`) so **Show** can display it later. This tab refreshes every 20 seconds but pauses while you type in the login form.
+The password is stored hashed for the server, and also kept in plain text in a root-only file on the router (`/var/lib/helios/solarwind-phone.json`) so **Show** can display it later. The page's refresh leaves this form alone.
 
 ### Subscribe on your phone
 
@@ -104,10 +120,10 @@ Log AI warnings can be muted, and new ones warm up on Aurora before they reach F
 
 ## Under the hood
 
-- Page: `viewSolarWind` (`pkgs/photosphere/photosphere.js:1053`), login form `phoneLoginForm` (`:1030`).
-- Backend: `cmd_notify_info` (`pkgs/helios-ctl.py:2546`, with `--reveal` for the password), `cmd_notify_test` (`:2554`), `cmd_notify_recent` (`:2563`), `cmd_notify_credentials` (`:2497`), `sw_setup` (`:2459`), the sender `notify` (`:2425`).
-- Callers of `notify`: `cmd_uplink_check` (`:2599`), `cmd_unit_failed` / `cmd_recover` (`:1187`, `:1204`), reboot commands (`:1130-1170`), `cmd_ups_forward` (`:3254`), `cmd_vulnix_report` (`:3300`), and `pkgs/logwatch.sh`.
+- Page: `viewSolarWind`, with `notifyHistory`, `retentionForm` and `phoneLoginForm` (`pkgs/photosphere/photosphere.js`).
+- Backend (`pkgs/helios-ctl.py`): `cmd_notify_info` (`--reveal` for the password), `cmd_notify_test`, `cmd_notify_recent` (`--topic`, `--limit`, `--offset`, `--seen`; reads ntfy with the phone login, which can already read every topic), `cmd_notify_retention_set`, `cmd_notify_credentials`, `sw_setup`, the sender `notify`.
+- Callers of `notify`: `cmd_uplink_check`, `cmd_unit_failed` / `cmd_recover`, the reboot commands, `cmd_ups_forward`, `cmd_vulnix_report`, and `pkgs/logwatch.sh`.
 - Router side: `modules/solar-wind.nix` (ntfy server, setup unit, Tailscale Funnel), site options in `modules/options.nix` (`helios.solarWind.*`), the Log AI unit in `modules/discovery.nix`.
 - Log AI's rules: severe and watch lists, built-in mutes and the checks' probe lines in `pkgs/logwatch-mutes.json`; the checks in `pkgs/helios-ctl.py` (`lw_regex_problem`, `lw_mute_problem`) and again, for a rebuild, in `pkgs/logwatch-mutes.nix`; both are tested against `tests/fixtures/logwatch-mute-cases.json`. The run itself: `pkgs/logwatch.sh` with `pkgs/logwatch.awk` (mute matching and warm-up). Warm-up state is in `/var/lib/logwatch/worker/seen.tsv`, mute hits in `mute-hits.tsv` there.
 - Mutes page: see [Mutes](Page-Mutes#under-the-hood).
-- State is not in `state.json`: tokens and logins live in `/var/lib/helios`. Mutes, warm-up and shadow mode settings are in `state.json` (`logwatch`).
+- Tokens and logins are not in `state.json`: they live in `/var/lib/helios`. The history limits (`notifications`), and the mutes, warm-up and shadow mode settings (`logwatch`), are in `state.json`. The messages themselves are in ntfy's cache (`/var/lib/ntfy-sh`).

@@ -172,7 +172,12 @@ track `main` through the flake, and the commit hash is the version.
 - Hubble: a hardware-agnostic watchdog with a softdog fallback.
 
 ### Changed
-
+- Notifications page: the history has one tab each for Flare, Aurora and Photon
+  with unread counts, and is paged (25, 50 or 100 per page, remembered in the
+  browser). The sign-in codes topic is still never listed.
+- Notification history is now kept for 7 days (was 72 hours), up to 1000 messages
+  per topic. Both limits are set on the Notifications page (History) and take
+  effect with Apply.
 - Log AI warms up new warnings. A warning it hasn't seen before, that would have
   gone to Flare, now goes to Aurora first ("new log warning") and to Flare only if
   it comes back: 5 times or in 3 checks within 6 hours, or a check with 3 times the

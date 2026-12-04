@@ -138,6 +138,49 @@ async function checkNotifyTopics(page) {
   await sub.getByText(/Log AI's verdict after every check/).waitFor();
 }
 
+// Notification history: topic tabs, pages, the page size kept in the browser, retention
+async function checkNotifyHistory(page) {
+  await page.goto(url + "#notifications");
+  const section = name => page.locator("#view section").filter({ has: page.getByRole("heading", { name, exact: true }) });
+  const card = section("Recent notifications");
+  const tab = name => card.getByRole("tab", { name: new RegExp(`^${name}`) });
+  const range = text => card.getByText(text, { exact: true }).waitFor();
+  await tab("Flare").waitFor();
+  if (await card.getByRole("tab").count() !== 3) throw new Error("expected the Flare, Aurora and Photon tabs");
+  await range("1–2 of 2");
+  await tab("Aurora").click();
+  await range("1–25 of 124");
+  await card.getByText("Test from helios", { exact: true }).waitFor();
+  const newer = card.getByRole("button", { name: "Newer", exact: true }), older = card.getByRole("button", { name: "Older", exact: true });
+  if (!await newer.isDisabled()) throw new Error("Newer is offered on the newest page");
+  await older.click();
+  await range("26–50 of 124");
+  if (await card.getByText("Test from helios", { exact: true }).count()) throw new Error("page 2 repeats the newest message");
+  await newer.click();
+  await range("1–25 of 124");
+  await card.getByLabel("Per page").selectOption("100");
+  await range("1–100 of 124");
+  await older.click();
+  await range("101–124 of 124");
+  if (!await older.isDisabled()) throw new Error("Older is offered on the last page");
+  await tab("Photon").click();
+  await range("1–60 of 60");
+  await page.reload();
+  await tab("Aurora").click();
+  await range("1–100 of 124");
+  if (await card.getByLabel("Per page").inputValue() !== "100") throw new Error("the page size was forgotten");
+  await card.getByLabel("Per page").selectOption("25");
+  const history = section("History");
+  await history.getByLabel("Keep for (days)").fill("0");
+  await history.getByRole("button", { name: "Save", exact: true }).click();
+  await history.getByText(/days must be a whole number/).waitFor();
+  await history.getByLabel("Keep for (days)").fill("2");
+  await history.getByLabel("Messages per topic").fill("30");
+  await history.getByRole("button", { name: "Save", exact: true }).click();
+  await card.getByText("Last 2 days, up to 30 per topic", { exact: true }).waitFor();
+  await range("1–25 of 30");
+}
+
 async function checkFirewall(page, size) {
   const button = name => page.getByRole("button", { name, exact: true });
   const heading = name => page.getByRole("heading", { name, exact: true });
@@ -568,6 +611,7 @@ async function run(engine, size) {
     await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
   await checkNotifyTopics(page).catch(error => fail(`notification topics: ${error.message}`));
+  await checkNotifyHistory(page).catch(error => fail(`notification history: ${error.message}`));
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
   await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));

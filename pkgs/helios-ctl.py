@@ -373,6 +373,9 @@ def describe_change(old, new):
     if old.get("maintenance") != new.get("maintenance"):
         w = maint_settings(new)["rebootWindow"]
         msgs.append(f"Reboot window: {', '.join(w['days'])} {w['time']}" if w["enabled"] else "Reboot window off")
+    if old.get("notifications") != new.get("notifications"):
+        r = sw_retention(new)
+        msgs.append(f"Notification history: {r['days']} days, {r['maxPerTopic']} per topic")
     lw_old, lw_new = old.get("logwatch") or {}, new.get("logwatch") or {}
     settings = lambda lw: {k: v for k, v in lw.items() if k not in ("mutes", "disabledMutes")}
     if settings(lw_old) != settings(lw_new):
@@ -4825,33 +4828,111 @@ def cmd_notify_test(a):
     out({"ok": True})
 
 
-def cmd_notify_recent(a):
-    phone = read_json(SW_PHONE, {}) or {}
-    topics = SW.get("topics") or {}
-    if not phone or not topics:
-        out({"ok": True, "messages": []})
-        return
-    auth = base64.b64encode(f"{phone['user']}:{phone['password']}".encode()).decode()
+# How much notification history is kept (state.json "notifications".retention).
+# The age limit is ntfy's cache-duration (modules/solar-wind.nix reads and checks the
+# same keys); ntfy has no per-topic count limit, so that one bounds what is listed.
+SW_RETENTION = {"days": 7, "maxPerTopic": 1000}
+SW_RETENTION_BOUNDS = {"days": (1, 90), "maxPerTopic": (25, 5000)}
+SW_PAGE_DEFAULT, SW_PAGE_MAX = 40, 200
+
+
+def sw_retention_ok(key, value):
+    lo, hi = SW_RETENTION_BOUNDS[key]
+    return type(value) is int and lo <= value <= hi
+
+
+def sw_retention(s):
+    r = ((s or {}).get("notifications") or {}).get("retention") or {}
+    return {k: r[k] if sw_retention_ok(k, r.get(k)) else d for k, d in SW_RETENTION.items()}
+
+
+def cmd_notify_retention_set(a):
+    d = parse_json_arg(a.json)
+    if not isinstance(d, dict) or not d or set(d) - set(SW_RETENTION):
+        fail("expected {days, maxPerTopic}")
+    for k, v in d.items():
+        if not sw_retention_ok(k, v):
+            lo, hi = SW_RETENTION_BOUNDS[k]
+            fail(f"{k} must be a whole number from {lo} to {hi}")
+    with Lock():
+        s = load_state()
+        r = {**sw_retention(s), **d}
+        s["notifications"] = {**(s.get("notifications") or {}), "retention": r}
+        save_state(s)
+    out({"ok": True, "retention": r, "dirty": True})
+
+
+def sw_listed_topics():
+    """kind -> topic name for the topics Photosphere lists. Never the admin topic
+    (one-time sign-in codes), even if another kind is configured with its name."""
+    topics = sw_topics()
+    codes = topics.get("admin") or SW_DEFAULT_TOPICS["admin"]
+    return {k: t for k, t in topics.items() if k != "admin" and t != codes}
+
+
+def sw_poll(topic, auth, retention):
+    """A topic's cached messages, newest first, within the retention limits."""
+    since = f"{retention['days'] * 24}h"
+    req = urllib.request.Request(f"{SW.get('url')}/{urllib.parse.quote(topic)}/json?poll=1&since={since}")
+    req.add_header("Authorization", "Basic " + auth)
     msgs = []
-    for kind, topic in topics.items():
-        if kind in SW_ADMIN_KINDS:
-            continue   # sign-in codes, Log AI verdicts: on the admin's phone only, not listed here
-        req = urllib.request.Request(f"{SW.get('url')}/{urllib.parse.quote(topic)}/json?poll=1&since=72h")
-        req.add_header("Authorization", "Basic " + auth)
-        try:
-            with urllib.request.urlopen(req, timeout=10) as r:
-                for line in r.read().decode().splitlines():
-                    try:
-                        m = json.loads(line)
-                    except ValueError:
-                        continue
-                    if m.get("event") == "message":
-                        msgs.append({"kind": kind, "time": m.get("time"), "title": m.get("title") or "",
-                                     "message": m.get("message") or "", "priority": m.get("priority", 3)})
-        except Exception:  # noqa: BLE001
-            continue
+    with urllib.request.urlopen(req, timeout=10) as r:
+        for line in r.read().decode().splitlines():
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if m.get("event") == "message":
+                msgs.append({"time": m.get("time"), "title": m.get("title") or "",
+                             "message": m.get("message") or "", "priority": m.get("priority", 3)})
+    msgs.reverse()   # ntfy lists oldest first: keeps equal timestamps newest first
     msgs.sort(key=lambda m: m["time"] or 0, reverse=True)
-    out({"ok": True, "messages": msgs[:40]})
+    return msgs[:retention["maxPerTopic"]]
+
+
+def cmd_notify_recent(a):
+    """One page of the notification history, newest first: one topic (--topic) or all
+    listed ones. Reads with the phone login, which can already read every topic."""
+    listed = sw_listed_topics()
+    want = None
+    if a.topic:
+        want = a.topic if a.topic in listed else next((k for k, t in listed.items() if t == a.topic), None)
+        if not want:
+            fail("topic: one of " + ", ".join(listed.values()))
+    if not 1 <= a.limit <= SW_PAGE_MAX:
+        fail(f"limit must be from 1 to {SW_PAGE_MAX}")
+    if a.offset < 0:
+        fail("offset must be 0 or more")
+    seen = {}
+    for item in a.seen or []:
+        k, _, v = item.partition("=")
+        if not re.match(r"^[0-9]{1,12}\Z", v):
+            fail("seen must look like flare=1700000000")
+        seen[k] = int(v)
+    retention = sw_retention(read_json(STATE, {}))
+    phone = read_json(SW_PHONE, {}) or {}
+    auth = base64.b64encode(f"{phone.get('user')}:{phone.get('password')}".encode()).decode()
+    topics, msgs = [], []
+    for kind, topic in listed.items():
+        found, error = [], False
+        if phone:
+            try:
+                found = sw_poll(topic, auth, retention)
+            except Exception:  # noqa: BLE001
+                error = True
+        topics.append({"kind": kind, "topic": topic, "total": len(found), "error": error,
+                       "latest": (found[0]["time"] or 0) if found else 0,
+                       "unread": sum((m["time"] or 0) > seen[kind] for m in found) if kind in seen else 0})
+        if want in (None, kind):
+            msgs += [{"kind": kind, **m} for m in found]
+    msgs.sort(key=lambda m: m["time"] or 0, reverse=True)
+    offset = a.offset
+    if msgs and offset >= len(msgs):   # past the end (history expired meanwhile): last page
+        offset = (len(msgs) - 1) // a.limit * a.limit
+    elif not msgs:
+        offset = 0
+    out({"ok": True, "topics": topics, "topic": want, "total": len(msgs), "offset": offset, "limit": a.limit,
+         "retention": retention, "messages": msgs[offset:offset + a.limit]})
 
 
 def fmt_dur(sec):
@@ -7594,7 +7675,15 @@ def main():
     x = sub.add_parser("notify-test")
     x.add_argument("kind", choices=["flare", "aurora"])
     x.set_defaults(fn=cmd_notify_test)
-    sub.add_parser("notify-recent").set_defaults(fn=cmd_notify_recent)
+    x = sub.add_parser("notify-recent")
+    x.add_argument("--topic", help="one topic (flare, aurora, logwatch, or its configured name)")
+    x.add_argument("--limit", type=int, default=SW_PAGE_DEFAULT, help="messages per page (1-200)")
+    x.add_argument("--offset", type=int, default=0, help="messages to skip, newest first")
+    x.add_argument("--seen", action="append", help="kind=epoch: count newer messages as unread")
+    x.set_defaults(fn=cmd_notify_recent)
+    x = sub.add_parser("notify-retention-set")
+    x.add_argument("json", help='{"days": 1-90, "maxPerTopic": 25-5000}')
+    x.set_defaults(fn=cmd_notify_retention_set)
     sub.add_parser("detect").set_defaults(fn=cmd_detect)
     sub.add_parser("hardware").set_defaults(fn=cmd_hardware)
     x = sub.add_parser("driver-set")
