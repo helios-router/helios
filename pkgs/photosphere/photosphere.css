@@ -572,3 +572,8 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .notify-pager label { margin-right: auto; }
 .notify-step { display: inline-flex; gap: 8px; margin-left: auto; }
 .retention-field { width: 9em; }
+/* Notification history: whole messages on demand */
+.notify-list .name-cell { min-width: 0; }
+.notify-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.notify-text.notify-long { cursor: pointer; }
+.notify-more { padding-left: 0; }

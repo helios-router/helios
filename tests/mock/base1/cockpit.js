@@ -576,6 +576,9 @@
     flare: [
       note(3600 * 3, "helios: critical log events", "kernel: heliopause-trap: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=22", 5),
       note(86400 * 2, "helios: critical log events", "r8152 2-1:1.0 trunk0: USB disconnect, device number 3", 5),
+      note(86400 * 3, "helios: recurring log warning", ["The family DNS filter keeps failing to reach its upstream resolver; lookups from that network may be slow.", "",
+        ...[...Array(9)].map((_, i) => `adguardhome-family.service: #/#/# #:#:#.# [error] dnsproxy: upstream https://dns${i}.example.com/dns-query failed to exchange ;example.org. IN A err="i/o timeout"  (${5 + i} times in 3 checks)`),
+        "kea-dhcp#-server.service: Failed to start Kea <b>DHCPv#</b> Server.  (3 times in 3 checks)"].join("\n"), 4),
     ],
     aurora: [
       note(600, "Test from helios", "This is a test aurora notification from HeliOS."),
