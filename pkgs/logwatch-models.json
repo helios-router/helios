@@ -26,7 +26,7 @@
     "memoryMB": null,
     "guard": {"enabled": true, "cpuPressure": 40, "memoryPressure": 20, "pauseHours": 6},
     "warmup": {"enabled": true, "windowMinutes": 360, "count": 5, "runs": 3, "growth": 3},
-    "digest": {"enabled": true, "time": "04:00", "notify": "photon", "maxTokens": 1500, "thinking": true},
+    "digest": {"enabled": true, "time": "10:00", "notify": "photon", "maxTokens": 1500, "thinking": true},
     "digestPrompt": null,
     "lanMirrors": false,
     "customRamMB": null

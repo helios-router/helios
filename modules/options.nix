@@ -312,8 +312,8 @@ in
           description = "The daily summary: once a day, Log AI looks at the whole day before for connections. null: Photosphere's setting (default on).";
         };
         time = mkOption {
-          type = types.nullOr (types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]"); default = null; example = "04:00";
-          description = "When the daily summary runs (local time, plus up to 20 minutes). null: Photosphere's setting (default 04:00).";
+          type = types.nullOr (types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]"); default = null; example = "10:00";
+          description = "When the daily summary runs (local time, plus up to 20 minutes). null: Photosphere's setting (default 10:00). Keep it in the daytime: an \"act now\" summary also goes to Flare, but only between 08:00 and 22:00.";
         };
       };
       fetch = {

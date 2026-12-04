@@ -179,7 +179,7 @@ in
     with subtest("Log AI: the daily summary runs on its timer and pauses the checks"):
         # Its timer: a quiet hour, spread out, caught up after downtime
         timer = router.succeed("systemctl cat helios-logwatch-digest.timer")
-        assert "OnCalendar=*-*-* 04:00:00" in timer and "RandomizedDelaySec=" in timer and "Persistent=true" in timer, timer
+        assert "OnCalendar=*-*-* 10:00:00" in timer and "RandomizedDelaySec=" in timer and "Persistent=true" in timer, timer
         # Regular checks are skipped while it runs (ExecCondition), and it waits for them
         router.succeed("systemctl cat logwatch.service | grep -q 'helios-logwatch-digest.service'")
         # A day table like the one each check keeps (no model here: the code's part goes out)

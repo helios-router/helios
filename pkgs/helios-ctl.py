@@ -3981,7 +3981,7 @@ def cmd_logwatch_model_use(a):
 
 
 # ------------------------------------------------------- Log AI: the daily summary
-# Once a day (helios-logwatch-digest.timer, default 04:00), one look at the whole of the
+# Once a day (helios-logwatch-digest.timer, default 10:00), one look at the whole of the
 # day before. Code does most of the pattern-finding over the per-day table logwatch.sh
 # keeps (worker/days/<day>.tsv): new patterns, spikes against the last week, one pattern
 # starting right after another, one address in several units' lines, everything in one
@@ -4003,6 +4003,8 @@ LW_DIGEST_RANGES = {"maxTokens": (300, 4000)}
 LW_DIGEST_TIME_RE = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 LW_COOC_MINUTES = 20                # "started right after": an onset within this many minutes of another's
 LW_SPIKE = 3                        # a spike: this many times the 7-day median (and at least 5 lines)
+LW_DIGEST_FLARE_HOURS = (8, 22)     # an "act now" also goes to Flare only from 08:00 to 22:00 local:
+                                    # a catch-up after a night reboot, or a night-time setting, never wakes anyone
 
 
 def lw_day_rows(day):
@@ -4531,7 +4533,13 @@ def cmd_logwatch_digest(a):
     sent, tried = [], []
     if dg.get("notify", "photon") != "off" and not a.quiet:
         title, body = lw_digest_message(dig, host)
-        tried = ["logwatch"] + (["flare"] if (dig["model"] or {}).get("verdict") == "act now" else [])
+        act_now = (dig["model"] or {}).get("verdict") == "act now"
+        lo, hi = LW_DIGEST_FLARE_HOURS
+        hour = int(os.environ["HELIOS_LW_HOUR"]) if os.environ.get("HELIOS_LW_HOUR", "").isdigit() else dt.datetime.now().hour  # tests
+        daytime = lo <= hour < hi
+        if act_now and not daytime:
+            body += f"\nNot sent to Flare: it's outside {lo:02d}:00-{hi:02d}:00."
+        tried = ["logwatch"] + (["flare"] if act_now and daytime else [])
         for kind in tried:
             if notify(kind, title, body, priority="high" if kind == "flare" else "low", tags="rotating_light" if kind == "flare" else "sunrise"):
                 sent.append(kind)

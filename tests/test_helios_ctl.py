@@ -4429,13 +4429,24 @@ class LogAi(unittest.TestCase):
         r = self.helios("logwatch-digests")
         self.assertEqual((r["latest"]["day"], r["latest"]["feedback"]), (day, {"0": "useful"}))
 
-    def test_digest_act_now_goes_to_flare_too(self):
+    def test_digest_act_now_goes_to_flare_only_by_day(self):
         self.digest_setup()
-        ModelSite.llm = [("", json.dumps({"verdict": "act now", "findings": [{"what": "x", "evidence": ["P1"], "cause": "y", "action": "z", "confidence": "high"}]}), "stop")]
+        act = ("", json.dumps({"verdict": "act now", "findings": [{"what": "x", "evidence": ["P1"], "cause": "y", "action": "z", "confidence": "high"}]}), "stop")
+        ModelSite.llm = [act]
         NTFY["posts"] = []
+        self.env["HELIOS_LW_HOUR"] = "14"
         r = self.helios("logwatch-digest")
         self.assertEqual(r["sent"], ["logwatch", "flare"])
         self.assertEqual(NTFY["posts"][-1]["priority"], "high")
+        # At night (a catch-up after a reboot, or a night-time setting): the Log AI topic only
+        ModelSite.llm = [act]
+        NTFY["posts"] = []
+        self.env["HELIOS_LW_HOUR"] = "3"
+        r = self.helios("logwatch-digest")
+        self.assertEqual(r["sent"], ["logwatch"])
+        self.assertEqual([p["topic"] for p in NTFY["posts"]], ["photon"])
+        self.assertIn("Not sent to Flare: it's outside 08:00-22:00.", NTFY["posts"][-1]["body"])
+        self.assertEqual(self.helios("logwatch")["settings"]["digest"]["time"], "10:00")    # a daytime default
 
     def test_digest_runaway_and_bad_answers_fall_back(self):
         day = self.digest_setup()

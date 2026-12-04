@@ -228,7 +228,7 @@ lib.mkMerge [
   # helios-ctl only accepts these; this catches a hand-edited state.json
   assertions = [{
     assertion = digestTimeOk;
-    message = "state.json logwatch.digest.time must be HH:MM (24-hour), like 04:00";
+    message = "state.json logwatch.digest.time must be HH:MM (24-hour), like 10:00";
   } {
     assertion = st.model != "custom" || st.customPath == null
       || builtins.match "/var/lib/llm/[A-Za-z0-9_-][A-Za-z0-9._-]*[.]gguf" st.customPath != null;
@@ -490,7 +490,7 @@ lib.mkMerge [
     timerConfig = {
       OnCalendar = "*-*-* ${digest.time}:00";
       RandomizedDelaySec = "20min";
-      Persistent = true;          # a router that was off at 04:00 sends it when it's back
+      Persistent = true;          # a router that was off at that time sends it when it's back (Flare only by day)
     };
   };
 

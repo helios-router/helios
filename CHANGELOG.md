@@ -8,14 +8,14 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
-- Log AI: a **daily summary**. Once a day (04:00 by default) Log AI looks at the whole
+- Log AI: a **daily summary**. Once a day (10:00 by default) Log AI looks at the whole
   day before for connections a per-warning check can't see: one warning starting right
   after another, a unit failing at the same hour, one address in several units' lines,
   a link reset followed by DHCP or WAN renewals, slow growth. Code finds the candidates
   from a small per-day table each check keeps; the model (thinking on, when it has a
   switch) reasons over that list and must cite the pattern ids it uses. Sent to the
-  admin-only Log AI topic (and Flare on "act now"); still sent without the model, with
-  the reason. Regular checks wait while it runs. Photosphere → Log AI shows the latest,
+  admin-only Log AI topic, and to Flare on "act now" but only between 08:00 and 22:00,
+  so it never wakes anyone. Still sent without the model, with the reason. Regular checks wait while it runs. Photosphere → Log AI shows the latest,
   14 days of history, Useful/Wrong per finding (tallied per model) and Run now.
 - Log AI: **add a model from a link**: Hugging Face (file links, `hf://`, or a repo with
   a quant picker), ModelScope, or any https `.gguf` link. https only (LAN mirrors on

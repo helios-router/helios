@@ -2565,7 +2565,7 @@ function logwatchCard(r, reload) {
       opt(S.digest, "enabled", "Send a daily summary", "Once a day, Log AI looks at the whole day before for connections a single check can't see: one warning starting right after another, a unit failing at the same hour, one address in several units' lines. Your regular checks pause while it runs."),
       h("div", { class: "inline-fields" },
         h("label", { class: "field" }, h("span", {}, "At (local time)"), h("input", { type: "time", class: "mono", value: S.digest.time || "04:00", oninput: ev => { S.digest.time = ev.target.value; } }),
-          h("span", { class: "help" }, "Plus up to 20 minutes. Changing it needs Apply.")),
+          h("span", { class: "help" }, "Plus up to 20 minutes; changing it needs Apply. Keep it in the daytime: an \u201cact now\u201d only goes to Flare between 08:00 and 22:00.")),
         h("label", { class: "field" }, h("span", {}, "Answer length (tokens)"), numIn(S.digest, "maxTokens", { min: 300, max: 4000 }), h("span", { class: "help" }, "Thinking and answer together."))),
       opt(S.digest, "thinking", "Let the model think first", "Better at spotting connections, but slow on a small GPU (several minutes). Off: a quicker, plainer summary."),
       h("label", { class: "field" }, h("span", {}, "Send it to"), h("select", { onchange: ev => { S.digest.notify = ev.target.value; } },
