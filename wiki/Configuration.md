@@ -91,11 +91,11 @@ without a power-cycle, pin the MAC the modem already knows: read it with
 | Option | Default | Meaning |
 |---|---|---|
 | `helios.logwatch.enable` | `false` | Default for the AI log triage service. |
-| `helios.gate.domain` | `null` | A name of your own for the sign-in page (e.g. `helios.example.com`, or a free `yourname.dedyn.io`): the router gets a Let's Encrypt certificate for it through a DNS record, so browsers trust it with nothing to install. The provider's API token is set in Photosphere and stays on the router. Usually set in Photosphere (Advanced → Passkey sign-in, saved in state.json `"gate"`); set here, it wins and Photosphere shows it read-only. `null` = Photosphere's setting, else `<hostName>.<domain>` with the router's own certificate. |
+| `helios.gate.domain` | `null` | A name of your own for the sign-in page (e.g. `helios.example.com`, or a free `yourname.dedyn.io`): the router gets a Let's Encrypt certificate for it through a DNS record, so browsers trust it with nothing to install. The provider's API token is set in Photosphere and stays on the router. Usually set in Photosphere (System → Account & sign-in, saved in state.json `"gate"`); set here, it wins and Photosphere shows it read-only. `null` = Photosphere's setting, else `<hostName>.<domain>` with the router's own certificate. |
 | `helios.gate.acme.dnsProvider` | `null` | Where that domain's DNS is: `cloudflare` or `desec`. `null` = Photosphere's setting, else `cloudflare`. |
 | `helios.gate.acme.email` | `null` | Optional Let's Encrypt account e-mail. `null` = Photosphere's setting. |
 | `helios.gate.codeNotification` | `null` | With notifications on, the sign-in page's one-time codes go to the admin-only topic: `"code"` (the code), `"alert"` (only that one was asked for), `"off"`. `null` = `"alert"` with `solarWind.exposure = "proxy"`, else `"code"`. |
-| `helios.gate.enable` | `false` | Default for the Passkey sign-in service: an Authelia sign-in gate (behind Caddy) in front of Cockpit. Passkeys are the preferred second factor, a code the fallback. Set it up in Photosphere → Advanced → Admin account; see [Advanced](Page-Advanced#passkey-sign-in-card). |
+| `helios.gate.enable` | `false` | Default for the Passkey sign-in service: an Authelia sign-in gate (behind Caddy) in front of Cockpit. Passkeys are the preferred second factor, a code the fallback. Set it up in Photosphere → System → Account & sign-in; see [Account & sign-in](Page-Account#passkey-sign-in-card). |
 | `helios.logwatch.model` | `"/var/lib/llm/model.gguf"` | Model file used when Photosphere's model is "site". |
 | `helios.logwatch.backend` | `"vulkan"` | `vulkan`, `cpu`, `cuda` (NVIDIA), or `rocm` (AMD) selects a local llama.cpp container. `remote` connects to an existing server. Used when Photosphere's backend is "site". |
 | `helios.logwatch.remoteUrl` | `null` | llama.cpp server URL; required when the backend is `remote`. |
@@ -133,7 +133,7 @@ The build fails, with a message, when:
 
 ## Services: site.nix default and Photosphere override
 
-Five services are switchable. `site.nix` sets each default; a choice in Photosphere (Advanced, Services) is stored in `state.json` under `services` and wins; "reset" goes back to the default.
+Five services are switchable. `site.nix` sets each default; a choice in Photosphere (System, Services) is stored in `state.json` under `services` and wins; "reset" goes back to the default.
 
 | Service id | Default from | Default |
 |---|---|---|

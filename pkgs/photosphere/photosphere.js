@@ -565,6 +565,9 @@ function dnsHealthBanner(r) {
 function viewOverview(root) {
   const tiles = h("div", { class: "tiles" });
   const left = h("div", { class: "grid" }), right = h("div", { class: "grid" });
+  // The Updates card keeps its own box, so a status refresh doesn't replace its buttons
+  const updBox = h("div", { hidden: true }), rightLive = h("div", { class: "grid" });
+  right.append(updBox, rightLive);
   const rebootBox = h("div"), dnsBox = h("div");
   root.append(rebootBox, dnsBox, tiles, h("div", { class: "grid g-2" }, left, right));
   const drawReboot = () => api("reboot-status").then(r => rebootBox.replaceChildren(rebootBanner(r))).catch(() => {});
@@ -626,7 +629,7 @@ function viewOverview(root) {
     );
     const svc = st.services.filter(x => x.loaded || x.active !== "inactive");
     const bad = svc.filter(x => x.active === "failed").length;
-    right.replaceChildren(
+    rightLive.replaceChildren(
       card("Services", bad ? statusEl("bad", `${bad} failed`) : statusEl("ok", "All running"),
         h("ul", { class: "list" }, svc.map(x => {
           const kind = x.active === "active" || x.idle ? "ok" : x.active === "failed" ? "bad" : "warn";
@@ -662,6 +665,40 @@ function viewOverview(root) {
   }).catch(() => {});
   every(10000, load);
   onSamples(updateRates);
+  mountUpdatesSummary(updBox);
+}
+
+// Overview: running version and whether an update waits; the rest is on System → Updates
+function mountUpdatesSummary(box) {
+  let shown = "", timer = null;
+  const err = hwErr();
+  const load = () => api("update-status").then(r => {
+    if (!box.isConnected) return;
+    box.hidden = !r.supported;
+    if (!r.supported) return box.replaceChildren();
+    const run = r.checkRun || {}, checking = run.state === "running";
+    const busy = ["running", "confirm"].includes((pendingState.apply || {}).state);
+    clearTimeout(timer);
+    if (checking) timer = setTimeout(() => { if (box.isConnected) load(); }, 1500);
+    const key = JSON.stringify([r.current, r.available, r.checked, run.state, busy, pendingState.dirty]);
+    if (key === shown) return;
+    shown = key;
+    const check = ev => { err.hidden = true; ev.target.disabled = true;
+      api("update-check-start").then(load).catch(e => { hwShowErr(err, e); ev.target.disabled = false; }); };
+    box.replaceChildren(card("Updates", r.available ? statusEl("warn", "Update available") : r.checked ? statusEl("ok", "Up to date") : null,
+      h("dl", { class: "kv" }, h("dt", {}, "Running"), h("dd", { class: "mono" }, updateVersion(r.current)),
+        r.available ? [h("dt", {}, "Available"), h("dd", { class: "mono" }, updateVersion(r.available))] : null,
+        h("dt", {}, "Last checked"), h("dd", {}, r.checked ? fmtAgo(r.checked) : "Never")),
+      run.state === "failed" ? h("div", { class: "alert alert-bad small" }, "The last check failed. The log is on the Updates page.") : null,
+      err,
+      pendingState.dirty && r.available ? h("div", { class: "alert alert-warn small" }, "Apply or discard the pending changes before installing an update.") : null,
+      h("div", { class: "card-actions" },
+        r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: () => installUpdate(r, err) }, "Install update") : null,
+        h("button", { class: "btn btn-secondary btn-sm", disabled: busy || checking, onclick: check }, checking ? "Checking…" : "Check for updates"),
+        h("a", { class: "small", href: "#updates" }, r.available ? "What's new →" : "All update details →"))));
+  }).catch(() => {});
+  load();
+  every(10000, load);
 }
 
 /* ------------------------------------------------------------ Devices */
@@ -1631,7 +1668,7 @@ const upsState = info => {
 };
 const fmtMin = s => s === null || s === undefined ? "—" : `${Math.round(s / 60)} min`;
 
-/* Drivers and Security scan cards: shown on the Advanced tab */
+/* Drivers and Security scan cards: shown on Hardware & drivers */
 function driversCard(hw, load) {
   const rows = hw.drivers.map(d => h("li", { class: "drv" },
     h("span", { class: "lhs", style: "align-items:flex-start" }, h("span", {},
@@ -1670,7 +1707,7 @@ function viewHardware(root) {
   const load = () => Promise.all([loadNetworks(), api("hardware")]).then(([, hw]) => { draw(hw); })
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   const draw = hw => {
-    const cards = [suggestionsCard(hw), portsCard(hw), manualCard(hw), upsCard(hw)].filter(Boolean);
+    const cards = [suggestionsCard(hw), portsCard(hw), manualCard(hw), upsCard(hw), driversCard(hw, load), securityCard(hw)].filter(Boolean);
     root.replaceChildren(h("div", { class: "grid" }, ...cards));
   };
 
@@ -2234,7 +2271,7 @@ function servicesCard(r, reload) {
       h("ul", { class: "list" }, r.elsewhere.map(e => h("li", {}, e.tab ? h("a", { href: `#${e.tab}` }, e.label) : h("strong", {}, e.label), h("span", { class: "muted small", style: "text-align:right" }, e.desc))))));
 }
 
-// AI log triage settings (Advanced, while the service is on)
+// AI log triage settings (System → Log AI, while the service is on)
 const GB = b => `${(b / 2 ** 30).toFixed(b >= 2 ** 30 * 10 ? 0 : 1)} GB`;
 function logwatchCard(r, reload) {
   const S = JSON.parse(JSON.stringify(r.settings)), err = hwErr(), hw = r.hardware;
@@ -2440,7 +2477,7 @@ function shadowCard(s) {
     s.judged ? h("div", { class: "shadow-stats" },
       ...[["Agreement", pct], ["Patterns judged", s.judged], ["False alarms", s.falseAlarms], ["Misses", s.misses], ["No answer", s.unknown]]
         .map(([k, v]) => h("div", {}, h("span", { class: "muted small" }, k), h("strong", {}, String(v)))))
-      : h("p", { class: "small" }, s.enabled ? "Nothing recorded yet: it fills in as Log AI sees new warnings." : "Shadow mode is off (Advanced → AI log triage)."),
+      : h("p", { class: "small" }, s.enabled ? "Nothing recorded yet: it fills in as Log AI sees new warnings." : "Shadow mode is off (System → Log AI)."),
     list("False alarms (it said Flare)", s.examples.falseAlarms, x => x.mutedBy ? `Muted by ${x.mutedBy}.` : "The rules judged it quiet."),
     list("Misses (it said Aurora)", s.examples.misses, () => "It went to Flare and is still unmuted."),
     s.models.length ? h("p", { class: "muted small" }, `Model: ${s.models.join(", ")}.`) : null);
@@ -2457,7 +2494,7 @@ function viewMutes(root) {
     const reload = () => { if (ids.length) history.replaceState(null, "", "#mutes"); viewMutes(root.replaceChildren() || root); };
     const w = r.warmup || {};
     const cards = [];
-    if (!r.enabled) cards.push(h("div", { class: "alert alert-warn small" }, "Log AI is off, so nothing is muted or sent right now. Turn it on under Advanced → Services."));
+    if (!r.enabled) cards.push(h("div", { class: "alert alert-warn small" }, "Log AI is off, so nothing is muted or sent right now. Turn it on under System → Log AI."));
     if (ids.length) cards.push(card(ids.length === 1 ? "Mute this alert" : "Mute these alerts", null,
       h("p", { class: "muted small", style: "margin-top:0" }, "From the notification you tapped. Check the regex before you save: it mutes every line that matches."),
       h("ul", { class: "list mute-list" }, r.patterns.map(p => mutePattern(p, reload, r.patterns.length === 1)))));
@@ -2465,7 +2502,7 @@ function viewMutes(root) {
     const recentCard = card("Recent alerts", h("span", { class: "muted small" }, "Last 7 days"),
       h("p", { class: "muted small", style: "margin-top:0" }, w.enabled === false
         ? "Warm-up is off: a warning the model rates high goes straight to Flare."
-        : `A new warning goes to Aurora first, and to Flare once it comes back: ${w.count} times or in ${w.runs} checks within ${Math.round(w.windowMinutes / 60)} hours (Advanced → AI log triage).`),
+        : `A new warning goes to Aurora first, and to Flare once it comes back: ${w.count} times or in ${w.runs} checks within ${Math.round(w.windowMinutes / 60)} hours (System → Log AI).`),
       recent.length ? h("ul", { class: "list mute-list" }, recent.map(p => mutePattern(p, reload, false)))
         : h("p", { class: "muted small" }, "Nothing has alerted lately."));
     const shadowBox = h("div");
@@ -2483,7 +2520,7 @@ function serviceOffCard(id, title, pitch, reload) {
   return card(title, null, h("p", {}, pitch),
     h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", onclick: () => api("service-set", id, "on").then(() => {
       toast(`${x ? x.label : title} turned on — apply to download and start it`); refreshPending(); return loadServices(); }).then(reload).catch(e => toast(e.message, true)) }, "Turn on"),
-      h("span", { class: "muted small" }, `Optional extra${x && x.size ? ` · ${SIZE_TEXT[x.size]}` : ""}. Also under Advanced → Services.`)));
+      h("span", { class: "muted small" }, `Optional extra${x && x.size ? ` · ${SIZE_TEXT[x.size]}` : ""}. Also under System → Services.`)));
 }
 
 /* ----------------------------------------------------------- Reboots */
@@ -2501,9 +2538,9 @@ function rebootBanner(r) {
       r.installed && r.running ? `Kernel ${r.installed} is installed; the router still runs ${r.running}. ` : `Updated ${r.reasons.join(", ")} take effect after a reboot. `,
       r.nextWindow ? `It reboots by itself ${fmtWhen(r.nextWindow)}.` : "Everything else is already updated."),
     h("button", { class: "btn btn-primary btn-sm", onclick: () => rebootNow(r) }, "Reboot now"),
-    r.nextWindow ? null : h("a", { class: "btn btn-secondary btn-sm", href: "#advanced", onclick: () => setAdvanced(true) }, "Schedule…"));
+    r.nextWindow ? null : h("a", { class: "btn btn-secondary btn-sm", href: "#updates" }, "Schedule…"));
 }
-// Advanced: Maintenance card (reboot window)
+// System → Updates: Maintenance card (reboot window)
 function maintenanceCard(r, reload) {
   const w = { ...r.maintenance.rebootWindow, days: [...r.maintenance.rebootWindow.days] }, err = hwErr();
   const days = h("div", { class: "net-grid" }, ...DAY_LABELS.map(([k, l]) => h("label", { class: "net-chip" + (w.days.includes(k) ? " on" : "") },
@@ -2526,11 +2563,14 @@ function maintenanceCard(r, reload) {
       h("button", { class: "btn btn-secondary btn-sm", onclick: () => rebootNow(r) }, "Reboot now")));
 }
 
-// Advanced: HeliOS updates. Same confirm-or-rollback window as Apply; only a confirm
+const updateVersion = x => x ? `${x.rev.slice(0, 7)}${x.date ? ` (${new Date(x.date * 1000).toLocaleDateString()})` : ""}` : "—";
+const installUpdate = (r, err) => confirmDialog(`Install HeliOS ${r.available.rev.slice(0, 7)}?`,
+  "The router switches to it now, and you have two minutes to confirm it works. Without a confirm, it goes back to the HeliOS it has now; a restart before you confirm does too.", "Install update")
+  .then(ok => ok && api("update", "--rev", r.available.rev).then(() => openApplyModal()).catch(e => hwShowErr(err, e)));
+
+// System → Updates: HeliOS updates. Same confirm-or-rollback window as Apply; only a confirm
 // makes the update what the router boots (helios-ctl update)
 function updateCard(r, reload) {
-  const day = ts => ts ? new Date(ts * 1000).toLocaleDateString() : "";
-  const ver = x => x ? `${x.rev.slice(0, 7)}${x.date ? ` (${day(x.date)})` : ""}` : "—";
   if (!r.supported) return card("HeliOS updates", null, h("p", { class: "muted" },
     "This router isn't set up from the HeliOS flake (no helios input in flake.lock), so it is updated by hand. See Updates and Security in the wiki."));
   const err = hwErr(), busy = ["running", "confirm"].includes((pendingState.apply || {}).state);
@@ -2547,9 +2587,6 @@ function updateCard(r, reload) {
       h("div", { class: "progress" }, h("i")), logBox(r.log || []))
     : run.state === "failed" ? h("div", {}, h("div", { class: "alert alert-bad small" }, h("strong", {}, "The check failed. "), run.error || ""),
       h("details", {}, h("summary", { class: "small" }, "Show the log"), logBox(r.log || []))) : null;
-  const install = () => confirmDialog(`Install HeliOS ${r.available.rev.slice(0, 7)}?`,
-    "The router switches to it now, and you have two minutes to confirm it works. Without a confirm, it goes back to the HeliOS it has now; a restart before you confirm does too.", "Install update")
-    .then(ok => ok && api("update", "--rev", r.available.rev).then(() => openApplyModal()).catch(e => hwShowErr(err, e)));
   const groups = [];
   for (const e of r.entries || []) {
     const key = `${e.release}${e.section ? " · " + e.section : ""}`;
@@ -2557,8 +2594,8 @@ function updateCard(r, reload) {
     groups[groups.length - 1][1].push(e.text);
   }
   return card("HeliOS updates", r.available ? statusEl("warn", "Update available") : r.checked ? statusEl("ok", "Up to date") : null,
-    h("dl", { class: "kv" }, h("dt", {}, "Running"), h("dd", { class: "mono" }, ver(r.current)),
-      r.available ? [h("dt", {}, "Available"), h("dd", { class: "mono" }, ver(r.available))] : null,
+    h("dl", { class: "kv" }, h("dt", {}, "Running"), h("dd", { class: "mono" }, updateVersion(r.current)),
+      r.available ? [h("dt", {}, "Available"), h("dd", { class: "mono" }, updateVersion(r.available))] : null,
       h("dt", {}, "Last checked"), h("dd", {}, r.checked ? fmtAgo(r.checked) : "Never")),
     r.available ? h("div", { class: "update-notes" }, h("strong", {}, "What's new"),
       groups.length ? groups.map(([key, items]) => h("div", {}, h("div", { class: "muted small", style: "margin-top:8px" }, key),
@@ -2569,7 +2606,7 @@ function updateCard(r, reload) {
     progress, err,
     pendingState.dirty && r.available ? h("div", { class: "alert alert-warn small" }, "Apply or discard the pending changes before installing an update.") : null,
     h("div", { class: "card-actions" },
-      r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: install }, "Install update") : null,
+      r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: () => installUpdate(r, err) }, "Install update") : null,
       h("button", { class: "btn btn-secondary btn-sm", disabled: busy || checking, onclick: check }, checking ? "Checking…" : "Check for updates")));
 }
 
@@ -3163,42 +3200,63 @@ function mountPodman(host, reloadServices) {
   });
 }
 
-function viewAdvanced(root) {
-  const grid = h("div", { class: "grid" });
-  root.append(h("div", { class: "alert alert-info small" }, "Administration and settings most people never need. Hide this page again with the gear button at the top right."), grid);
-  const link = (href, label, ext) => h("a", { href, target: ext ? "_blank" : null, rel: ext ? "noopener noreferrer" : null,
-    onclick: ev => { if (!ext && window.cockpit && cockpit.jump) { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } } }, label);
-  const svc = h("div"), lw = h("div"), mt = h("div"), upd = h("div"), sys = h("div"), drv = h("div"), sec = h("div"), acct = h("div", { class: "acct-stack" });
-  const containers = h("div");
-  grid.append(acct, svc, containers, upd, mt, lw, sys, drv, sec);
+const loadError = host => e => host.replaceChildren(h("div", { class: "alert alert-bad" }, e.message));
+
+function viewUpdates(root) {
+  const upd = h("div"), mt = h("div");
+  root.append(h("div", { class: "grid" }, upd, mt));
   // While a check runs, follow it (elapsed time + log) until it finishes
   const loadUpd = () => api("update-status").then(r => {
     const open = upd.querySelector("details[open]") !== null;
     upd.replaceChildren(updateCard(r, loadUpd));
     if (open) upd.querySelector("details")?.setAttribute("open", "");
     if ((r.checkRun || {}).state === "running") setTimeout(() => { if (document.body.contains(upd)) loadUpd(); }, 1500);
-  }).catch(e => upd.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  }).catch(loadError(upd));
   loadUpd();
+  const loadMt = () => api("reboot-status").then(r => mt.replaceChildren(maintenanceCard(r, loadMt))).catch(loadError(mt));
+  loadMt();
+}
+
+function viewAccount(root) {
+  const acct = h("div", { class: "acct-stack" });
+  root.append(h("div", { class: "grid" }, acct));
   const loadAcct = () => Promise.all([api("account"), api("gate").catch(() => null)])
     .then(([r, g]) => acct.replaceChildren(accountCard(r, loadAcct, g), g ? passkeyCard(g, loadAcct, r.user) : ""))
-    .catch(e => acct.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+    .catch(loadError(acct));
   loadAcct();
-  const loadMt = () => api("reboot-status").then(r => mt.replaceChildren(maintenanceCard(r, loadMt))).catch(e => mt.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
-  loadMt();
-  const loadLw = () => SERVICES.logwatch && SERVICES.logwatch.enabled
-    ? api("logwatch").then(r => {
-        lw.replaceChildren(logwatchCard(r, loadLw));
-        // Follow a running download; skip a refresh while someone is typing in the card
-        if (r.download && r.download.state === "running") setTimeout(function tick() {
-          if (!document.body.contains(lw)) return;
-          if (lw.contains(document.activeElement) && document.activeElement.tagName === "INPUT" || document.querySelector(".modal")) return setTimeout(tick, 2000);
-          loadLw();
-        }, 2000);
-      }).catch(e => lw.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)))
-    : lw.replaceChildren();
-  const loadSvc = () => loadServices().then(r => { svc.replaceChildren(servicesCard(r, loadSvc)); loadLw(); }).catch(e => svc.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+}
+
+function viewServices(root) {
+  const svc = h("div"), containers = h("div");
+  root.append(h("div", { class: "grid" }, svc, containers));
+  const loadSvc = () => loadServices().then(r => svc.replaceChildren(servicesCard(r, loadSvc))).catch(loadError(svc));
   loadSvc();
   mountPodman(containers, loadSvc);
+}
+
+function viewLogAi(root) {
+  const lw = h("div");
+  root.append(h("div", { class: "grid" }, lw));
+  const loadLw = () => api("logwatch").then(r => {
+    lw.replaceChildren(logwatchCard(r, loadLw));
+    // Follow a running download; skip a refresh while someone is typing in the card
+    if (r.download && r.download.state === "running") setTimeout(function tick() {
+      if (!document.body.contains(lw)) return;
+      if (lw.contains(document.activeElement) && document.activeElement.tagName === "INPUT" || document.querySelector(".modal")) return setTimeout(tick, 2000);
+      loadLw();
+    }, 2000);
+  }).catch(loadError(lw));
+  const load = () => loadServices().then(() => SERVICES.logwatch && SERVICES.logwatch.enabled ? loadLw()
+    : lw.replaceChildren(serviceOffCard("logwatch", "AI log triage", "A local language model reads warnings in the logs and notifies you when something needs attention.", load)))
+    .catch(loadError(lw));
+  load();
+}
+
+function viewAdvanced(root) {
+  const sys = h("div");
+  root.append(h("div", { class: "alert alert-info small" }, "System details and the tools underneath HeliOS. Hide this page again with the Basic/Advanced switch."), h("div", { class: "grid" }, sys));
+  const link = (href, label, ext) => h("a", { href, target: ext ? "_blank" : null, rel: ext ? "noopener noreferrer" : null,
+    onclick: ev => { if (!ext && window.cockpit && cockpit.jump) { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } } }, label);
   api("status").then(st => {
     const admin = NETWORKS.find(n => n.access && n.access.admin);
     sys.replaceChildren(card("System", null,
@@ -3210,10 +3268,7 @@ function viewAdvanced(root) {
         h("li", {}, link("../system/services", "Services"), h("span", { class: "muted small" }, "Cockpit: start, stop, restart")),
         h("li", {}, link("../updates", "Software updates"), h("span", { class: "muted small" }, "Cockpit")),
         admin ? h("li", {}, link(`http://${admin.prefix}.1:3000`, "AdGuard Home", true), h("span", { class: "muted small" }, "DNS filter settings, query log (admin networks only)")) : null)));
-  }).catch(e => sys.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
-  const loadHw = () => api("hardware").then(hw => { drv.replaceChildren(driversCard(hw, loadHw)); sec.replaceChildren(securityCard(hw)); })
-    .catch(e => drv.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
-  loadHw();
+  }).catch(loadError(sys));
 }
 
 /* ---------------------------------------------------------- More (phones) */
@@ -3227,7 +3282,8 @@ function viewMore(root) {
   root.append(h("div", { class: "grid g-2" },
     !SERVICES.remote || serviceOff("remote") ? null : group("Remote access", [["#remote", "Tailscale, WireGuard, OpenVPN and proxy"]]),
     group("Insights", [["#traffic", "Traffic"], ["#history", "Activity & history"]]),
-    group("System", [["#notifications", "Notifications"], ["#printing", "Printing", adv ? null : "Advanced"],
+    group("System", [["#notifications", "Notifications"], ["#mutes", "Mutes"], ["#logai", "Log AI"], ["#updates", "Updates"], ["#account", "Account & sign-in"],
+      ["#printing", "Printing", adv ? null : "Advanced"], ["#services", "Services", adv ? null : "Advanced"],
       ["#hardware", "Hardware & drivers", adv ? null : "Advanced"],
       ["#advanced", "Advanced settings", adv ? null : "Advanced"], ["../system/logs", "Logs", "Cockpit"], ["../system/terminal", "Terminal", "Cockpit"]])));
 }
@@ -3241,7 +3297,11 @@ const CHILD_PAGES = {
   qos: { parent: "networks", label: "Internet & QoS" },
   history: { parent: "traffic", label: "Activity & history" },
   mutes: { parent: "notifications", label: "Mutes" },
+  logai: { parent: "notifications", label: "Log AI" },
+  updates: { parent: "notifications", label: "Updates" },
+  account: { parent: "notifications", label: "Account & sign-in" },
   printing: { parent: "notifications", label: "Printing", advanced: true },
+  services: { parent: "notifications", label: "Services", advanced: true },
   advanced: { parent: "notifications", label: "Advanced", advanced: true },
 };
 // A tab's own page, where its label differs from the tab's
@@ -3250,7 +3310,7 @@ const LANDING_LABELS = { devices: "Clients", traffic: "Traffic", notifications: 
 const MORE_TABS = ["remote", "traffic", "notifications", "more"];
 const advancedOn = () => { try { return localStorage.getItem(ADV_KEY) === "1"; } catch (e) { return false; } };
 function setAdvanced(on) { try { on ? localStorage.setItem(ADV_KEY, "1") : localStorage.removeItem(ADV_KEY); } catch (e) { /* storage blocked */ } applyAdvanced(); }
-// Switchable services (Advanced → Services); tabs of services that are off stay hidden
+// Switchable services (System → Services); tabs of services that are off stay hidden
 let SERVICES = {};
 const loadServices = () => api("services").then(r => { SERVICES = Object.fromEntries(r.services.map(x => [x.id, x])); applyAdvanced(); return r; });
 const serviceOff = id => SERVICES[id] && !SERVICES[id].enabled;
@@ -3288,6 +3348,12 @@ function syncCategorySections() {
   mode.hidden = !isFirewall && !children.some(([, child]) => child.advanced);
   for (const b of mode.querySelectorAll("button")) b.setAttribute("aria-pressed", String((b.dataset.mode === "advanced") === advanced));
   $("#category-toolbar").hidden = nav.hidden && mode.hidden;
+  // Phones: the section row scrolls sideways, so bring the current page's link into it
+  const current = nav.querySelector("[aria-current]");
+  if (current) {
+    const row = nav.getBoundingClientRect(), link = current.getBoundingClientRect();
+    nav.scrollLeft += link.left - row.left - (row.width - link.width) / 2;
+  }
 }
 function applyAdvanced() {
   const on = advancedOn();
@@ -3304,7 +3370,7 @@ function changeAdvancedMode(on) {
 for (const button of document.querySelectorAll("#category-mode button")) {
   button.addEventListener("click", () => { const on = button.dataset.mode === "advanced"; if (on !== advancedOn()) changeAdvancedMode(on); });
 }
-const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, mutes: viewMutes, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
+const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, mutes: viewMutes, logai: viewLogAi, updates: viewUpdates, account: viewAccount, services: viewServices, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
 function rerender() {
   const oldFirewallLinks = { "#firewall/filtering": "#filtering", "#upnp": "#firewall/forwarding",

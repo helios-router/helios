@@ -81,7 +81,7 @@ if [ -n "$online" ]; then
 else
   o_logai=false
   o_gate=false
-  echo "  Log AI and Passkey sign-in need a download: turn them on later (Photosphere → Advanced → Services) once online."
+  echo "  Log AI and Passkey sign-in need a download: turn them on later (Photosphere → System → Services) once online."
 fi
 
 cat <<SUMMARY
@@ -226,7 +226,7 @@ Second factor — passkeys recommended:
   into your phone or computer, a password manager like Bitwarden, or a hardware key
   (YubiKey, pico-fido…). It can't be phished, and you type the admin password once. A code from an authenticator app also works, as a
   fallback: it's weaker, and with the sign-in gate you type the password twice.
-  $(if [ "$o_gate" = true ]; then echo "Set it up in Photosphere → Advanced → Admin account (Passkey sign-in)."; else echo "Turn on Passkey sign-in in Photosphere → Advanced → Services, then set it up under Admin account."; fi)
+  $(if [ "$o_gate" = true ]; then echo "Set it up in Photosphere → System → Account & sign-in (Passkey sign-in)."; else echo "Turn on Passkey sign-in in Photosphere → System → Services, then set it up under Account & sign-in."; fi)
 DONE
 if [ -t 0 ] && yesno "Reboot now (remove the USB stick first)" y; then
   umount -R /mnt 2>/dev/null || true

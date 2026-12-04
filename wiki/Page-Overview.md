@@ -30,7 +30,7 @@ A Basic/Advanced switch sits at the right of the section bar, on tabs that have 
 | --- | --- |
 | Devices | [Hardware](Page-Hardware) |
 | Networks | [DNS & filtering](Page-Filtering) |
-| System | Printing (only if the Printing service is on), Advanced |
+| System | Printing (only if the Printing service is on), Services, Advanced |
 
 If you open an advanced section while Advanced is off, you get a card with a "Show advanced settings" button instead of the page.
 
@@ -67,9 +67,13 @@ Shown only when an update is installed but the router is still running the old k
 | Control | What it does |
 | --- | --- |
 | Reboot now | Asks for confirmation, then reboots the router (`helios-ctl reboot`). Every network loses internet for a minute or two. Refused while a change is being applied or waiting for confirmation. |
-| Schedule... | Shown only if no reboot window is set. Turns on Advanced mode and opens System -> Advanced, where the reboot window lives. |
+| Schedule... | Shown only if no reboot window is set. Opens System -> [Updates](Page-Updates), where the reboot window lives. |
 
 If a reboot window is set, the banner says when the router will reboot by itself.
+
+### Updates card
+
+The running HeliOS version, when it was last checked, and whether an update is available. **Check for updates** and **Install update** work as on [Updates](Page-Updates), including the two-minute confirm-or-rollback window; **What's new** links there. Hidden on routers not set up from the HeliOS flake.
 
 ### DNS upstream warning
 

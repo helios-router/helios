@@ -4,7 +4,7 @@ This section is shown only in Advanced mode, under the Devices tab. It is where 
 
 Related pages: [Networks](Page-Networks), [Overview](Page-Overview), [Notifications](Page-Notifications) (UPS alerts arrive there).
 
-This section (Devices -> Hardware) has up to four cards: Found on your network, This router's ports, Switches and access points, and UPS (only when a UPS is set up or UPS support is turned on). The driver list and security scan are not on this tab: they are on the Advanced tab.
+This section (Devices -> Hardware, also listed as Hardware & drivers) has: Found on your network, This router's ports, Switches and access points, and UPS (only when a UPS is set up or UPS support is turned on), then the Drivers and Security scan cards.
 
 ## How detection works
 
@@ -116,6 +116,23 @@ If the UPS driver was off, adding a UPS turns it on.
 - The UPS runtime estimate and status come from `upsc`. If NUT is not running yet (before the first apply after adding the UPS), the card shows dashes and "No reading".
 - The UPS tile on [Overview](Page-Overview) only appears once a UPS is added.
 
+## Drivers card
+
+Built-in drivers with switches. Always-on ones are locked.
+
+| Driver | Default | Notes |
+|---|---|---|
+| Manual checklist | always on | Describe a switch or access point; HeliOS writes the setup checklist. |
+| Router ports | always on | The router's extra Ethernet ports or switch chip as access, trunk or WAN. |
+| Neighbour discovery (LLDP) | on | Listens for switches and access points on the trunk. Read-only. |
+| UPS (Network UPS Tools) | off | Battery status, alerts and clean shutdown. |
+
+Changes are pending. 
+
+## Security scan card
+
+Result of the weekly vulnerability scan (if the service is on): total findings, counts by severity (critical 9.0 and up, high 7.0 to 8.9, medium 4.0 to 6.9, low), and a table of the top 10 (package, version, CVE link, score). If it has not run: "The weekly scan hasn't run yet." New critical/high findings send an urgent notification; otherwise a summary is sent.
+
 ## Under the hood
 
 - Page: `viewHardware` (`pkgs/photosphere/photosphere.js:1331`), manual editor `editManual` (`:1507`), UPS status text `upsState` (`:1287`).
@@ -123,3 +140,4 @@ If the UPS driver was off, adding a UPS turns it on.
 - State keys: `hardware[]` (each with `id`, `kind` router/switch/ap/ups, `driver`, `label`, `notes`, `ports`, `ssids`, or `match.usb` and `nutDriver` for a UPS) and `drivers.nut` (`enabled`, `shutdown.charge`, `shutdown.runtime`, `server.enabled`, `server.networks`).
 - Driver catalog and UPS vendors: `pkgs/drivers.json`.
 - Router side: `modules/lagrange.nix` (ports, bridge), `modules/rosetta.nix` (scan timer, LLDP, NUT, event forwarding), `modules/heliopause.nix` (port 3493).
+- `pkgs/helios-ctl.py:2863-2900` `driver-set`; `:3300-3330` `vulnix-report`; `modules/rosetta.nix:153-175`.

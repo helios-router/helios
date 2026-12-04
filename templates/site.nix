@@ -42,7 +42,7 @@
     heliosphere.enable = false;
 
     # Passkey sign-in for Photosphere (Authelia gate). Usually switched on later in
-    # Photosphere → Advanced → Services, then set up under Admin account.
+    # Photosphere → System → Services, then set up under Account & sign-in.
     gate.enable = false;
 
     solarWind = {

@@ -11,7 +11,7 @@
 #
 # Reboots: most updates apply without one, but a new kernel only runs after a
 # reboot. helios-reboot-check tells you once; the optional reboot window
-# (state.json "maintenance", Photosphere → Advanced) reboots then, only if needed.
+# (state.json "maintenance", Photosphere → System → Updates) reboots then, only if needed.
 { config, lib, pkgs, ... }:
 
 let

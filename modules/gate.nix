@@ -2,7 +2,7 @@
 #
 # Off by default: Cockpit serves :9090 itself, with the admin password (plus a
 # code from airlock.nix's TOTP, if set up). Turn it on as the "gate" service
-# (Photosphere → Advanced → Services, or helios.gate.enable); the next Apply
+# (Photosphere → System → Services, or helios.gate.enable); the next Apply
 # downloads Authelia and Caddy. Then:
 #
 # Caddy serves https://<host>.<domain>:9090 and Cockpit listens on localhost
@@ -215,7 +215,7 @@ in
   warnings = lib.optional (!lib.versionAtLeast authelia.version autheliaSecure)
     "HeliOS: Authelia ${authelia.version} lacks security fixes from ${autheliaSecure}; use HeliOS's flake (it brings a newer Authelia) or a newer nixpkgs."
     ++ lib.optional (badState != [ ])
-    "HeliOS: state.json gate.${lib.concatStringsSep ", gate." badState} ignored (not a valid value); set it again in Photosphere → Advanced → Passkey sign-in.";
+    "HeliOS: state.json gate.${lib.concatStringsSep ", gate." badState} ignored (not a valid value); set it again in Photosphere → System → Account & sign-in.";
 
   # ---------------------------------------------------------------- Authelia
   services.authelia.instances.${name} = {

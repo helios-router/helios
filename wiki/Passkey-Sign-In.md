@@ -2,7 +2,7 @@
 
 An optional sign-in page in front of Photosphere (and the rest of Cockpit) that asks for a **second factor** on top of the admin password. **Passkeys are HeliOS's recommended second factor**; a 6-digit code from an authenticator app works as a fallback.
 
-This page explains how it works, walks through the setup, and covers what to do when something goes wrong. The short version of each step is also on the Passkey sign-in card in Photosphere → Advanced.
+This page explains how it works, walks through the setup, and covers what to do when something goes wrong. The short version of each step is also on the Passkey sign-in card in Photosphere → System → Account & sign-in.
 
 ## Any passkey works
 
@@ -40,7 +40,7 @@ browser ──https──▶ Caddy :9090 ──▶ Authelia (the sign-in page, /
 ```
 
 * **Off by default.** Without it, Cockpit serves port 9090 itself, exactly as before.
-* **Turning it on** (Advanced → Services → Passkey sign-in, or `helios.gate.enable = true;`) downloads Authelia and Caddy at the next Apply. Cockpit then listens on the router itself only, and Caddy serves 9090.
+* **Turning it on** (System → Services → Passkey sign-in, or `helios.gate.enable = true;`) downloads Authelia and Caddy at the next Apply. Cockpit then listens on the router itself only, and Caddy serves 9090.
 * **Nothing changes for sign-in until you finish the setup and press "Require it at sign-in".** Until then Cockpit is reached as before, so turning it on can't lock you out.
 * **The rescue port** (if you have one) always skips the sign-in page: admin password only. It's recognised by the client's address, which the firewall only accepts on the rescue port.
 * SSH (keys only), `sudo` and the console are not affected.
@@ -50,13 +50,13 @@ browser ──https──▶ Caddy :9090 ──▶ Authelia (the sign-in page, /
 * Somewhere to keep a passkey: your phone or computer (Windows Hello, Apple, Google), a password manager (Bitwarden, 1Password…), or a hardware key **with a PIN set** (set one with the key's own tool, or your browser offers to when you register). See [Any passkey works](#any-passkey-works).
 * Register two if you can (two devices, or a key plus your phone), so losing one isn't a lockout.
 * About 10 minutes.
-* Photosphere's Advanced switch on: System, Advanced is where the card lives.
+* Photosphere open on System → Account & sign-in, where the card lives.
 
 ## Setup
 
 ### 1. Turn it on
 
-Advanced → **Passkey sign-in** card → **Turn on passkey sign-in** (or the switch in the Services card), then **Apply changes**. This needs internet: it downloads Authelia (about 50 MB). The installer offers to turn it on for you when it has internet.
+System → Account & sign-in → **Passkey sign-in** card → **Turn on passkey sign-in** (or the switch in the Services card), then **Apply changes**. This needs internet: it downloads Authelia (about 50 MB). The installer offers to turn it on for you when it has internet.
 
 ### 2. A certificate your browsers trust
 
@@ -72,7 +72,7 @@ The router gets a free [Let's Encrypt](https://letsencrypt.org/) certificate for
 | No domain | a free name from [deSEC](https://desec.io), a non-profit DNS host: `yourname.dedyn.io`, and **deSEC** |
 | A domain at deSEC | **deSEC** |
 
-In Photosphere: Advanced → **Passkey sign-in** → certificate step → **Your own name**. Type the name, choose the DNS provider and, if you like, an e-mail for Let's Encrypt (it writes only if renewal keeps failing). **Save**, then **Apply changes** as usual: you get the usual 120 seconds to confirm, and anything that goes wrong rolls back by itself. After the apply the step says **Set Cloudflare token** / **Set deSEC token**.
+In Photosphere: System → Account & sign-in → **Passkey sign-in** → certificate step → **Your own name**. Type the name, choose the DNS provider and, if you like, an e-mail for Let's Encrypt (it writes only if renewal keeps failing). **Save**, then **Apply changes** as usual: you get the usual 120 seconds to confirm, and anything that goes wrong rolls back by itself. After the apply the step says **Set Cloudflare token** / **Set deSEC token**.
 
 Changing the name later asks first: your passkeys belong to the old name and need registering again (the code fallback keeps working). Choosing **The router's own certificate** and saving goes back to option B.
 
@@ -183,7 +183,7 @@ Open the sign-in page in a private window → **Sign in with a passkey** → con
 
 ## Daily use and changes
 
-* Remove a passkey (lost key or device): Advanced → Passkey sign-in → **Remove**. The last second factor can't be removed while sign-in is required.
+* Remove a passkey (lost key or device): System → Account & sign-in → Passkey sign-in → **Remove**. The last second factor can't be removed while sign-in is required.
 * New phone for the code: **Remove code**, then **Set up code** again.
 * Every change asks for the admin password, so an unlocked browser can't change your sign-in.
 * **Codes and alerts on your phone.** With notifications on, each one-time code the sign-in page sends goes to the admin-only topic (`helios.solarWind.topics.admin`, default `corona`): subscribe to it with your own phone's login (Notifications page). Every code request means someone used the admin password, so a code you didn't ask for is your alert to change it. With `helios.solarWind.exposure = "proxy"` the message only says a code was asked for (a server elsewhere terminates TLS and could read it); set `helios.gate.codeNotification` to `"code"`, `"alert"` or `"off"` to choose. **Show latest code** always works.
