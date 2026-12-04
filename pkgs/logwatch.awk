@@ -24,6 +24,18 @@
 #   `set` ("hash:state hash:state ...") and their summary (ENVIRON["VERDICT_SUMMARY"]),
 #   and writes the table to `out`.
 #
+# mode=day: ARGV[1] is today's table (days/<day>.tsv), ARGV[2] seen.tsv (for each pattern's
+#   state and severity once this run is done), then this run's records: "P\thash\tcount\tpattern"
+#   (tracked patterns), "S\thash\tcount\tpattern" (severe lines) and "R\tline" (the raw
+#   lines, for the addresses in them). Writes the updated table to `out`. vars: hour (0-23)
+#   and mod (minute of the day) of this run, maxrows. The daily summary (helios-ctl
+#   logwatch-digest) reads it, so it never has to go through a day of journal.
+#   days/<day>.tsv columns: hash count first last runs hist onsets addrs state sev pattern.
+#   first, last and onsets are minutes of the day; hist is 24 counts, one per hour; onsets
+#   are the runs where the pattern came back after a run without it (at most 48); addrs
+#   are up to 5 IPv4 or MAC addresses seen in its lines. Row "_runs": the day's run count
+#   and the last run's minute. Past maxrows, new patterns are added up in row "other".
+#
 # seen.tsv columns: first-seen hash severity state window-start window-lines window-runs
 #   last-run-lines last-seen pattern summary. Rows from before the warm-up have only the
 #   first two (and count as known).
@@ -36,6 +48,8 @@ BEGIN {
     vsum = ENVIRON["VERDICT_SUMMARY"]
   }
 }
+
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 
 function norm(s) { gsub(/0x[0-9a-fA-F]+/, "#", s); gsub(/[0-9]+/, "#", s); return s }
 
@@ -57,6 +71,48 @@ mode == "mute" {
   for (k = 1; k <= n; k++)
     if ((munit[k] == "" || u ~ ("^(" munit[k] ")$")) && m ~ mmsg[k]) { act = mact[k]; id = mid[k]; break }
   print act, id, line
+  next
+}
+
+mode == "day" && FILENAME == ARGV[1] {
+  if ($1 == "_runs") { druns = $2 + 0; dprev = $4; next }
+  if ($1 == "" || NF < 11) next
+  h = $1; dorder[++drows] = h; dc[h] = $2 + 0; dfirst[h] = $3; dlast[h] = $4; druns_h[h] = $5 + 0
+  dhist[h] = $6; dons[h] = $7; daddr[h] = $8; dst[h] = $9; dsev[h] = $10; dpat[h] = $11
+  next
+}
+mode == "day" && FILENAME == ARGV[2] { if ($2 != "") { sst[$2] = $4; ssev[$2] = $3 }; next }
+mode == "day" && ($1 == "P" || $1 == "S") {
+  h = $2; c = $3 + 0; p = $4
+  if (h == "" || (h in thisrun)) next
+  thisrun[h] = 1; byp[p] = h
+  if (!(h in dc)) {
+    if (drows >= maxrows) { h = "other"; if (!("other" in dc)) { dorder[++drows] = "other"; dc[h] = 0; dfirst[h] = mod; druns_h[h] = 0; dhist[h] = ""; dons[h] = ""; daddr[h] = ""; dpat[h] = "(other patterns)" } }
+    else { dorder[++drows] = h; dc[h] = 0; dfirst[h] = mod; druns_h[h] = 0; dhist[h] = ""; dons[h] = ""; daddr[h] = ""; dpat[h] = substr(p, 1, 300) }
+  }
+  if (h != "other" && (dlast[h] == "" || dlast[h] != dprev)) {
+    n = split(dons[h], tmp, ",")
+    if (n < 48) dons[h] = (dons[h] == "" ? mod : dons[h] "," mod)
+  }
+  dc[h] += c; druns_h[h]++; dlast[h] = mod
+  n = split(dhist[h], hv, ",")
+  out_h = ""
+  for (i = 0; i < 24; i++) { v = (i + 1 <= n ? hv[i + 1] + 0 : 0); if (i == hour) v += c; out_h = out_h (i ? "," : "") v }
+  dhist[h] = out_h
+  if ($1 == "S") { dst[h] = "severe"; dsev[h] = "severe" }
+  else if (h != "other") { dst[h] = (h in sst ? sst[h] : dst[h]); dsev[h] = (h in ssev ? ssev[h] : dsev[h]) }
+  next
+}
+mode == "day" && $1 == "R" {
+  line = substr($0, 3); p = trim(norm(line))
+  if (!(p in byp)) next
+  h = byp[p]; if (!(h in dc)) next
+  while (match(line, /([0-9]{1,3}\.){3}[0-9]{1,3}|([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/)) {
+    a = tolower(substr(line, RSTART, RLENGTH)); line = substr(line, RSTART + RLENGTH)
+    if (index("," daddr[h] ",", "," a ",")) continue
+    if (split(daddr[h], tmp, ",") >= 5) break
+    daddr[h] = (daddr[h] == "" ? a : daddr[h] "," a)
+  }
   next
 }
 
@@ -105,6 +161,14 @@ mode == "track" {
 }
 
 END {
+  if (mode == "day") {
+    printf "" > out
+    print "_runs", druns + 1, "", mod, "", "", "", "", "", "", "" > out
+    for (i = 1; i <= drows; i++) {
+      h = dorder[i]
+      print h, dc[h], dfirst[h], dlast[h], druns_h[h], dhist[h], dons[h], daddr[h], dst[h], dsev[h], dpat[h] > out
+    }
+  }
   if (mode == "track" || mode == "verdict") {
     printf "" > out
     for (i = 1; i <= rows; i++) {

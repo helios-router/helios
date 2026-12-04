@@ -2526,8 +2526,8 @@ function logwatchCard(r, reload) {
   drawModels();
   const chosen = r.presets.find(x => x.id === S.model);
   const downloadBox = h("div", { class: "card-actions" },
-    dl ? h("div", { style: "flex:1" }, h("div", { class: "small" }, `Downloading ${dl.file}: ${GB(dl.done)} of ${GB(dl.bytes)}`),
-      h("div", { class: "meter", style: "margin-top:4px" }, h("i", { style: `width:${Math.min(100, 100 * dl.done / dl.bytes).toFixed(1)}%` })))
+    dl ? h("div", { style: "flex:1" }, h("div", { class: "small" }, `Downloading ${dl.file}: ${GB(dl.done)}${dl.bytes ? ` of ${GB(dl.bytes)}` : ""}`),
+      dl.bytes ? h("div", { class: "meter", style: "margin-top:4px" }, h("i", { style: `width:${Math.min(100, 100 * dl.done / dl.bytes).toFixed(1)}%` })) : null)
       : h("button", { class: "btn btn-secondary btn-sm", disabled: !r.presets.length, onclick: () => {
           const target = r.presets.find(x => x.id === S.model) || r.presets.find(x => x.id === r.recommended);
           if (!target) return toast("Pick one of the presets to download", true);
@@ -2535,7 +2535,8 @@ function logwatchCard(r, reload) {
             .then(ok => ok && api("logwatch-model-get", target.id).then(() => { toast("Download started"); setTimeout(reload, 1500); }).catch(e => toast(e.message, true))); } }, "Download selected model"),
     r.download && r.download.state === "failed" ? h("span", { class: "small", style: "color:var(--bad)" }, `Last download failed: ${r.download.error}`) : null,
     chosen && !chosen.downloaded && !dl ? h("span", { class: "muted small" }, "The selected model isn't downloaded yet: triage waits until it is.") : null);
-  const files = Object.entries(r.files || {});
+  const added = new Set((r.userModels || []).map(m => m.file));
+  const files = Object.entries(r.files || {}).filter(([f]) => !added.has(f));
   const filesBox = files.length ? h("ul", { class: "list" }, files.map(([f, b]) => h("li", {}, h("span", { class: "mono small" }, f), h("span", { class: "small muted" }, GB(b),
     h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => confirmDialog(`Delete ${f}?`, "Frees the disk space. You can download it again later.", "Delete", true)
       .then(ok => ok && api("logwatch-model-remove", f).then(() => { toast(`${f} deleted`); reload(); }).catch(e => toast(e.message, true))) }, "Delete"))))) : null;
@@ -2556,7 +2557,22 @@ function logwatchCard(r, reload) {
     r.paused ? h("div", { class: "alert alert-warn small" }, h("strong", {}, "Paused: "), `the router was busy (${r.paused.reason}). Resumes ${fmtAgo(r.paused.until).replace(" ago", "")}`.replace("Resumes in in", "Resumes in"), " ",
       h("button", { class: "btn btn-link btn-sm", onclick: () => api("logwatch-resume").then(() => { toast("Resumed"); reload(); }) }, "Resume now")) : null,
     err,
-    section("Model", modelBox, downloadBox, filesBox),
+    section("Model", modelBox, downloadBox, filesBox,
+      r.thinking ? h("p", { class: "muted small" }, `The selected model ${THINKING_TEXT[r.thinking] || "has an unknown chat template"}.`) : null),
+    section("Your models", userModelsList(r, reload), addModelForm(r, reload),
+      opt(S, "lanMirrors", "Allow LAN mirrors", "Also accept a link to a server on your own network (plain http allowed there). Off: internet https links only.")),
+    section("Daily summary",
+      opt(S.digest, "enabled", "Send a daily summary", "Once a day, Log AI looks at the whole day before for connections a single check can't see: one warning starting right after another, a unit failing at the same hour, one address in several units' lines. Your regular checks pause while it runs."),
+      h("div", { class: "inline-fields" },
+        h("label", { class: "field" }, h("span", {}, "At (local time)"), h("input", { type: "time", class: "mono", value: S.digest.time || "10:00", oninput: ev => { S.digest.time = ev.target.value; } }),
+          h("span", { class: "help" }, "Plus up to 20 minutes; changing it needs Apply. Keep it in the daytime: an \u201cact now\u201d only goes to Flare between 08:00 and 22:00.")),
+        h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "On"), dayPicker(S.digest, "days", "Summary days"))),
+      h("div", { class: "inline-fields" },
+        h("label", { class: "field" }, h("span", {}, "Answer length (tokens)"), numIn(S.digest, "maxTokens", { min: 300, max: 4000 }), h("span", { class: "help" }, "Thinking and answer together."))),
+      opt(S.digest, "thinking", "Let the model think first", "Better at spotting connections, but slow on a small GPU (several minutes). Off: a quicker, plainer summary."),
+      h("label", { class: "field" }, h("span", {}, "Send it to"), h("select", { onchange: ev => { S.digest.notify = ev.target.value; } },
+        h("option", { value: "photon", selected: S.digest.notify !== "off" }, "The Log AI topic (photon), and Flare too if it says act now"),
+        h("option", { value: "off", selected: S.digest.notify === "off" }, "Nowhere: only on this page")))),
     section("Where it runs", bkBox),
     section("Schedule and limits",
       h("div", { class: "inline-fields" },
@@ -2564,6 +2580,13 @@ function logwatchCard(r, reload) {
         h("label", { class: "field" }, h("span", {}, "CPU threads"), numIn(S, "threads", { min: 1, max: 64 })),
         h("label", { class: "field" }, h("span", {}, "CPU limit (%)"), numIn(S, "cpuPercent", { min: 25, max: 6400 }), h("span", { class: "help" }, "100% = one core.")),
         h("label", { class: "field" }, h("span", {}, "Memory cap (MB)"), numIn(S, "memoryMB", { min: 512, placeholder: chosen ? String(chosen.ramMB) : "auto" }), h("span", { class: "help" }, "Empty = what the model needs."))),
+      opt(S.schedule, "enabled", "Only check at set times", "Off: checks run all day, every day. On: only between these times, on these days. Outside them nothing runs, nothing is sent (not even severe lines: they wait for the first check inside the window), and the lines are read then."),
+      h("div", { class: "inline-fields" },
+        h("label", { class: "field" }, h("span", {}, "From"), h("input", { type: "time", class: "mono", value: S.schedule.from, "aria-label": "Checks from", oninput: ev => { S.schedule.from = ev.target.value; } })),
+        h("label", { class: "field" }, h("span", {}, "To"), h("input", { type: "time", class: "mono", value: S.schedule.to, "aria-label": "Checks to", oninput: ev => { S.schedule.to = ev.target.value; } }),
+          h("span", { class: "help" }, "Later than From for a daytime window; earlier for one across midnight."))),
+      h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "On"), dayPicker(S.schedule, "days", "Check days")),
+      h("p", { class: "muted small" }, "Takes effect from the next check, no Apply needed."),
       opt(S, "keepLoaded", "Keep the model loaded", "Faster checks, but holds its memory all the time. Off: the model loads for each check and is unloaded after."),
       opt(S, "shadow", "Shadow mode", "The model also says, per new warning, whether it would go to Flare or Aurora. Only recorded, to judge it against what you mute (System → Mutes): it never changes where a notification goes. Makes each answer a little longer."),
       opt(S, "verdicts", "Send each run's verdict", "After every check, a short low-priority note on the admin-only Log AI topic (photon by default): what the model made of the new warnings, or why the check was skipped. It never goes to Flare.")),
@@ -2590,6 +2613,107 @@ function logwatchCard(r, reload) {
       h("button", { class: "btn btn-link", onclick: () => confirmDialog("Reset AI log triage?", "Back to the defaults: the Small model, every 10 minutes, loaded on demand, with the busy-router pause on.", "Reset")
         .then(ok => ok && api("logwatch-reset").then(() => hwSaved("Back to defaults", reload)).catch(e => hwShowErr(err, e))) }, "Reset to defaults"),
       h("span", { class: "spacer" }), h("span", { class: "muted small" }, "Switch it off under Services above.")));
+}
+
+// Day chips (Mon–Sun) bound to obj[key], like the reboot window's
+const dayPicker = (obj, key, label) => h("div", { class: "net-grid", role: "group", "aria-label": label }, ...DAY_LABELS.map(([k, l]) => h("label", { class: "net-chip" + (obj[key].includes(k) ? " on" : "") },
+  h("input", { type: "checkbox", checked: obj[key].includes(k), onchange: ev => { const set = new Set(obj[key]); ev.target.checked ? set.add(k) : set.delete(k);
+    obj[key] = DAY_LABELS.map(([d]) => d).filter(d => set.has(d)); ev.target.parentElement.classList.toggle("on", ev.target.checked); } }), l)));
+const THINKING_TEXT = { switch: "can think before answering: HeliOS turns that off for each check and on for the daily summary",
+  always: "always thinks before answering (slower checks)", none: "doesn't think first: the daily summary asks it to reason in its answer" };
+const fmtParams = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${Math.round(n / 1e6)}M` : String(n || "?");
+// Models added from a link (helios-ctl logwatch-model-add): what their GGUF header says,
+// whether a source vouched for the file's hash, and Use / Delete
+function userModelsList(r, reload) {
+  const ms = r.userModels || [];
+  if (!ms.length) return h("p", { class: "muted small", style: "margin-top:0" }, "None yet. Add one from a Hugging Face or ModelScope link, or any https link to a .gguf file.");
+  return h("ul", { class: "list" }, ms.map(m => h("li", {},
+    h("div", {}, h("strong", {}, m.name || m.file), " ", h("span", { class: "mono small muted" }, m.file),
+      h("div", { class: "small muted" }, [m.architecture, m.params ? `${fmtParams(m.params)} parameters` : null, m.quant, m.bytes ? GB(m.bytes) : null,
+        m.ramMB ? `needs ~${(m.ramMB / 1024).toFixed(1)} GB RAM` : null, m.license ? `licence ${m.license}` : null].filter(Boolean).join(" · ")),
+      h("div", { class: "chips", style: "margin-top:4px" },
+        m.inUse ? h("span", { class: "badge new" }, "in use") : null,
+        m.verified ? h("span", { class: "badge", title: `sha256 ${m.sha256}` }, m.verifiedBy === "you" ? "checksum matched yours" : "checksum matched the source")
+          : h("span", { class: "badge paused", title: `sha256 ${m.sha256}` }, "unverified"),
+        m.thinking ? h("span", { class: "badge", title: THINKING_TEXT[m.thinking] || "" }, m.thinking === "switch" ? "thinking switch" : m.thinking === "always" ? "always thinks" : "no thinking") : null,
+        !m.fits ? h("span", { class: "badge paused" }, "big for this router") : null)),
+    h("span", {},
+      m.inUse ? null : h("button", { class: "btn btn-link btn-sm", onclick: () => api("logwatch-model-use", m.file).then(() => hwSaved(`${m.name || m.file} selected: apply to use it`, reload)).catch(e => toast(e.message, true)) }, "Use"),
+      h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => confirmDialog(`Delete ${m.file}?`, "Frees the disk space. You can add it again from its link.", "Delete", true)
+        .then(ok => ok && api("logwatch-model-remove", m.file).then(() => { toast(`${m.file} deleted`); reload(); }).catch(e => toast(e.message, true))) }, "Delete")))));
+}
+// "Add a model": paste a link → (a repo: pick a file) → size, RAM, licence, hash → Download
+function addModelForm(r, reload) {
+  const err = h("div", { class: "alert alert-bad small", hidden: true });
+  const out = h("div");
+  const link = h("input", { type: "text", class: "mono", style: "width:100%", spellcheck: "false", autocapitalize: "off",
+    placeholder: "https://huggingface.co/<org>/<repo>/blob/main/<file>.gguf, <org>/<repo>, or any https link to a .gguf", "aria-label": "Model link" });
+  const sha = h("input", { type: "text", class: "mono", style: "width:100%", spellcheck: "false", placeholder: "optional: the file's sha256", "aria-label": "sha256" });
+  const fail = e => { err.textContent = e.message; err.hidden = false; };
+  const show = (res, file) => {
+    if (res.files) return out.replaceChildren(h("p", { class: "small" }, `Pick a file from ${res.repo}`, res.license ? ` (licence ${res.license})` : "", ":"),
+      h("ul", { class: "list" }, res.files.map(f => h("li", {}, h("span", { class: "mono small" }, f.path),
+        h("span", { class: "small muted" }, [f.quant, f.bytes ? GB(f.bytes) : "size unknown"].filter(Boolean).join(" · "), " ",
+          h("button", { class: "btn btn-link btn-sm", onclick: () => resolve(f.path) }, "Choose"))))));
+    const f = res.file;
+    out.replaceChildren(h("div", { class: "card-section" },
+      h("p", { class: "small" }, h("strong", { class: "mono" }, f.file), res.repo ? ` from ${res.repo}` : ""),
+      h("ul", { class: "small" },
+        h("li", {}, f.bytes ? `${GB(f.bytes)} download; needs about ${(f.ramMB / 1024).toFixed(1)} GB of RAM to run.` : "The server didn't say how big it is."),
+        h("li", {}, f.sha256 ? "The source publishes its checksum: HeliOS checks the file against it." : "No published checksum: paste one above, or it's kept as unverified."),
+        res.license ? h("li", {}, `Licence: ${res.license}`) : null,
+        f.tooBig ? h("li", { style: "color:var(--bad)" }, "Too big for this router.") : !f.fits ? h("li", {}, "Bigger than half of this router's spare memory: it may be slow or squeeze other services.") : null,
+        !f.diskOk ? h("li", { style: "color:var(--bad)" }, `Not enough disk space (${f.freeMB} MB free).`) : null),
+      h("div", { class: "alert alert-warn small" }, "Community models aren't checked by HeliOS: only add ones you trust. The model only ever reads your log lines; it can't run anything."),
+      h("div", { class: "card-actions" }, h("button", { class: "btn btn-primary btn-sm", disabled: f.tooBig || !f.diskOk, onclick: ev => {
+        ev.target.disabled = true; err.hidden = true;
+        apiInput(JSON.stringify({ link: link.value.trim(), file: file || null, sha256: sha.value.trim() || null }), "logwatch-model-add")
+          .then(() => { toast("Download started"); setTimeout(reload, 1500); }).catch(e => { ev.target.disabled = false; fail(e); }); } }, "Download"))));
+  };
+  const resolve = file => { err.hidden = true; out.replaceChildren(h("p", { class: "muted small" }, "Looking it up…"));
+    apiInput(JSON.stringify({ link: link.value.trim(), file: file || null }), "logwatch-model-resolve").then(res => show(res, file)).catch(e => { out.replaceChildren(); fail(e); }); };
+  const tokenBox = h("details", {}, h("summary", { class: "small" }, r.hfToken ? "Hugging Face token: stored" : "A gated repository? Add a Hugging Face token"),
+    (() => { const t = h("input", { type: "password", class: "mono", autocomplete: "off", placeholder: "hf_…", "aria-label": "Hugging Face token" });
+      return h("div", { class: "inline-fields" }, t,
+        h("button", { class: "btn btn-secondary btn-sm", onclick: () => apiInput(JSON.stringify({ token: t.value.trim() }), "logwatch-hf-token")
+          .then(x => { t.value = ""; toast(x.hfToken ? "Token stored (encrypted)" : "Token removed"); reload(); }).catch(fail) }, "Save"),
+        h("span", { class: "help" }, "A read token. Kept encrypted on the router; never in state.json, git or logs. Save it empty to remove it.")); })());
+  return h("details", { class: "add-model" }, h("summary", {}, "Add a model from a link"),
+    h("label", { class: "field" }, h("span", {}, "Link"), link), h("label", { class: "field" }, h("span", {}, "sha256 (optional)"), sha),
+    h("div", { class: "card-actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: () => resolve(null) }, "Look it up")),
+    err, out, tokenBox);
+}
+// The daily summary (helios-ctl logwatch-digests): the latest in full, the 14 days
+// before, Useful / Wrong per finding (the shadow check keeps the tally), Run now
+const VERDICT_KIND = { quiet: "ok", "worth a look": "warn", "act now": "bad" };
+function digestCard(d, reload) {
+  const L = d.latest;
+  const status = d.running ? statusEl("idle", "Running…") : L ? statusEl(VERDICT_KIND[(L.model || {}).verdict] || "idle", (L.model || {}).verdict || "no model verdict") : statusEl("idle", "None yet");
+  const byId = {};
+  for (const it of ((L || {}).deterministic || {}).items || []) byId[it.id] = it;
+  const mark = (i, m) => api("logwatch-digest-feedback", L.day, String(i), m).then(() => { toast(m === "clear" ? "Cleared" : "Thanks: noted"); reload(); }).catch(e => toast(e.message, true));
+  const findings = L && L.model ? (L.model.findings.length ? h("ol", { class: "digest-findings" }, L.model.findings.map((f, i) => h("li", {},
+    h("strong", {}, f.what), h("div", { class: "small" }, f.cause),
+    f.action && f.action !== "none" ? h("div", { class: "small" }, h("em", {}, "Suggested: "), f.action) : null,
+    h("div", { class: "small muted" }, `Confidence ${f.confidence}. Patterns: `,
+      ...f.evidence.flatMap((id, k) => [k ? ", " : "", byId[id] ? h("a", { href: `#mutes/${byId[id].hash}`, title: byId[id].pattern }, id) : id])),
+    h("div", { class: "chips" },
+      ["useful", "wrong"].map(m => h("button", { class: "btn btn-link btn-sm" + ((L.feedback || {})[i] === m ? " on" : ""), "aria-pressed": String((L.feedback || {})[i] === m),
+        onclick: () => mark(i, (L.feedback || {})[i] === m ? "clear" : m) }, m === "useful" ? "Useful" : "Wrong")))))) : h("p", { class: "small" }, "No hidden patterns found."))
+    : L ? h("p", { class: "small muted" }, `Log AI didn't run: ${(L.meta || {}).error || (L.meta || {}).skipped || "unknown"}.`) : null;
+  const items = L ? ((L.deterministic || {}).items || []) : [];
+  return card("Daily summary", status,
+    h("p", { class: "muted small", style: "margin-top:0" }, "Once a day Log AI looks at the whole day for connections one check can't see. Code finds the candidates (new, spikes, one after another, a shared address); the model only reasons over that list."),
+    L ? h("div", {}, h("h3", {}, `${L.label || L.day} (${L.day})`), h("p", { class: "small" }, L.deterministic.line), findings,
+      items.length ? h("details", {}, h("summary", { class: "small" }, `What it looked at (${items.length})`),
+        h("ul", { class: "list mute-list" }, items.map(it => h("li", { class: "mute-pattern" }, h("strong", {}, it.id), " ",
+          h("a", { href: `#mutes/${it.hash}` }, h("code", { class: "mono mute-message" }, it.pattern)), h("div", { class: "small muted" }, `${it.count} lines · ${it.why.join("; ")}`))))) : null)
+      : h("p", { class: "small" }, "The first one comes after the next scheduled time, or press Run now."),
+    d.history.length ? h("div", {}, h("h3", {}, "Earlier"), h("ul", { class: "list" }, d.history.map(x => h("li", {}, h("span", {}, x.day),
+      h("span", { class: "small muted" }, `${x.verdict || `(${x.guess}, no model)`}${x.findings ? ` · ${x.findings} finding${x.findings === 1 ? "" : "s"}` : ""}`))))) : null,
+    h("div", { class: "card-actions" }, h("button", { class: "btn btn-secondary btn-sm", disabled: d.running, onclick: ev => { ev.target.disabled = true;
+      api("logwatch-digest-run").then(() => { toast("Summary of today so far started: it can take a few minutes"); setTimeout(reload, 3000); }).catch(e => { ev.target.disabled = false; toast(e.message, true); }); } }, "Run now"),
+      h("span", { class: "muted small" }, "Today so far. Regular checks wait while it runs.")));
 }
 
 // The model's instructions (state.json logwatch.prompt; null = the default). Only the
@@ -2732,7 +2856,10 @@ function shadowCard(s) {
       : h("p", { class: "small" }, s.enabled ? "Nothing recorded yet: it fills in as Log AI sees new warnings." : "Shadow mode is off (System → Log AI)."),
     list("False alarms (it said Flare)", s.examples.falseAlarms, x => x.mutedBy ? `Muted by ${x.mutedBy}.` : "The rules judged it quiet."),
     list("Misses (it said Aurora)", s.examples.misses, () => "It went to Flare and is still unmuted."),
-    s.models.length ? h("p", { class: "muted small" }, `Model: ${s.models.join(", ")}.`) : null);
+    s.models.length ? h("p", { class: "muted small" }, `Model: ${s.models.join(", ")}.`) : null,
+    Object.keys(s.digest || {}).length ? h("div", {}, h("h3", {}, "Daily summary findings you marked"),
+      h("table", { class: "table small" }, h("thead", {}, h("tr", {}, ...["Model", "Days", "Findings", "Useful", "Wrong"].map(c => h("th", {}, c)))),
+        h("tbody", {}, Object.entries(s.digest).map(([m, t]) => h("tr", {}, h("td", { class: "mono" }, m), ...[t.days, t.findings, t.useful, t.wrong].map(v => h("td", {}, String(v)))))))) : null);
 }
 function viewMutes(root) {
   const host = h("div", { class: "grid" });
@@ -3491,8 +3618,12 @@ function viewServices(root) {
 }
 
 function viewLogAi(root) {
-  const lw = h("div");
-  root.append(h("div", { class: "grid" }, lw));
+  const lw = h("div"), dg = h("div");
+  root.append(h("div", { class: "grid" }, dg, lw));
+  const loadDg = () => api("logwatch-digests").then(d => {
+    dg.replaceChildren(digestCard(d, loadDg));
+    if (d.running) setTimeout(() => { if (document.body.contains(dg)) loadDg(); }, 5000);
+  }).catch(() => dg.replaceChildren());
   const loadLw = () => api("logwatch").then(r => {
     lw.replaceChildren(logwatchCard(r, loadLw));
     // Follow a running download; skip a refresh while someone is typing in the card
@@ -3502,7 +3633,7 @@ function viewLogAi(root) {
       loadLw();
     }, 2000);
   }).catch(loadError(lw));
-  const load = () => loadServices().then(() => SERVICES.logwatch && SERVICES.logwatch.enabled ? loadLw()
+  const load = () => loadServices().then(() => SERVICES.logwatch && SERVICES.logwatch.enabled ? (loadDg(), loadLw())
     : lw.replaceChildren(serviceOffCard("logwatch", "AI log triage", "A local language model reads warnings in the logs and notifies you when something needs attention.", load)))
     .catch(loadError(lw));
   load();

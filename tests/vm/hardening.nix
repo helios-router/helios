@@ -176,6 +176,29 @@ in
         upcoming = router.succeed("systemctl list-timers logwatch.timer --no-legend --no-pager").strip()
         assert upcoming and not upcoming.startswith("-"), upcoming
 
+    with subtest("Log AI: the daily summary runs on its timer and pauses the checks"):
+        # Its timer: a quiet hour, spread out, caught up after downtime
+        timer = router.succeed("systemctl cat helios-logwatch-digest.timer")
+        assert "OnCalendar=*-*-* 10:00:00" in timer and "RandomizedDelaySec=" in timer and "Persistent=true" in timer, timer
+        # Regular checks are skipped while it runs (ExecCondition), and it waits for them
+        router.succeed("systemctl cat logwatch.service | grep -q 'helios-logwatch-digest.service'")
+        # A day table like the one each check keeps (no model here: the code's part goes out)
+        day = router.succeed("date -d yesterday +%F").strip()
+        router.succeed("mkdir -p /var/lib/logwatch/worker/days && printf '%b\\n' "
+                       "'_runs\t144\t\t1430\t\t\t\t\t\t\t' "
+                       "'aaaaaaaaaaaaaaaa\t4\t60\t900\t3\t0,0,0,4,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\t180,600\t\tnew\t\tsystemd-networkd.service: wan: Lost carrier' "
+                       f"> /var/lib/logwatch/worker/days/{day}.tsv")
+        router.succeed("systemctl start helios-logwatch-digest.service")
+        router.wait_until_succeeds(f"test -s /var/lib/logwatch/worker/digests/{day}.json", timeout=120)
+        out = router.succeed("journalctl -u helios-logwatch-digest -o cat")
+        print(out)
+        # Sent (well, tried: notifications are off in this VM) to the admin-only Log AI topic
+        assert '"tried":["logwatch"]' in out, out
+        digest = json.loads(router.succeed(f"cat /var/lib/logwatch/worker/digests/{day}.json"))
+        assert digest["deterministic"]["items"][0]["id"] == "P1", digest
+        assert digest["meta"].get("error") == "the model isn't downloaded yet", digest["meta"]
+        assert router.succeed("stat -c %a /var/lib/logwatch/worker/digests").strip() == "700"
+
     with subtest("Remote access: container up, folders owned by their services"):
         router.wait_for_unit("container@heliosphere.service", timeout=300)
         # networkd leaves the container link alone (systemd's default for it runs a

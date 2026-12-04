@@ -1,6 +1,7 @@
 # logwatch.sh — run by logwatch.service (modules/discovery.nix). Bash, set -euo pipefail via writeShellApplication.
 # Env (set by the unit): STATE_DIR LLM_URL PROMPT_FILE MUTES_FILE SEVERE_FILE WATCH_FILE NTFY_BASE TOPIC_FLARE TOPIC_AURORA
 #   MAX_LINES MUTE_URL WARMUP WARMUP_WINDOW WARMUP_COUNT WARMUP_RUNS WARMUP_GROWTH
+#   DAY HOUR MOD: the router's local date, hour and minute of the day (the container runs in UTC)
 # LOGWATCH_FILTER (pkgs/logwatch-filter.jq) and LOGWATCH_AWK (pkgs/logwatch.awk): discovery.nix sets them ahead of this text
 # Publish token: $CREDENTIALS_DIRECTORY/ntfy-token (systemd LoadCredential)
 # Writes how the run went to $STATE_DIR/last-run.json; `helios-ctl logwatch-report`
@@ -18,9 +19,13 @@
 # before it. WARMUP=off: straight to Flare. State: seen.tsv (columns in logwatch.awk).
 # Flare and Aurora messages about patterns carry a Mute button: a link to Photosphere
 # (MUTE_URL) with the pattern ids, nothing else. Muting needs an admin sign-in there.
+# Every run also adds to today's table (days/<DAY>.tsv, logwatch.awk mode=day): counts per
+# pattern and hour, when it came back, the addresses in its lines. The daily summary
+# (helios-ctl logwatch-digest) works from that instead of a day of journal.
 
 : "${WARMUP:=on}" "${WARMUP_WINDOW:=360}" "${WARMUP_COUNT:=5}" "${WARMUP_RUNS:=3}" "${WARMUP_GROWTH:=3}" "${MUTE_URL:=}"
 : "${SHADOW:=on}" "${MODEL_NAME:=unknown}"
+: "${DAY:=$(date +%F)}" "${HOUR:=$(date +%-H)}" "${MOD:=$(( $(date +%-H) * 60 + $(date +%-M) ))}"
 shadow="$STATE_DIR/shadow.jsonl"   # Log AI shadow mode: what the model would have done per pattern (never acted on)
 SHADOW_MAX=20                      # patterns per run the model gives a route for (keeps the prompt and answer small)
 seen="$STATE_DIR/seen.tsv"          # one row per pattern, pruned 7 days after it was first seen
@@ -64,10 +69,35 @@ mute_button() {  # stdin: pattern hashes, one per line
 }
 
 norm() { sed -E 's/0x[0-9a-fA-F]+/#/g; s/[0-9]+/#/g'; }
+patterns() {  # $1=lines $2=tag -> "tag\tcount\thash\tpattern"
+  [[ -z "$1" ]] && return 0
+  norm <<<"$1" | sort | uniq -c | sort -rn | while read -r c pat; do
+    printf '%s\t%s\t%s\t%s\n' "$2" "$c" "$(printf '%s' "$pat" | sha1sum | cut -c1-16)" "$pat"
+  done
+}
+
+# Today's table for the daily summary. Runs on every exit, so quiet runs count too; a
+# failure here never fails the run.
+all_raw="" tracked=""
+day_update() {
+  [[ "$DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$HOUR" =~ ^[0-9]+$ && "$MOD" =~ ^[0-9]+$ ]] || return 0
+  local dir="$STATE_DIR/days" severe=""
+  mkdir -p "$dir" && touch "$dir/$DAY.tsv" || return 0
+  [[ -n "$all_raw" ]] && severe="$(grep -i -E -f "$SEVERE_FILE" <<<"$all_raw" || true)"
+  { [[ -n "$severe" ]] && patterns "$severe" S | awk -F'\t' -v OFS='\t' '{ print $1, $3, $2, $4 }'
+    [[ -n "$tracked" ]] && awk -F'\t' -v OFS='\t' '{ print "P", $2, $3, $4 }' <<<"$tracked"
+    [[ -n "$all_raw" ]] && awk '{ print "R\t" $0 }' <<<"$all_raw"
+    true; } | awk -v mode=day -v hour="$HOUR" -v mod="$MOD" -v maxrows=1500 -v out="$dir/$DAY.tsv.tmp" \
+      -f "$LOGWATCH_AWK" "$dir/$DAY.tsv" "$seen" - \
+    && mv "$dir/$DAY.tsv.tmp" "$dir/$DAY.tsv"
+  find "$dir" -name '*.tsv' -mtime +10 -delete 2>/dev/null || true
+}
+trap 'day_update || echo "Couldn'"'"'t update the day table" >&2' EXIT
 
 # Parse the warning-and-worse entries from stdin: "unit: message". The filter drops
 # lines whose own level tag says info or lower (see logwatch-filter.jq).
 raw="$(jq -r -f "$LOGWATCH_FILTER" | tr '\t\r' '  ' || true)"
+all_raw="$raw"
 [[ -z "$raw" ]] && { record quiet; exit 0; }
 
 # 1. Severe: always alert at once, no AI and no warm-up
@@ -105,12 +135,6 @@ quiet_lines="$(awk -F'\t' '$1 != "keep" { print $3 }' <<<"$classified")"
 #    the model, never warmed up or pushed.
 watch="$(grep -i -E -f "$WATCH_FILE" <<<"$raw" || true)"
 rest="$(grep -v -i -E -f "$WATCH_FILE" <<<"$raw" || true)"
-patterns() {  # $1=lines $2=tag -> "tag\tcount\thash\tpattern"
-  [[ -z "$1" ]] && return 0
-  norm <<<"$1" | sort | uniq -c | sort -rn | while read -r c pat; do
-    printf '%s\t%s\t%s\t%s\n' "$2" "$c" "$(printf '%s' "$pat" | sha1sum | cut -c1-16)" "$pat"
-  done
-}
 now=$(date +%s)
 tracked="$({ patterns "$watch" W; patterns "$rest" M; patterns "$quiet_lines" X; } | awk -v mode=track -v now="$now" -v cutoff=$((now - 604800)) \
   -v win=$((WARMUP_WINDOW * 60)) -v cthr="$WARMUP_COUNT" -v rthr="$WARMUP_RUNS" -v growth="$WARMUP_GROWTH" \

@@ -291,6 +291,69 @@ async function checkLogAiPrompt(page) {
   await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
 }
 
+// Log AI: the daily summary card (findings link to their patterns, Useful/Wrong, Run now)
+// and "Add a model from a link" (bad links refused, a repo's quants listed, then a download
+// that shows up under Your models, marked verified, with Use)
+async function checkLogAiDigestAndModels(page) {
+  await page.goto(url + "#overview");
+  await page.goto(url + "#logai");
+  const view = page.locator("#view");
+  const turnOn = view.getByRole("button", { name: "Turn on", exact: true });
+  await view.getByRole("heading", { name: "AI log triage", exact: true }).waitFor();
+  if (await turnOn.count()) await turnOn.click();
+  const dg = view.locator(".card").filter({ has: page.getByRole("heading", { name: "Daily summary", exact: true }) }).first();
+  await dg.getByText("The WAN link dropped three times overnight", { exact: false }).waitFor();
+  const link = dg.getByRole("link", { name: "P1", exact: true }).first();
+  if (await link.getAttribute("href") !== "#mutes/4c1f0e9a7b2d3e51") throw new Error("a finding's pattern doesn't link to the Mutes page");
+  await dg.getByRole("button", { name: "Useful", exact: true }).first().click();
+  await dg.locator('button[aria-pressed="true"]').filter({ hasText: "Useful" }).waitFor();
+  await dg.getByRole("button", { name: "Run now", exact: true }).click();
+  await page.getByText("Summary of today so far started", { exact: false }).waitFor();
+  await dg.getByRole("heading", { name: /^today so far/ }).waitFor();
+  // Add a model
+  const add = view.locator("details.add-model");
+  await add.locator(":scope > summary").click();
+  const box = add.getByLabel("Model link", { exact: true });
+  await box.fill("file:///etc/passwd");
+  await add.getByRole("button", { name: "Look it up", exact: true }).click();
+  await add.getByText("only https links", { exact: false }).waitFor();
+  await box.fill("https://huggingface.co/example-org/Example-3B-GGUF");
+  await add.getByRole("button", { name: "Look it up", exact: true }).click();
+  await add.getByText("Example-3B-Q4_K_M.gguf", { exact: true }).waitFor();
+  await add.locator("li").filter({ hasText: "Example-3B-Q4_K_M.gguf" }).getByRole("button", { name: "Choose", exact: true }).click();
+  await add.getByText("The source publishes its checksum", { exact: false }).waitFor();
+  await add.getByText("Community models aren't checked by HeliOS", { exact: false }).waitFor();
+  await add.getByRole("button", { name: "Download", exact: true }).click();
+  await page.getByText("Download started", { exact: true }).waitFor();
+  const yours = view.locator(".card-section").filter({ has: page.getByRole("heading", { name: "Your models", exact: true }) });
+  await yours.getByText("Example-3B-Q4_K_M", { exact: true }).waitFor({ timeout: 20000 });
+  await yours.locator("li").filter({ hasText: "Example-3B-Q4_K_M" }).getByText("checksum matched the source", { exact: true }).waitFor();
+  await yours.locator("li").filter({ hasText: "Example-3B-Q4_K_M" }).getByRole("button", { name: "Use", exact: true }).click();
+  await yours.locator("li").filter({ hasText: "Example-3B-Q4_K_M" }).getByText("in use", { exact: true }).waitFor();
+  // Daily summary settings, and a schedule for the regular checks (a window across midnight is fine)
+  const sec = view.locator(".card-section").filter({ has: page.getByRole("heading", { name: "Daily summary", exact: true }) });
+  await sec.getByText("Your regular checks pause while it runs", { exact: false }).waitFor();
+  await sec.getByRole("group", { name: "Summary days" }).getByText("Sun", { exact: true }).click();
+  const sched = view.locator(".card-section").filter({ has: page.getByRole("heading", { name: "Schedule and limits", exact: true }) });
+  await sched.getByText("Only check at set times", { exact: true }).click();
+  await sched.getByLabel("Checks from", { exact: true }).fill("23:00");
+  await sched.getByLabel("Checks to", { exact: true }).fill("23:00");
+  await view.getByRole("button", { name: "Save", exact: true }).click();
+  await view.getByText("schedule.from and schedule.to must differ", { exact: true }).waitFor();
+  await sched.getByLabel("Checks to", { exact: true }).fill("07:00");
+  await sched.getByRole("group", { name: "Check days" }).getByText("Sat", { exact: true }).click();
+  await view.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("AI log triage settings saved", { exact: false }).waitFor();
+  const saved = await page.evaluate(() => window.cockpit.spawn(["helios-ctl", "logwatch"]).then(JSON.parse));
+  const s = saved.settings;
+  if (!s.schedule.enabled || s.schedule.from !== "23:00" || s.schedule.to !== "07:00" || s.schedule.days.includes("sat") || s.digest.days.includes("sun"))
+    throw new Error(`schedule not saved: ${JSON.stringify([s.schedule, s.digest.days])}`);
+  // Leave no pending changes for the tests after this one
+  if (await page.locator("#pending").isHidden()) await page.locator("#head-pending").click();
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+}
+
 // A backend restart under the page (problem "terminated"/"disconnected"): no uncaught
 // error (Cockpit's Oops), no error toast, a quiet note, then the frame reloads by itself.
 // Other failures still show as errors.
@@ -864,6 +927,7 @@ async function run(engine, size) {
   await checkOverviewUpdates(page).catch(error => fail(`overview updates card: ${error.message}`));
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
   await checkLogAiPrompt(page).catch(error => fail(`Log AI prompt: ${error.message}`));
+  await checkLogAiDigestAndModels(page).catch(error => fail(`Log AI digest and models: ${error.message}`));
   await checkKeyUpgrade(page).catch(error => fail(`key upgrade wizard: ${error.message}`));
   await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
   const adminPage = await ctx.newPage();

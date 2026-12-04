@@ -93,7 +93,7 @@ def obj(fdp, depth=0):
 def ascii_strings(x, where):
     if isinstance(x, str):
         # The model's instructions may also have line breaks and tabs (and nothing else)
-        extra = "\n\t" if where == "logwatch.prompt" else ""
+        extra = "\n\t" if where in ("logwatch.prompt", "logwatch.digestPrompt") else ""
         assert all(" " <= c <= "~" or c in extra for c in x), f"{where}: stored a non-ASCII or control string {x!r}"
     elif isinstance(x, dict):
         for k, v in x.items():

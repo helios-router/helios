@@ -1,11 +1,23 @@
 #!/bin/sh
 # systemd-creds encrypt --with-key=host --name=NAME - OUT: "encrypts" stdin as ENC(NAME):<data>
-[ "$1" = encrypt ] || exit 1
-name=""; out=""
-for a in "$@"; do
-  case "$a" in --name=*) name=${a#--name=} ;; esac
-  out=$a   # the last argument is the output file
-done
-printf 'ENC(%s):' "$name" > "$out"
-cat >> "$out"
-echo "systemd-creds $*" >> "${STUB_LOG:-/dev/null}"
+# systemd-creds decrypt --name=NAME IN -: prints the data back (the name must match)
+case "$1" in
+  encrypt)
+    name=""; out=""
+    for a in "$@"; do
+      case "$a" in --name=*) name=${a#--name=} ;; esac
+      out=$a   # the last argument is the output file
+    done
+    printf 'ENC(%s):' "$name" > "$out"
+    cat >> "$out"
+    echo "systemd-creds $*" >> "${STUB_LOG:-/dev/null}" ;;
+  decrypt)
+    name=""; in=""
+    for a in "$@"; do
+      case "$a" in --name=*) name=${a#--name=} ;; decrypt|-) ;; *) in=$a ;; esac
+    done
+    data=$(cat "$in") || exit 1
+    case "$data" in "ENC($name):"*) printf '%s' "${data#"ENC($name):"}" ;; *) exit 1 ;; esac
+    echo "systemd-creds decrypt --name=$name" >> "${STUB_LOG:-/dev/null}" ;;
+  *) exit 1 ;;
+esac

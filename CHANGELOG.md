@@ -7,6 +7,33 @@ track `main` through the flake, and the commit hash is the version.
 
 ## [Unreleased]
 
+### Added
+- Log AI: a **daily summary**. Once a day (10:00 by default) Log AI looks at the whole
+  day before for connections a per-warning check can't see: one warning starting right
+  after another, a unit failing at the same hour, one address in several units' lines,
+  a link reset followed by DHCP or WAN renewals, slow growth. Code finds the candidates
+  from a small per-day table each check keeps; the model (thinking on, when it has a
+  switch) reasons over that list and must cite the pattern ids it uses. Sent to the
+  admin-only Log AI topic, and to Flare on "act now" but only between 08:00 and 22:00,
+  so it never wakes anyone. Still sent without the model, with the reason. Pick its time
+  and days in Photosphere.
+- Log AI: a **schedule for the regular checks** (Photosphere → Log AI → Schedule and
+  limits): only between set times, on set days (a window across midnight works).
+  Outside it nothing runs or is sent; the lines are read at the first check inside. Regular checks wait while it runs. Photosphere → Log AI shows the latest,
+  14 days of history, Useful/Wrong per finding (tallied per model) and Run now.
+- Log AI: **add a model from a link**: Hugging Face (file links, `hf://`, or a repo with
+  a quant picker), ModelScope, or any https `.gguf` link. https only (LAN mirrors on
+  request), no credentials in links, no private or local destinations (checked on the
+  connection and every redirect), size checked against the router's RAM and disk,
+  resumable, sha256 checked against the source or yours (else marked unverified), GGUF
+  header and architecture checked. Optional Hugging Face token for gated repos, kept
+  encrypted. The shipped presets and the default are unchanged.
+
+### Changed
+- Log AI: llama.cpp pinned to release v1.1.1 (`pkgs/llama-cpp.json`, with the
+  architectures it knows; `tests/update-llama-cpp.sh` bumps it), for newer model
+  families such as Qwen3.5. Every triage request still sends `enable_thinking: false`.
+
 ### Changed
 - Photosphere: **Printing** moved from System to Devices, and no longer needs
   Advanced mode. It's listed while the print server is on or printers are set up;

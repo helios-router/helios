@@ -1,0 +1,15 @@
+#!/bin/sh
+# journalctl: the lines of $STUB_JOURNAL (a file) that match -g PATTERN (all of them
+# without -g); --list-boots prints []. Other options are ignored. No file: nothing.
+pat=""; boots=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -g|--grep) pat=$2; shift ;;
+    --list-boots) boots=1 ;;
+  esac
+  shift
+done
+echo "journalctl -g $pat" >> "${STUB_LOG:-/dev/null}"
+if [ "$boots" = 1 ]; then echo "[]"; exit 0; fi
+[ -n "${STUB_JOURNAL:-}" ] && [ -f "$STUB_JOURNAL" ] || exit 0
+if [ -n "$pat" ]; then grep -E -- "$pat" "$STUB_JOURNAL" || true; else cat "$STUB_JOURNAL"; fi

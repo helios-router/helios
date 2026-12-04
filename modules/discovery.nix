@@ -22,13 +22,10 @@ let
   st = lib.recursiveUpdate catalog.defaults (cfg.state.logwatch or { });
   backend = cfg.internal.logwatchBackend;
   local = backend != "remote";
-  # Upstream GHCR manifest indexes for server, server-cuda, server-vulkan and server-rocm.
-  llamaDigest = {
-    cpu = "sha256:11db9939fa0e13f9710791550f6f1b9601ebb9a4c70d63b6aae828d69bb82e6f";
-    cuda = "sha256:4e6f259ed676341a95570fec504ca9d7402ae3fd265c3470afe7f7261112d0bb";
-    vulkan = "sha256:7c03885f657cc7a4bdf0202f57fde8d5419ab3f1ce409a3a2d631cd689778660";
-    rocm = "sha256:065824e1f5f3f8f259d00f58fcac84c4361cdee1453a6a89d198464e8b2fcc97";
-  }.${backend};
+  # Upstream GHCR manifest indexes for server, server-cuda, server-vulkan and server-rocm,
+  # pinned to one llama.cpp release in pkgs/llama-cpp.json (tests/update-llama-cpp.sh)
+  llamaCpp = lib.importJSON ../pkgs/llama-cpp.json;
+  llamaDigest = llamaCpp.digests.${backend};
   llamaImage = "ghcr.io/ggml-org/llama.cpp@${llamaDigest}";
   podman = lib.getExe config.virtualisation.podman.package;
   nvidiaToolkit = backend == "cuda" && config.hardware.nvidia-container-toolkit.enable;
@@ -43,10 +40,25 @@ let
   # (i915, Vulkan): 3.7 GB peak for the small preset's 2.5 GB. It's a ceiling, not a
   # reservation: a discrete GPU keeps the weights in its own memory and uses less.
   gpuOverheadMB = if local && backend != "cpu" then 1536 else 0;
+  # A model added from a link records its own estimate (customRamMB, from its GGUF header)
+  customRamMB = if st.model == "custom" && builtins.isInt (st.customRamMB or null)
+    && st.customRamMB >= 256 && st.customRamMB <= 262144 then st.customRamMB else null;
   memoryMB = if st.memoryMB != null then st.memoryMB
-    else (if preset != null then preset.ramMB else 2560) + gpuOverheadMB;
+    else (if preset != null then preset.ramMB else if customRamMB != null then customRamMB else 2560) + gpuOverheadMB;
   llmUrl = if local then "http://127.0.0.1:8090" else lw.remoteUrl;
   ctl = "${cfg.internal.helios-ctl}/bin/helios-ctl";
+  systemctl = "${pkgs.systemd}/bin/systemctl";
+  # The daily summary (helios-ctl logwatch-digest): site.nix helios.logwatch.digest.*, then
+  # state.json logwatch.digest (Photosphere → Log AI). Only enabled and time shape units;
+  # helios-ctl reads the rest (notify, maxTokens, thinking, digestPrompt) each run.
+  digest = (catalog.defaults.digest // lib.filterAttrs (_: v: v != null) { enabled = lw.digest.enable; time = lw.digest.time; })
+    // (if builtins.isAttrs (cfg.state.logwatch.digest or null) then cfg.state.logwatch.digest else { });
+  digestTimeOk = builtins.isString digest.time && builtins.match "([01][0-9]|2[0-3]):[0-5][0-9]" digest.time != null;
+  digestOn = (digest.enabled or true) == true;
+  # The model is stopped after a run unless the other one (logwatch or the summary) is using it
+  # (A oneshot that's running is "activating", which is-active doesn't count: check the state.)
+  busy = unit: "case $(${systemctl} show -P ActiveState ${unit}) in active|activating|deactivating) true ;; *) false ;; esac";
+  stopLlama = other: "+${pkgs.bash}/bin/bash -c '${busy other} || ${systemctl} stop llama-cpp.service'";
 
   # helios-ai-model.service downloads the model at runtime (into /var/lib/llm, not the
   # Nix store: a 2-10 GB blob there would be copied by every build, closure copy and
@@ -191,6 +203,7 @@ let
           --env NTFY_BASE --env TOPIC_FLARE --env TOPIC_AURORA --env MAX_LINES --env MUTE_URL \
           --env WARMUP --env WARMUP_WINDOW --env WARMUP_COUNT --env WARMUP_RUNS --env WARMUP_GROWTH \
           --env SHADOW --env MODEL_NAME --env PROMPT_FILE --volume "$PROMPT_FILE:$PROMPT_FILE:ro" \
+          --env DAY="$(date +%F)" --env HOUR="$(date +%-H)" --env MOD="$(( $(date +%-H) * 60 + $(date +%-M) ))" \
           --volume "$worker:/work" --volume "$SEVERE_FILE:$SEVERE_FILE:ro" \
           --volume "$WATCH_FILE:$WATCH_FILE:ro" "''${credentials[@]}" ${logwatchImage}
       mv "$next_cursor" "$cursor"
@@ -214,6 +227,9 @@ lib.mkMerge [
 (lib.mkIf (cfg.internal.on "logwatch") {
   # helios-ctl only accepts these; this catches a hand-edited state.json
   assertions = [{
+    assertion = digestTimeOk;
+    message = "state.json logwatch.digest.time must be HH:MM (24-hour), like 10:00";
+  } {
     assertion = st.model != "custom" || st.customPath == null
       || builtins.match "/var/lib/llm/[A-Za-z0-9_-][A-Za-z0-9._-]*[.]gguf" st.customPath != null;
     message = "state.json logwatch: customPath must be a .gguf file directly in /var/lib/llm";
@@ -402,7 +418,13 @@ lib.mkMerge [
       # An ExecCondition, not ConditionPathExists: a unit skipped by a Condition never
       # starts, so the timer's OnUnitActiveSec has nothing to count from and the timer
       # can stop for good. A skipped ExecCondition still counts as a run.
-      ExecCondition = [ "+${ctl} logwatch-guard --check" ]
+      # Not while the daily summary runs either: on a small GPU it can take many minutes,
+      # and a check alongside it would load the model's memory and CPU twice over. The
+      # skipped run's journal lines stay for the next one (the cursor only moves on a run).
+      # And only inside the schedule set in Photosphere (state.json logwatch.schedule, read
+      # each run: no Apply needed). Outside it the lines wait for the first run inside.
+      ExecCondition = [ "+${ctl} logwatch-guard --check" "+${ctl} logwatch-schedule --check"
+        "+${pkgs.bash}/bin/bash -c '! { ${busy "helios-logwatch-digest.service"}; }'" ]
         ++ lib.optional local "${pkgs.coreutils}/bin/test -e ${lib.escapeShellArg modelPath}";
       # Wait (up to 3 min) for the model to load when it's started on demand
       ExecStartPre = lib.mkIf local "${pkgs.bash}/bin/bash -c 'for i in $(seq 90); do ${pkgs.curl}/bin/curl -fsS -m 2 ${llmUrl}/health >/dev/null 2>&1 && exit 0; sleep 2; done; echo model did not load; exit 1'";
@@ -411,7 +433,7 @@ lib.mkMerge [
       # admin-only Log AI topic. ExecStopPost also runs after a skipped ExecCondition
       # ($SERVICE_RESULT=exec-condition) or a failed run, so every timer run gets one line.
       # With notifications off it only logs the line to the journal.
-      ExecStopPost = lib.optional (local && !st.keepLoaded) "+${pkgs.systemd}/bin/systemctl stop llama-cpp.service"
+      ExecStopPost = lib.optional (local && !st.keepLoaded) (stopLlama "helios-logwatch-digest.service")
         ++ lib.optional st.verdicts "-${ctl} logwatch-report";
       StateDirectory = "logwatch";
       StateDirectoryMode = "0700";
@@ -432,6 +454,46 @@ lib.mkMerge [
       OnBootSec = "5min";
       OnActiveSec = "2min";
       OnUnitActiveSec = "${toString st.interval}min";
+    };
+  };
+
+  # The daily summary: one thinking pass over the day before, at a quiet hour. Same slice,
+  # guard and model as logwatch; logwatch's runs wait (ExecCondition above) while it goes.
+  # Without the model it still sends the part code works out.
+  systemd.services.helios-logwatch-digest = {
+    description = "HeliOS Log AI daily summary";
+    restartIfChanged = false;
+    after = lib.optional local "llama-cpp.service" ++ [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    environment = {
+      STATE_DIR = "/var/lib/logwatch";
+      LLM_URL = llmUrl;
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      Slice = "helios-ai.slice";
+      # Not paused; and a day the summary is on (logwatch.digest.days; Run now always goes)
+      ExecCondition = [ "${ctl} logwatch-guard --check" "${ctl} logwatch-schedule --check --digest" ];
+      # Waits for a running logwatch, starts the model, waits up to 3 min for it to load
+      ExecStart = "${ctl} logwatch-digest";
+      ExecStopPost = lib.optional (local && !st.keepLoaded) (stopLlama "logwatch.service");
+      TimeoutStartSec = "45min";
+      Nice = 10;
+      StateDirectory = "logwatch";
+      StateDirectoryMode = "0700";
+      ProtectSystem = "strict";
+      ReadWritePaths = [ "/var/lib/logwatch" "/var/lib/helios" ];
+      ProtectHome = true;
+      PrivateTmp = true;
+      NoNewPrivileges = true;
+    };
+  };
+  systemd.timers.helios-logwatch-digest = lib.mkIf (digestOn && digestTimeOk) {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* ${digest.time}:00";
+      RandomizedDelaySec = "20min";
+      Persistent = true;          # a router that was off at that time sends it when it's back (Flare only by day)
     };
   };
 
