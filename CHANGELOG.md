@@ -8,6 +8,10 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Changed
+- Photosphere: **Printing** moved from System to Devices, and no longer needs
+  Advanced mode. It's listed while the print server is on or printers are set up;
+  otherwise Devices says where to turn it on. The CUPS link, its password note and
+  the driver details stay in Advanced mode. `#printing` links still work.
 - Notifications: a long message in the history is no longer cut off for good. It
   shows its start; click it (or **Show all**) to read the whole message, line breaks
   and all, and **Show less** to fold it again.

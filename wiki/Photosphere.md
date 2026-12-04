@@ -6,12 +6,12 @@ Photosphere is the HeliOS dashboard. If this is your first time using it, start 
 | --- | --- |
 | Anywhere | [Header and navigation](Page-Header-and-Navigation) |
 | Overview | [Overview](Page-Overview) |
-| Devices | [Clients](Page-Devices), [Hardware & drivers](Page-Hardware) |
+| Devices | [Clients](Page-Devices), [Printing](Page-Printing), [Hardware & drivers](Page-Hardware) |
 | Networks | [Networks](Page-Networks), [DNS & filtering](Page-Filtering), [Internet & QoS](Page-QoS) |
 | Firewall | [Rules](Page-Firewall), [UPnP & Port Forwarding](Page-UPnP) |
 | Remote access | [Heliosphere and Admin Tailscale screens](Page-Remote-Access) |
 | Insights | [Traffic](Page-Traffic), [Activity & history](Page-History) |
-| System | [Notifications](Page-Notifications), [Mutes](Page-Mutes), [Log AI](Page-Log-AI), [Updates](Page-Updates), [Account & sign-in](Page-Account), [Printing](Page-Printing), [Services](Page-Services), [Advanced](Page-Advanced) |
+| System | [Notifications](Page-Notifications), [Mutes](Page-Mutes), [Log AI](Page-Log-AI), [Updates](Page-Updates), [Account & sign-in](Page-Account), [Services](Page-Services), [Advanced](Page-Advanced) |
 
 ## How the dashboard applies a change
 

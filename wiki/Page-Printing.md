@@ -1,6 +1,8 @@
-# Printing (System, Advanced)
+# Printing
 
-An optional print server (CUPS) running in Podman on the router. It shares USB and network printers with the networks you choose, and announces them so phones, tablets and computers find them on their own (AirPrint / IPP). It is under **System -> Printing**, an advanced section (switch to Advanced; see [Header and navigation](Page-Header-and-Navigation)), and it only appears when the Print server service is on.
+An optional print server (CUPS) running in Podman on the router. It shares USB and network printers with the networks you choose, and announces them so phones, tablets and computers find them on their own (AirPrint / IPP). It is under **Devices -> Printing** (see [Header and navigation](Page-Header-and-Navigation)) and does not need Advanced mode. It is listed while the Print server service is on, or while printers are still set up. Otherwise the Devices page says to turn it on under System -> Services (Advanced). Old `#printing` links keep working.
+
+Advanced mode adds the technical parts: **Open CUPS** and its password note, the Driver column and the Drivers card.
 
 ## If the print server is off
 
@@ -14,7 +16,7 @@ Whether it starts on is set in `site.nix` (`helios.printing.enable`); the switch
 |---|---|
 | Status | **Running** (green) or **Not running** (red). Based on whether CUPS answers. |
 | Text | "Shared with *Family, Guests*. Phones, tablets and computers there find the printers on their own." If no network has the Printing access option: "No network has printing access yet (Networks, access)." Set that per network on [Networks](Page-Networks). |
-| **Open CUPS** | Opens CUPS's own web page at `http://<admin network gateway>:631/` in a new tab. It has every advanced option (paper, trays, quality, access lists) and uses the `print-admin` login and the root-only password in `/var/lib/helios/cups-password`. Only shown if an admin network exists. |
+| **Open CUPS** (Advanced) | Opens CUPS's own web page at `http://<admin network gateway>:631/` in a new tab. It has every advanced option (paper, trays, quality, access lists) and uses the `print-admin` login and the root-only password in `/var/lib/helios/cups-password`. Only shown if an admin network exists. |
 
 ## Printers card
 
@@ -23,7 +25,7 @@ Button: **Add printer**. Empty text: "No printers yet. Plug one in by USB or con
 | Column | Meaning |
 |---|---|
 | Printer | The name people see (description), a **default** badge if it is the default printer, the queue name in small type, and the location if set. |
-| Driver | "Driverless" or the driver model (shortened, hover for the full name), and under it the connection type (`usb`, `ipp`, `socket`, ...). |
+| Driver (Advanced) | "Driverless" or the driver model (shortened, hover for the full name), and under it the connection type (`usb`, `ipp`, `socket`, ...). |
 | Status | **Ready**, **Printing** or **Paused**, plus "N in queue". "Not set up yet: apply" when the printer is saved but has not been created in CUPS yet; a dash when CUPS is not running. |
 
 Row buttons:
@@ -49,7 +51,7 @@ Buttons: **Add printer** / **Save**, **Cancel**, and for existing printers **Rem
 
 Saving, adding and removing are pending changes. When you apply, the printers are created or updated in CUPS. Printers you remove are deleted from CUPS right after the apply (and after a rollback), because the configuration tool itself only creates and updates them.
 
-If the driver search cannot find your model, enable a driver package in the Drivers card below, apply, then search again.
+If the driver search cannot find your model, enable a driver package in the Drivers card below (Advanced mode), apply, then search again.
 
 ## Found on your network card
 
@@ -61,7 +63,7 @@ Empty text: "Nothing new. USB printers show up when plugged in; network printers
 
 Shows jobs waiting: job id (`queue-12`), printer, who sent it, size, when, and a **Cancel** button (immediate). Empty text: "Nothing waiting."
 
-## Drivers card
+## Drivers card (Advanced)
 
 Choose **Driverless** for printers that support IPP Everywhere. For other printers, enable one or more driver packages in the Drivers card.
 

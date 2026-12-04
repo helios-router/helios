@@ -11,6 +11,7 @@
 * [Header and navigation](Page-Header-and-Navigation)
 * [Overview](Page-Overview)
 * [Devices](Page-Devices)
+* [Printing](Page-Printing)
 * [Hardware & drivers](Page-Hardware)
 * [Networks](Page-Networks)
 * [DNS & filtering](Page-Filtering)
@@ -26,7 +27,6 @@
 * [Updates](Page-Updates)
 * [Account & sign-in](Page-Account)
 * [Passkey sign-in](Passkey-Sign-In)
-* [Printing](Page-Printing)
 * [Services](Page-Services)
 * [Advanced](Page-Advanced)
 
