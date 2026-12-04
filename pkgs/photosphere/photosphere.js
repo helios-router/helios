@@ -495,7 +495,7 @@ function openApplyModal() {
     const title = update ? "Updating HeliOS" : "Applying changes";
     m.root.querySelector("h2").textContent = title;
     m.root.querySelector(".modal").setAttribute("aria-label", title);
-    logEl.textContent = (r.log || []).join("\n");
+    logEl.textContent = (r.log || []).filter(line => line !== r.expectedDirtyWarning).join("\n");
     logEl.scrollTop = logEl.scrollHeight;
     if (st.state === "running") {
       status.replaceChildren(h("div", {}, update

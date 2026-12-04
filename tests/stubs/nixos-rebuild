@@ -4,6 +4,9 @@ case "$1" in
   *) echo "nixos-rebuild switch $*" >> "$STUB_LOG" ;;
 esac
 echo "building the system configuration..."
+if [ -n "$STUB_DIRTY_WARNING" ]; then
+  printf "warning: Git tree '%s' is dirty\n" "$(pwd -P)" /another/flake
+fi
 sleep 0.3
 [ -n "$STUB_SLOW" ] && sleep 1.5
 if [ -n "$STUB_FAIL" ]; then echo "error: attribute 'ceres' missing" ; exit 1; fi
