@@ -16,16 +16,67 @@ fs.mkdirSync(outDir, { recursive: true });
 const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1366, height: 900 } };
 const CATEGORIES = {
   overview: [],
-  devices: ["hardware"],
+  devices: ["hardware", "printing"],
   networks: ["filtering", "qos"],
   firewall: [],
   remote: ["admin-tailscale"],
   traffic: ["history"],
-  notifications: ["mutes", "logai", "updates", "account", "printing", "services", "advanced"],
+  notifications: ["mutes", "logai", "updates", "account", "services", "advanced"],
 };
 const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "remote", "notifications"];
 // Phones: the bottom bar has the first four; the rest are under More
 const MORE = ["remote", "traffic", "notifications"];
+
+// Printing is a Devices page: everyday parts in Basic, CUPS and drivers in Advanced,
+// and gone (with a hint on Devices) once the print server is off with no printers
+async function checkPrinting(page) {
+  await page.goto(url + "#printing");
+  const mode = which => page.locator(`#category-mode button[data-mode="${which}"]`);
+  const card = name => page.locator("#view section").filter({ has: page.getByRole("heading", { name, exact: true }) });
+  const nav = page.getByRole("navigation", { name: "Devices sections" });
+  const link = nav.getByRole("link", { name: "Printing", exact: true });
+  const cups = page.getByRole("link", { name: /Open CUPS/ });
+  await mode("basic").click();
+  await link.waitFor();
+  for (const name of ["Print server", "Printers", "Print queue"]) await card(name).waitFor();
+  await card("Printers").getByRole("button", { name: "Add printer", exact: true }).waitFor();
+  await card("Print server").getByText(/Shared with|No network has printing access/).waitFor();
+  if (await cups.count() || await card("Drivers").count() || await page.getByRole("columnheader", { name: "Driver", exact: true }).count())
+    throw new Error("technical parts show without Advanced mode");
+  await mode("advanced").click();
+  await cups.waitFor();
+  await card("Drivers").waitFor();
+  await mode("basic").click();
+  await cups.waitFor({ state: "detached" });
+
+  // Off, but a printer is still configured: the page stays
+  const toggle = async on => {
+    await page.goto(url + "#services");
+    if (await mode("advanced").getAttribute("aria-pressed") !== "true") await mode("advanced").click();
+    const box = page.locator(".svc-row").filter({ has: page.getByRole("checkbox", { name: "Print server", exact: true }) }).getByRole("checkbox");
+    await box.setChecked(on);
+    await page.waitForTimeout(300);
+    await mode("basic").click();
+    await page.goto(url + "#devices");
+    await page.locator(".devices-table tbody tr").first().waitFor();
+  };
+  const hint = page.locator("#printing-hint");
+  await toggle(false);
+  await link.waitFor();
+  if (await hint.isVisible()) throw new Error("hint shown although a printer is configured");
+  // Off with no printers: no page, a hint instead; old links still open the page
+  await page.evaluate(() => cockpit.spawn(["helios-ctl", "printer-remove", "den-inkjet"]));
+  await toggle(false);
+  await hint.waitFor();
+  await link.waitFor({ state: "detached" });
+  await page.goto(url + "#printing");
+  await card("Printers").getByText(/No printers yet/).waitFor();
+  // The demo's state lives in the page, so a reload puts everything back
+  await page.reload();
+  await page.goto(url + "#devices");
+  await link.waitFor();
+  if (await hint.isVisible()) throw new Error("hint shown while the print server is on");
+}
 
 // Passkey sign-in → certificate step: choose your own name, see bad input refused,
 // save it, set a token that expires too soon (warning), and a rename asks first
@@ -777,22 +828,23 @@ async function run(engine, size) {
     // Basic: System hides only the advanced pages
     const sysNav = page.getByRole("navigation", { name: "System sections" });
     for (const name of ["Mutes", "Log AI", "Updates", "Account & sign-in"]) await sysNav.getByRole("link", { name, exact: true }).waitFor();
-    await sysNav.getByRole("link", { name: "Printing", exact: true }).waitFor({ state: "detached" });
+    await sysNav.getByRole("link", { name: "Services", exact: true }).waitFor({ state: "detached" });
     if (await mode("basic").getAttribute("aria-pressed") !== "true" || await mode("advanced").getAttribute("aria-pressed") !== "false")
       fail("switching to Basic left the switch out of sync");
     await page.goto(url + "#notifications");
     await mode("advanced").click();
-    await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
+    await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Services", exact: true }).waitFor();
     if (await mode("advanced").getAttribute("aria-pressed") !== "true") fail("switching to Advanced left the switch out of sync");
     await mode("basic").click();
     await page.goto(url + "#networks");
     await page.getByRole("navigation", { name: "Networks sections" }).getByRole("link", { name: "Internet & QoS", exact: true }).click();
     await page.waitForURL(current => current.hash === "#qos");
-    await page.goto(url + "#printing");
+    await page.goto(url + "#services");
     await page.getByRole("heading", { name: "Advanced setting" }).waitFor();
     await mode("advanced").click();
-    await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Printing", exact: true }).waitFor();
+    await page.getByRole("navigation", { name: "System sections" }).getByRole("link", { name: "Services", exact: true }).waitFor();
   } catch (error) { fail(`category navigation: ${error.message}`); }
+  await checkPrinting(page).catch(error => fail(`printing: ${error.message}`));
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
   await checkDeviceMakers(page).catch(error => fail(`device makers: ${error.message}`));
   try {

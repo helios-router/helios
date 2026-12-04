@@ -724,6 +724,10 @@ function viewDevices(root) {
     onchange: ev => { devFilter.onlyNew = ev.target.checked; draw(); } }), "New only");
   const countEl = h("span", { class: "muted small" });
   const restrictBox = h("div");
+  // Shown while Printing has no page here (service off and no printers): see syncPrintingHint
+  const printingHint = h("p", { class: "muted small", id: "printing-hint" }, "Want to share a printer? Turn on the print server under ",
+    h("a", { href: "#services" }, "System → Services"), " (Advanced).");
+  printingHint.hidden = !printingHintWanted();
   root.append(restrictBox, h("section", { class: "card" },
     h("div", { class: "toolbar" }, chipsBox, h("span", { class: "spacer" }), newToggle, search),
     h("div", { class: "table-wrap" }, h("table", { class: "devices-table" },
@@ -731,7 +735,7 @@ function viewDevices(root) {
         h("th", {}, "DNS Profile"), h("th", {}, "Firewall groups"), h("th", {}, "Seen"), h("th", { class: "actions" }, ""))),
       body)),
     h("div", { class: "card-foot" }, countEl,
-      h("span", { class: "muted small" }, "Name a device to give it a fixed IP and a ", h("span", { class: "mono" }, `name.${DOMAIN}`), " address."))));
+      h("span", { class: "muted small" }, "Name a device to give it a fixed IP and a ", h("span", { class: "mono" }, `name.${DOMAIN}`), " address."))), printingHint);
   let devices = [];
   let firewallGroups = [], mediaMigrated = false;
   let dns = {};
@@ -2867,6 +2871,10 @@ function viewPrinting(root) {
   const stateEl = x => !x.live ? h("span", { class: "muted small" }, data.running ? "Not set up yet: apply" : "—")
     : statusEl(x.live.state === "paused" ? "warn" : "ok", x.live.state === "paused" ? "Paused" : x.live.state === "printing" ? "Printing" : "Ready");
   const draw = () => {
+    // CUPS itself and driver details are for Advanced mode; the rest is everyday
+    const advanced = advancedOn();
+    printersExist = data.printers.length > 0;
+    syncCategorySections();
     const drvState = Object.fromEntries(data.drivers.map(d => [d.id, d.enabled]));
     const drivers = card("Drivers", null,
       h("p", { class: "muted small", style: "margin-top:0" }, "Enable any driver packages your printers need. Apply installs the selected packages in the CUPS container. For printers that support IPP Everywhere, choose “Driverless” when adding the queue."),
@@ -2878,7 +2886,7 @@ function viewPrinting(root) {
     if (!data.enabled) {
       root.replaceChildren(h("div", { class: "grid" },
         serviceOffCard("printing", "Print server", "Share USB and network printers with your networks, including AirPrint for phones and tablets.", load),
-        drivers));
+        ...(advanced ? [drivers] : [])));
       return;
     }
     const a = NETWORKS.find(n => n.access && n.access.admin), cupsUrl = a ? `http://${a.prefix}.1:631/` : null;
@@ -2886,13 +2894,13 @@ function viewPrinting(root) {
     const server = card("Print server", data.running ? statusEl("ok", "Running") : statusEl("bad", "Not running"),
       h("p", { class: "muted small", style: "margin-top:0" }, nets.length ? `Shared with ${nets.join(", ")}. Phones, tablets and computers there find the printers on their own (AirPrint / IPP).`
         : "No network has printing access yet (Networks → access)."),
-      h("div", { class: "card-actions", style: "margin-top:4px" },
+      !advanced ? null : h("div", { class: "card-actions", style: "margin-top:4px" },
         cupsUrl ? h("a", { class: "btn btn-secondary btn-sm", href: cupsUrl, target: "_blank", rel: "noopener noreferrer" }, "Open CUPS ↗") : null,
         h("span", { class: "muted small" }, "CUPS has every advanced option (paper, trays, quality, access lists). Sign in as print-admin with the password in /var/lib/helios/cups-password.")));
     const prow = x => h("tr", {},
       h("td", {}, h("strong", {}, x.description || x.name), x.default ? h("span", { class: "badge", style: "margin-left:6px" }, "default") : null,
         h("div", { class: "secondary mono small" }, x.name), x.location ? h("div", { class: "secondary small" }, x.location) : null),
-      h("td", { class: "small" }, x.model === "everywhere" ? "Driverless" : h("span", { class: "mono", title: x.model }, x.model.length > 34 ? x.model.slice(0, 32) + "…" : x.model),
+      !advanced ? null : h("td", { class: "small" }, x.model === "everywhere" ? "Driverless" : h("span", { class: "mono", title: x.model }, x.model.length > 34 ? x.model.slice(0, 32) + "…" : x.model),
         h("div", { class: "secondary mono small", title: x.deviceUri }, x.deviceUri.split("://")[0])),
       h("td", {}, stateEl(x), x.jobs && x.jobs.length ? h("div", { class: "secondary small" }, `${x.jobs.length} in queue`) : null,
         x.live && x.live.message ? h("div", { class: "small", style: x.live.state === "paused" ? "color:var(--bad)" : null }, x.live.message) : null),
@@ -2902,7 +2910,7 @@ function viewPrinting(root) {
           x.live.state === "paused" ? "Resume" : "Pause") : null,
         h("button", { class: "btn btn-link btn-sm", onclick: () => editPrinter(x) }, "Edit")));
     const printers = card("Printers", h("button", { class: "btn btn-primary btn-sm", onclick: () => editPrinter(null) }, "Add printer"),
-      data.printers.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Printer"), h("th", {}, "Driver"), h("th", {}, "Status"), h("th", { class: "actions" }, ""))),
+      data.printers.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Printer"), advanced ? h("th", {}, "Driver") : null, h("th", {}, "Status"), h("th", { class: "actions" }, ""))),
         h("tbody", {}, ...data.printers.map(prow))) : h("div", { class: "empty" }, "No printers yet. Plug one in by USB or connect it to your network, then add it below."));
     const found = card("Found on your network", h("button", { class: "btn btn-link btn-sm", onclick: load }, "Look again"),
       data.discovered.length ? h("ul", { class: "list" }, data.discovered.map(d => h("li", {},
@@ -2917,11 +2925,11 @@ function viewPrinting(root) {
     // Jobs CUPS gave up on, with the reason its filters or backend reported.
     const failedJobs = data.failed || [];
     const failed = failedJobs.length ? card("Failed jobs", null,
-      h("p", { class: "muted small", style: "margin-top:0" }, "The most recent jobs that did not print. Open CUPS for the full log."),
+      h("p", { class: "muted small", style: "margin-top:0" }, advanced ? "The most recent jobs that did not print. Open CUPS for the full log." : "The most recent jobs that did not print."),
       h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Sent"), h("th", {}, "Error"))),
         h("tbody", {}, ...failedJobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer), h("td", {}, j.user), h("td", { class: "muted" }, j.submitted),
           h("td", { style: "color:var(--bad)" }, j.status || "Stopped by CUPS")))))) : null;
-    root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, failed, drivers));
+    root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, failed, advanced ? drivers : null));
   };
   function editPrinter(x, found) {
     const isNew = !x, err = hwErr();
@@ -2946,7 +2954,7 @@ function viewPrinting(root) {
           v => { if (v) { m.deviceUri = v; uriIn.value = v; } }) : null,
         h("div", { style: "margin-top:6px" }), (uriIn = text("deviceUri", { class: "mono", placeholder: "usb://…, ipp://printer.local/ipp/print, socket://10.30.0.50" }))),
       h("div", { class: "card-section" }, h("h3", {}, "Driver"),
-        h("p", { class: "muted small", style: "margin-top:0" }, "Driverless works for most printers. Otherwise search for your model; if it's missing, turn on a driver package below the printer list and apply first."),
+        h("p", { class: "muted small", style: "margin-top:0" }, "Driverless works for most printers. Otherwise search for your model; if it's missing, turn on a driver package under Drivers (shown in Advanced mode) and apply first."),
         h("input", { type: "search", placeholder: "Search models, e.g. Brother HL-L2350", style: "width:100%", oninput: ev => { clearTimeout(results._t); results._t = setTimeout(() => search(ev.target.value), 250); } }),
         results, modelBox),
       h("label", { class: "switch", style: "margin-top:12px" }, h("input", { type: "checkbox", checked: !!m.default, onchange: ev => { m.default = ev.target.checked; } }), h("strong", {}, "Default printer"))],
@@ -3531,7 +3539,7 @@ function viewMore(root) {
     remoteAccessAvailable() ? group("Remote access", [["#remote", "Heliosphere"], adv ? ["#admin-tailscale", "Admin Tailscale"] : null]) : null,
     group("Insights", [["#traffic", "Traffic"], ["#history", "Activity & history"]]),
     group("System", [["#notifications", "Notifications"], ["#mutes", "Mutes"], ["#logai", "Log AI"], ["#updates", "Updates"], ["#account", "Account & sign-in"],
-      ["#printing", "Printing", adv ? null : "Advanced"], ["#services", "Services", adv ? null : "Advanced"],
+      ["#services", "Services", adv ? null : "Advanced"],
       ["#hardware", "Hardware & drivers", adv ? null : "Advanced"],
       ["#advanced", "Advanced settings", adv ? null : "Advanced"], ["../system/logs", "Logs", "Cockpit"], ["../system/terminal", "Terminal", "Cockpit"]])));
 }
@@ -3542,6 +3550,7 @@ const ADV_KEY = "photosphere-advanced";
 const CHILD_PAGES = {
   hardware: { parent: "devices", label: "Hardware", advanced: true },
   filtering: { parent: "networks", label: "DNS & filtering", advanced: true },
+  printing: { parent: "devices", label: "Printing", shown: () => printingRelevant() },
   qos: { parent: "networks", label: "Internet & QoS" },
   "admin-tailscale": { parent: "remote", label: "Admin Tailscale", advanced: true },
   history: { parent: "traffic", label: "Activity & history" },
@@ -3549,7 +3558,6 @@ const CHILD_PAGES = {
   logai: { parent: "notifications", label: "Log AI" },
   updates: { parent: "notifications", label: "Updates" },
   account: { parent: "notifications", label: "Account & sign-in" },
-  printing: { parent: "notifications", label: "Printing", advanced: true },
   services: { parent: "notifications", label: "Services", advanced: true },
   advanced: { parent: "notifications", label: "Advanced", advanced: true },
 };
@@ -3562,8 +3570,17 @@ function setAdvanced(on) { try { on ? localStorage.setItem(ADV_KEY, "1") : local
 // Switchable services (System → Services)
 let SERVICES = {};
 let adminTailscaleEnabled = false;
-const loadServices = () => api("services").then(r => { SERVICES = Object.fromEntries(r.services.map(x => [x.id, x])); applyAdvanced(); return r; });
+const loadServices = () => api("services").then(r => { SERVICES = Object.fromEntries(r.services.map(x => [x.id, x])); applyAdvanced(); checkPrinters(); return r; });
 const serviceOff = id => SERVICES[id] && !SERVICES[id].enabled;
+// Printing has a page under Devices while the print server is on, or a printer (queue)
+// is still set up. null: not asked yet (only needed while the service is off)
+let printersExist = null;
+const printingRelevant = () => Boolean(SERVICES.printing && (SERVICES.printing.enabled || printersExist));
+const printingHintWanted = () => Boolean(serviceOff("printing") && printersExist === false);
+function checkPrinters() {
+  if (!serviceOff("printing")) return;
+  api("printing").then(r => { printersExist = r.printers.length > 0; syncCategorySections(); }).catch(() => {});
+}
 const remoteAccessAvailable = () => adminTailscaleEnabled || Boolean(SERVICES.remote && !serviceOff("remote"));
 function syncTabMenu() {
   const category = categoryOf(currentTab());
@@ -3587,7 +3604,10 @@ function syncCategorySections() {
   const advanced = advancedOn();
   const label = category === "more" ? "More" : tabLabel($(`#tabs a[data-tab="${category}"]`));
   const children = Object.entries(CHILD_PAGES).filter(([, child]) => child.parent === category);
-  const visible = children.filter(([, child]) => (!child.advanced || advanced) && (!child.service || !serviceOff(child.service)));
+  // (a deep link to a page that isn't listed right now still shows its own entry)
+  const visible = children.filter(([id, child]) => (!child.advanced || advanced) && (!child.shown || child.shown() || id === page));
+  const hint = $("#printing-hint");
+  if (hint) hint.hidden = !printingHintWanted();
   const isFirewall = category === "firewall";
   const items = isFirewall ? firewallSectionLinks(advanced) : [[category, LANDING_LABELS[category] || label], ...visible.map(([id, child]) => [id, child.label])];
   const active = isFirewall ? currentFirewallSection() : page;

@@ -16,12 +16,12 @@ The header shows up to seven tabs. Open one to see its sections in a bar under t
 | Tab | Basic sections | Advanced sections |
 |---|---|---|
 | Overview | Overview | |
-| Devices | Clients | Hardware |
+| Devices | Clients, Printing (when in use) | Hardware |
 | Networks | Networks, Internet & QoS | DNS & filtering |
 | Firewall | Rules, UPnP & Port Forwarding | |
 | Remote access | Heliosphere | Admin Tailscale |
 | Insights | Traffic, Activity & history | |
-| System | Notifications, Mutes, Log AI, Updates, Account & sign-in | Printing, Services, Advanced |
+| System | Notifications, Mutes, Log AI, Updates, Account & sign-in | Services, Advanced |
 
 Remote access is shown when Heliosphere or the router's Admin Tailscale connection is enabled. The Devices tab has a red number for unnamed devices. The active tab stays highlighted when you open one of its sections.
 

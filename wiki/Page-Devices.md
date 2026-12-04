@@ -4,7 +4,7 @@ The Devices tab lists every device HeliOS knows about: devices you have named, a
 
 Related pages: [Networks](Page-Networks), [DNS & filtering](Page-Filtering) (Advanced), [Firewall](Page-Firewall), [Overview](Page-Overview).
 
-In the Devices tab, this page is the Clients section. Hardware (Advanced) is next to it.
+In the Devices tab, this page is the Clients section. [Printing](Page-Printing) (while the print server is on or printers are set up) and Hardware (Advanced) are next to it. While Printing is hidden, this page says where to turn it on.
 
 ## How a device gets on the list
 
