@@ -856,14 +856,21 @@
           apply = { ...apply, state: "confirm", deadline: T() + 120 };
         }, 2500);
         return { ok: true };
-      case "apply-status": return { ok: true, apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined }, log: apply.kind === "update" ? [
-        "[10:41:02] nixos-rebuild test … (the router runs the update but still boots the old HeliOS until you confirm)", "building the system configuration...",
-        "activating the configuration...", "setting up /etc...", "restarting the following units: kea-dhcp4-server.service, nftables.service",
-        ...(apply.state === "confirm" ? ["[10:42:15] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] : [
-        "[10:41:02] nixos-rebuild switch …", "building the system configuration...", "these 4 derivations will be built:",
-        "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
-        "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
-        ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] };
+      case "apply-status": {
+        const warning = "warning: Git tree '/etc/nixos' is dirty";
+        const log = apply.kind === "update" ? [
+          "[10:41:02] nixos-rebuild test … (the router runs the update but still boots the old HeliOS until you confirm)", "building the system configuration...",
+          warning, "warning: Git tree '/another/flake' is dirty",
+          "activating the configuration...", "setting up /etc...", "restarting the following units: kea-dhcp4-server.service, nftables.service",
+          ...(apply.state === "confirm" ? ["[10:42:15] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])] : [
+          "[10:41:02] nixos-rebuild switch …", "building the system configuration...", "these 4 derivations will be built:",
+          "  /nix/store/9xk2…-kea-dhcp4.conf.drv", "  /nix/store/1mfa…-nftables-rules.drv", "  /nix/store/q8c1…-hosts.drv", "  /nix/store/vz0d…-nixos-system-helios-25.11.drv",
+          "activating the configuration...", "setting up /etc...", "reloading the following units: nftables.service", "restarting the following units: kea-dhcp4-server.service",
+          ...(apply.state === "confirm" ? ["[10:41:39] Syncing AdGuard client profiles …", "[10:41:39] Magnetosphere (AdGuard): 1 added, 15 updated, 0 removed", "[10:41:39] Applied. Waiting for confirmation (auto-rollback in 120s)."] : [])];
+        return { ok: true, log,
+          apply: { ...apply, remaining: apply.deadline ? Math.max(0, apply.deadline - T()) : undefined },
+          expectedDirtyWarning: ["running", "confirm"].includes(apply.state) ? warning : undefined };
+      }
       case "update-status": {
         // a check "runs" for about 4 s, one nix log line at a time
         const CHECK_LOG = ["$ nix flake archive --json", "copying '/nix/store/4f1c…-source' to the store", "$ nix flake update helios",

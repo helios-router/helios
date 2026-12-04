@@ -88,6 +88,9 @@ async function checkUpdate(page) {
   await dialog.getByRole("button", { name: "Install update", exact: true }).click();
   const applying = page.getByRole("dialog", { name: "Updating HeliOS" });
   await applying.getByRole("heading", { name: "Updating HeliOS", exact: true }).waitFor();
+  await applying.getByText("warning: Git tree '/another/flake' is dirty", { exact: false }).waitFor();
+  if ((await applying.locator("pre.log").textContent()).includes("Git tree '/etc/nixos' is dirty"))
+    throw new Error("the expected dirty-tree warning is still shown during the update");
   await applying.getByRole("button", { name: "Keep update", exact: true }).click();
   await applying.waitFor({ state: "detached" });
   await updates.getByText("Up to date", { exact: true }).waitFor();

@@ -960,6 +960,37 @@ class HeliosCtl(unittest.TestCase):
         hist = self.helios("history")
         self.assertEqual(hist["commits"][0]["subject"], "Add ceres (family, kid)")
 
+    def test_apply_only_marks_the_expected_dirty_tree_warning(self):
+        self.env["STUB_DIRTY_WARNING"] = "1"
+        self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres",
+                                             "vlan": "family"}))
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        warning = f"warning: Git tree '{os.path.realpath(self.cfg)}' is dirty"
+        status = self.helios("apply-status")
+        self.assertEqual(status["expectedDirtyWarning"], warning)
+        self.assertIn(warning, status["log"])
+        self.assertIn("warning: Git tree '/another/flake' is dirty", status["log"])
+
+        extra = Path(self.cfg, "local.nix")
+        extra.touch()
+        self.assertNotIn("expectedDirtyWarning", self.helios("apply-status"))
+        extra.unlink()
+
+        self.helios("confirm")
+        status = self.helios("apply-status")
+        self.assertNotIn("expectedDirtyWarning", status)
+        self.assertIn(warning, status["log"])
+
+        self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres",
+                                             "vlan": "trusted"}))
+        extra.touch()
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        extra.unlink()
+        self.assertNotIn("expectedDirtyWarning", self.helios("apply-status"))
+        self.helios("rollback")
+
     def test_failed_rebuild_keeps_changes_pending(self):
         self.env["STUB_FAIL"] = "1"
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
@@ -1064,12 +1095,15 @@ class HeliosCtl(unittest.TestCase):
 
     def test_update_is_tested_then_made_the_boot_default_on_confirm(self):
         self.setup_update()
+        self.env["STUB_DIRTY_WARNING"] = "1"
         self.helios("update", "--check")
         r = self.helios("update", "--rev", self.NEW_REV[:7])
         self.assertEqual(r["changes"], ["Update HeliOS aaaaaaa → bbbbbbb"])
         self.wait_apply("confirm")
         self.assertEqual(read_file(self.lock_path), self.new_lock)
         self.assertEqual(self.committed_lock(), self.old_lock)
+        self.assertEqual(self.helios("apply-status")["expectedDirtyWarning"],
+                         f"warning: Git tree '{os.path.realpath(self.cfg)}' is dirty")
         log = self.stub_log()
         self.assertIn("nixos-rebuild test", log)
         self.assertNotIn("nixos-rebuild boot", log)                 # still boots the old HeliOS
