@@ -565,14 +565,16 @@ function dnsHealthBanner(r) {
 function viewOverview(root) {
   const tiles = h("div", { class: "tiles" });
   const left = h("div", { class: "grid" }), right = h("div", { class: "grid" });
-  const rebootBox = h("div"), dnsBox = h("div");
-  root.append(rebootBox, dnsBox, tiles, h("div", { class: "grid g-2" }, left, right));
+  const rebootBox = h("div"), dnsBox = h("div"), keyBox = h("div");
+  root.append(rebootBox, dnsBox, keyBox, tiles, h("div", { class: "grid g-2" }, left, right));
   const drawReboot = () => api("reboot-status").then(r => rebootBox.replaceChildren(rebootBanner(r))).catch(() => {});
   drawReboot();
   // AdGuard tests its own upstreams (real DNS queries), so check on load and every five minutes
   const drawDns = () => api("dns-health").then(r => dnsBox.replaceChildren(dnsHealthBanner(r))).catch(() => {});
   drawDns();
   every(300000, drawDns);
+  const drawKeys = () => api("key-upgrades").then(r => keyBox.replaceChildren(keyUpgradeBanner(r, drawKeys))).catch(() => {});
+  drawKeys();
   const liveDown = h("span"), liveUp = h("span");
   let lastSt = null, upsInfo = null;      // upsInfo: {device, info} once `hardware` reports a UPS
   let load = () => Promise.resolve();
@@ -1940,6 +1942,133 @@ function secretDialog({ title, filename, config, qrSvg }) {
       h("button", { class: "btn btn-link", onclick: close }, "I've saved it")] });
 }
 
+/* ------------------------------------------------- Key upgrade wizard */
+// `helios-ctl key-upgrades` lists keys that are older or weaker than what HeliOS
+// makes today. The banner (Overview, Remote access) and this wizard walk the owner
+// through replacing them, in plain words, one device at a time. Today's one kind:
+// "wireguard-psk", WireGuard devices made before preshared keys (remote-wg-renew).
+// Nothing takes effect until Apply, so the devices keep working while you go.
+const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+function keyUpgradeBanner(r, reload) {
+  const wg = r && (r.items || []).find(i => i.id === "wireguard-psk");
+  if (!wg || !wg.peers.length) return "";
+  return h("div", { class: "alert alert-info key-upgrade-banner", role: "status", id: "key-upgrades" },
+    h("div", {}, h("strong", {}, `Security upgrade for ${plural(wg.peers.length, "remote device")}. `),
+      "They connect home with an older setup that computers of the future are expected to break. ",
+      "A couple of minutes per device keeps what they send private for good."),
+    h("button", { class: "btn btn-primary btn-sm", onclick: () => keyUpgradeWizard(wg.peers, reload) }, "Upgrade devices…"));
+}
+function keyUpgradeWizard(peers, onDone) {
+  const devices = peers.map(p => ({ name: p.name, ip: p.ip, chosen: true, state: "todo" }));  // todo | made | added | skipped
+  const body = h("div", { class: "wizard" }), footBox = h("div", { style: "display:contents" });
+  const chosen = () => devices.filter(d => d.chosen);
+  const made = () => devices.filter(d => d.state === "made" || d.state === "added");
+  let urls = [];
+  const m = modal({ title: "Security upgrade for remote devices", wide: true, body, foot: () => footBox,
+    onClose: () => {
+      urls.forEach(u => URL.revokeObjectURL(u));
+      if (made().length) { refreshPending(); toast(`${plural(made().length, "new setup")} waiting: apply to switch over`); }
+      if (onDone) onDone();
+    } });
+  const some = list => list.filter(k => k !== null && k !== undefined && k !== false);
+  const show = (kids, foot) => { body.replaceChildren(...some(kids)); footBox.replaceChildren(...some(foot)); body.scrollTop = 0; };
+  const btn = (label, onclick, cls = "btn-primary", attrs = {}) => h("button", { class: "btn " + cls, onclick, ...attrs }, label);
+  const cancel = () => btn(made().length ? "Finish later" : "Not now", m.close, "btn-link");
+
+  function intro() {
+    const startBtn = btn("Start", () => device(0));
+    const sync = () => { startBtn.disabled = !chosen().length; };
+    show([
+      h("h3", {}, "What is this about?"),
+      h("p", {}, "When a phone or laptop connects home through WireGuard, everything it sends is locked, so nobody in between " +
+        "(a café's Wi-Fi, a mobile network) can read it. The lock is safe against today's computers, but quantum computers, " +
+        "which are being built now, are expected to open it one day. Someone who records your traffic today could keep it " +
+        "and read it then."),
+      h("p", {}, "HeliOS now gives every new device a second, extra key that even a quantum computer can't get around. " +
+        "These devices were set up before that, so they don't have it yet:"),
+      h("div", { class: "wizard-devices" }, ...devices.map(d => h("label", { class: "check" },
+        h("input", { type: "checkbox", checked: d.chosen, onchange: ev => { d.chosen = ev.target.checked; sync(); } }),
+        h("strong", {}, d.name), " ", h("span", { class: "muted small mono" }, d.ip || "")))),
+      h("h3", {}, "What you'll do"),
+      h("ol", { class: "wizard-steps" },
+        h("li", {}, "For each device, HeliOS makes a new setup: a QR code to scan, or a file for a computer."),
+        h("li", {}, "You add it to the WireGuard app on that device, next to the old one. Nothing changes yet."),
+        h("li", {}, "Once they all have it, you press Apply, and switch each device over to the new one.")),
+      h("div", { class: "alert alert-info small" },
+        h("strong", {}, "You'll need each device in your hand, and about two minutes for each. "),
+        "Everything keeps working the old way until the last step, and you can stop at any point. " +
+        "Untick a device you don't have with you: you can come back to it any time."),
+    ], [startBtn, cancel()]);
+    sync();
+  }
+
+  // One device: get ready → make its setup → add it on the device → next
+  function device(i) {
+    const list = chosen();
+    if (i >= list.length) return finish();
+    const d = list[i];
+    const head = [h("div", { class: "muted small" }, `Device ${i + 1} of ${list.length}`), h("h3", {}, d.name)];
+    const next = () => device(i + 1);
+    const err = h("div", { class: "alert alert-bad", hidden: true });
+    if (d.state === "todo") {
+      const makeBtn = btn(`Make the new setup for ${d.name}`, () => {
+        makeBtn.disabled = true; err.hidden = true;
+        api("remote-wg-renew", d.name).then(res => { d.state = "made"; d.res = res; device(i); })
+          .catch(e => { makeBtn.disabled = false; err.hidden = false; err.textContent = e.message; });
+      });
+      return show([...head,
+        h("p", {}, `Get ${d.name} and open the WireGuard app on it.`),
+        h("p", { class: "muted small" }, "No app? It's free: search for “WireGuard” in the App Store or Google Play, " +
+          "or get it from wireguard.com/install on a computer."),
+        err, h("div", {}, makeBtn)],
+        [btn("Skip this device", () => { d.state = "skipped"; next(); }, "btn-secondary"), cancel()]);
+    }
+    // Made: show it once, with how to add it
+    const res = d.res || {};
+    const url = URL.createObjectURL(new Blob([res.config || ""], { type: "text/plain" })); urls.push(url);
+    const qr = res.qrSvg ? safeSvg(res.qrSvg) : null;
+    const nextBtn = btn(i + 1 < list.length ? "Next device" : "Continue", () => { d.state = "added"; next(); }, "btn-primary", { disabled: d.state !== "added" });
+    show([...head,
+      h("div", { class: "secret-grid" },
+        qr ? h("div", { class: "qr", role: "img", "aria-label": `QR code of the new setup for ${d.name}` }, qr)
+          : h("textarea", { class: "mono", readonly: true, rows: 12, style: "width:100%" }, res.config || ""),
+        h("div", {},
+          h("p", {}, h("strong", {}, "On a phone or tablet: "), "in the WireGuard app, tap ", h("strong", {}, "+"), ", then ",
+            h("strong", {}, "Scan from QR code"), ", and point the camera at this code. Call it something you'll recognise, like “home new”."),
+          h("p", {}, h("strong", {}, "On a computer: "), h("a", { href: url, download: `${d.name}.conf` }, `download ${d.name}.conf`),
+            ", then in WireGuard choose ", h("strong", {}, "Import tunnel(s) from file"), "."),
+          h("p", { class: "muted small" }, "Leave the old connection where it is for now. You'll switch at the end."))),
+      h("div", { class: "alert alert-warn small" }, h("strong", {}, "Shown only this once. "),
+        "The code holds the device's secret key, and HeliOS doesn't keep it. Don't send it by e-mail or chat. " +
+        "If something goes wrong, run this upgrade again for this device."),
+      h("label", { class: "check" }, h("input", { type: "checkbox", checked: d.state === "added",
+        onchange: ev => { d.state = ev.target.checked ? "added" : "made"; nextBtn.disabled = !ev.target.checked; } }),
+        ` It's added on ${d.name}`)],
+      [nextBtn, btn("I can't finish this one now", () => confirmDialog(`Leave ${d.name} for later?`,
+        `Its new setup is already made, so its old one stops working when you apply. Run this upgrade again later for ${d.name}, ` +
+        "or use “New config” on the Remote access page.", "Leave it for later").then(ok => ok && next()), "btn-link")]);
+  }
+
+  function finish() {
+    const ready = made(), skipped = devices.filter(d => d.chosen && d.state === "skipped").map(d => d.name);
+    if (!ready.length) return show([h("p", {}, "Nothing was changed. You can start this upgrade again any time from the Overview or Remote access page.")],
+      [btn("Close", m.close)]);
+    show([
+      h("h3", {}, "Last step: switch over"),
+      h("p", {}, `New setups are ready for ${ready.map(d => d.name).join(", ")}. Until you apply, everything keeps working the old way.`),
+      h("ol", { class: "wizard-steps" },
+        h("li", {}, h("strong", {}, "Apply now. "), "The router switches to the new keys, which takes about a minute. The old setups stop working."),
+        h("li", {}, h("strong", {}, "On each device, "), "turn on the new connection in the WireGuard app, and delete the old one.")),
+      skipped.length ? h("p", { class: "muted small" }, `Skipped: ${skipped.join(", ")}. They keep working the old way; ` +
+        "a reminder stays on the Overview page until they're upgraded too.") : null,
+      h("div", { class: "alert alert-info small" }, h("strong", {}, "Using one of these connections right now? "),
+        "Then Photosphere loses its connection when you apply and asks you to confirm, which you can't. The router then undoes the change on its own. " +
+        "Apply from home instead. Apply also includes any other changes waiting in the bar at the top."),
+    ], [btn("Apply now", () => { m.close(); $("#pending-apply").click(); }), btn("Apply later", m.close, "btn-link")]);
+  }
+  intro();
+}
+
 const EGRESS_MODES = [
   ["direct", "Direct", "Out through the router's normal internet connection."],
   ["wireguard", "WireGuard VPN", "Through a VPN provider's WireGuard config (or your own server)."],
@@ -1948,14 +2077,14 @@ const EGRESS_MODES = [
 ];
 
 function viewRemote(root) {
-  const load = () => Promise.all([loadNetworks(), api("remote")]).then(([, r]) => draw(r))
+  const load = () => Promise.all([loadNetworks(), api("remote"), api("key-upgrades").catch(() => null)]).then(([, r, k]) => draw(r, k))
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   const num = (obj, key, attrs = {}) => h("input", { type: "number", class: "mono", style: "width:7em", min: 1, max: 65535, value: obj[key], ...attrs,
     oninput: ev => { obj[key] = ev.target.value === "" ? null : Number(ev.target.value); } });
   const toggle = (obj, label) => h("label", { class: "switch" }, h("input", { type: "checkbox", checked: !!obj.enabled, onchange: ev => { obj.enabled = ev.target.checked; } }), h("strong", {}, label));
   const fmtHs = t => t ? fmtAgo(t) : "never";
 
-  function draw(r) {
+  function draw(r, keys) {
     if (!r.enabled) {
       root.replaceChildren(serviceOffCard("remote", "Remote access", "Use your home internet connection, with your DNS filtering, from anywhere: through Tailscale, WireGuard, OpenVPN or a proxy.", load));
       return;
@@ -2049,10 +2178,12 @@ function viewRemote(root) {
       h("div", { class: "card-section" }, h("div", { class: "card-sub" }, h("h3", {}, "Peers"), h("button", { class: "btn btn-secondary btn-sm", onclick: () => addPeer() }, "Add peer")),
         list(wg.peers.length ? [h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Address"), h("th", {}, "Last connected"), h("th", { class: "num" }, "Down / up"), h("th", { class: "actions" }, ""))),
           h("tbody", {}, ...wg.peers.map(p => { const live = wgPeers.find(x => x.name === p.name) || {};
-            return h("tr", {}, h("td", {}, h("strong", {}, p.name)), h("td", { class: "mono small" }, p.ip), h("td", {}, fmtHs(live.lastHandshake)),
+            return h("tr", {}, h("td", {}, h("strong", {}, p.name), p.psk ? null : [" ", h("span", { class: "badge restricted",
+                title: "Set up before HeliOS added a preshared key, the extra key that keeps recorded traffic private from future quantum computers. Use “Upgrade devices” above, or “New config”." }, "Needs upgrade")]),
+              h("td", { class: "mono small" }, p.ip), h("td", {}, fmtHs(live.lastHandshake)),
               h("td", { class: "num small" }, live.rx === undefined || live.rx === null ? "—" : `${fmtBytes(live.rx)} / ${fmtBytes(live.tx)}`),
               h("td", { class: "actions" },
-                h("button", { class: "btn btn-link btn-sm", title: "New key pair and config, same address (lost or reset device)", onclick: () => renewPeer(p.name) }, "New config"),
+                h("button", { class: "btn btn-link btn-sm", title: "New key pair, preshared key and config, same address (lost or reset device)", onclick: () => renewPeer(p.name) }, "New config"),
                 h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => remove(`Remove ${p.name}?`,
                   "This device can no longer connect. It takes effect when you apply.", "Remove peer", "remote-wg-remove", p.name, `Peer ${p.name} removed`) }, "Remove"))); })))] : [], "No peers yet.")));
     const showPeer = (name, res) => secretDialog({ title: `WireGuard config for ${name}`, filename: `${name}.conf`, config: res.config, qrSvg: res.qrSvg });
@@ -2188,7 +2319,7 @@ function viewRemote(root) {
       h("div", { style: "margin-top:4px" }, opt(E, "killswitch", "Kill switch", "If the way out goes down, remote traffic is dropped instead of leaking out through your normal connection. Recommended whenever you use a VPN or proxy.")),
       cfgBox, h("div", { style: "margin-top:14px" }, h("button", { class: "btn btn-primary", onclick: egSave }, "Save way out")));
 
-    root.replaceChildren(h("div", { class: "grid" },
+    root.replaceChildren(h("div", { class: "grid" }, keyUpgradeBanner(keys, load) || null,
       h("div", { class: "alert alert-info small", style: "margin:0" }, h("strong", {}, "Remote devices can reach the internet, not your home network. "),
         "Their DNS goes through your filter, and all of them share one filtering profile: set it in AdGuard on the client ", h("span", { class: "mono" }, "10.60.0.2"), "."),
       tsCard, wgCard, ovCard, pxCard, outCard));

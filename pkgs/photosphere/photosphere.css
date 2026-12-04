@@ -317,6 +317,15 @@ textarea { resize: vertical; }
 
 /* Remote access, Advanced */
 .card-sub { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 4px 0 8px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.key-upgrade-banner { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+.key-upgrade-banner > div { flex: 1; min-width: 16em; }
+.grid > .key-upgrade-banner { margin: 0; }
+.wizard h3 { margin: 16px 0 6px; }
+.wizard h3:first-child, .wizard .muted + h3 { margin-top: 0; }
+.wizard-devices { display: grid; gap: 6px; margin: 8px 0 4px; }
+.wizard-steps { padding-left: 1.4em; margin: 6px 0 14px; }
+.wizard-steps li { margin-bottom: 4px; }
+.wizard .check { display: flex; gap: 8px; align-items: center; }
 .secret-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; }
 .secret-grid .qr { width: 200px; height: 200px; background: #fff; padding: 8px; border-radius: 6px; }
 .secret-grid .qr svg { width: 100%; height: 100%; display: block; }

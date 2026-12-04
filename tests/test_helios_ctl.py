@@ -2139,7 +2139,7 @@ class HeliosCtl(unittest.TestCase):
         cfg = r["config"]
         self.assertIn("PrivateKey = cHJpdmF0ZWtleS1mb3ItdGVzdHMtb25seS0wMDAwMDA=", cfg)
         self.assertIn("Address = 10.61.0.2/32\nDNS = 10.60.0.1", cfg)
-        self.assertIn("PublicKey = U0VSVkVSUFVCX19fX19fX19fX19fX19fX19fX19fX18=", cfg)
+        self.assertIn("PublicKey = U0VSVkVSUFVCX19fX19fX19fX19fX19fX19fX19fX18=\nPresharedKey = cHNrLWZvci10ZXN0cy1vbmx5LTAwMDAwMDAwMDAwMDA=\n", cfg)
         self.assertIn("Endpoint = 98.42.17.201:51820", cfg)
         self.assertIn("AllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25", cfg)
         self.assertIn("<svg", r["qrSvg"])
@@ -2160,6 +2160,20 @@ class HeliosCtl(unittest.TestCase):
         peers = load_json(os.path.join(self.cfg, "state.json"))["heliosphere"]["ingress"]["wireguard"]["peers"]
         self.assertEqual([x["name"] for x in peers], ["tablet", "again"])
         self.assertTrue(base64.b64decode(peers[0]["publicKey"]).startswith(b"pub-of-"))
+        # The preshared key: in a private file named by the peer's public key ("/" and "+"
+        # made file-safe, as modules/heliosphere.nix builds it), never in state or git
+        self.assertTrue(all(x["psk"] is True for x in peers))
+        safe = peers[0]["publicKey"].replace("/", "_").replace("+", "-")
+        pskf = self.hs("wireguard", "psk", safe)
+        self.assertEqual(read_file(pskf).strip(), "cHNrLWZvci10ZXN0cy1vbmx5LTAwMDAwMDAwMDAwMDA=")
+        self.assertEqual(os.stat(pskf).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(pskf)).st_mode & 0o777, 0o700)
+        blob = ""
+        for root in (self.cfg, self.data):
+            for dp, _, fs in os.walk(root):
+                for fn in fs:
+                    blob += read_file(os.path.join(dp, fn), errors="ignore")
+        self.assertNotIn("cHNrLWZvci10ZXN0cy", blob)
         self.assertIn("Remote access: add WireGuard peer tablet", self.helios("pending")["changes"])
 
     def test_remote_wg_endpoint_uses_public_host(self):
@@ -2199,19 +2213,51 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("MTU = 1380", cfg)
         self.assertNotIn("PersistentKeepalive", cfg)
 
+    def test_key_upgrades_lists_peers_without_psk(self):
+        os.makedirs(self.hs("wireguard"))
+        write_file(self.hs("wireguard", "public"), "U0VSVkVSUFVCX19fX19fX19fX19fX19fX19fX19fX18=\n")
+        self.helios("remote-set", json.dumps({"ingress": {"wireguard": {"enabled": True}}}))
+        self.helios("remote-wg-add", "pixel")
+        self.assertEqual(self.helios("key-upgrades")["items"], [])
+        # Two peers from before preshared keys: listed, by name and address
+        st = load_json(os.path.join(self.cfg, "state.json"))
+        st["heliosphere"]["ingress"]["wireguard"]["peers"] += [{"name": "old-phone", "publicKey": "b2xk", "ip": "10.61.0.3"},
+                                                               {"name": "old-laptop", "publicKey": "b2xl", "ip": "10.61.0.4"}]
+        write_file(os.path.join(self.cfg, "state.json"), json.dumps(st))
+        self.assertEqual(self.helios("key-upgrades")["items"], [{"id": "wireguard-psk", "peers": [
+            {"name": "old-phone", "ip": "10.61.0.3"}, {"name": "old-laptop", "ip": "10.61.0.4"}]}])
+        # The wizard's step: renew each one; then nothing is left
+        self.helios("remote-wg-renew", "old-phone")
+        self.assertEqual([p["name"] for p in self.helios("key-upgrades")["items"][0]["peers"]], ["old-laptop"])
+        self.helios("remote-wg-renew", "old-laptop")
+        self.assertEqual(self.helios("key-upgrades")["items"], [])
+        # WireGuard off: nothing is exposed, so nothing to upgrade
+        st = load_json(os.path.join(self.cfg, "state.json"))
+        st["heliosphere"]["ingress"]["wireguard"]["peers"].append({"name": "idle", "publicKey": "aWRsZQ", "ip": "10.61.0.5"})
+        write_file(os.path.join(self.cfg, "state.json"), json.dumps(st))
+        self.helios("remote-set", json.dumps({"ingress": {"wireguard": {"enabled": False}}}))
+        self.assertEqual(self.helios("key-upgrades")["items"], [])
+
     def test_remote_wg_server_key_and_renew(self):
         os.makedirs(self.hs("wireguard"))
         write_file(self.hs("wireguard", "public"), "T0xEUFVCX19fX19fX19fX19fX19fX19fX19fX19fX18=\n")
         old = self.helios("remote-wg-add", "pixel")
         # Renew: same address, new key pair, a change in the pending list; unknown peer refused
+        # A peer made before preshared keys (no "psk") gets one with its new config
         st0 = load_json(os.path.join(self.cfg, "state.json"))
-        write_file(os.path.join(self.cfg, "state.json"), json.dumps(st0).replace(
-            st0["heliosphere"]["ingress"]["wireguard"]["peers"][0]["publicKey"], "STALE="))
+        p0 = st0["heliosphere"]["ingress"]["wireguard"]["peers"][0]
+        p0["publicKey"] = "STALE="
+        del p0["psk"]
+        write_file(os.path.join(self.cfg, "state.json"), json.dumps(st0))
         r = self.helios("remote-wg-renew", "pixel")
         self.assertEqual(r["ip"], old["ip"])
         self.assertIn("PrivateKey = ", r["config"])
+        self.assertIn("PresharedKey = ", r["config"])
         st1 = load_json(os.path.join(self.cfg, "state.json"))
-        self.assertNotEqual(st1["heliosphere"]["ingress"]["wireguard"]["peers"][0]["publicKey"], "STALE=")
+        p1 = st1["heliosphere"]["ingress"]["wireguard"]["peers"][0]
+        self.assertNotEqual(p1["publicKey"], "STALE=")
+        self.assertIs(p1["psk"], True)
+        self.assertTrue(os.path.isfile(self.hs("wireguard", "psk", p1["publicKey"].replace("/", "_").replace("+", "-"))))
         self.assertIn("no WireGuard peer", self.helios("remote-wg-renew", "ghost", ok=False)["error"])
         # Rotate: new private + public key files, previous key reported; files private
         r = self.helios("remote-wg-rotate")

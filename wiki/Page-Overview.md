@@ -71,6 +71,16 @@ Shown only when an update is installed but the router is still running the old k
 
 If a reboot window is set, the banner says when the router will reboot by itself.
 
+### Security upgrade for remote devices
+
+Shown when WireGuard is on and some of its devices were set up before HeliOS gave every device a preshared key (`helios-ctl key-upgrades`). **Upgrade devices…** opens a wizard, written for people who don't know VPNs, that walks through it one device at a time:
+
+1. **What is this about?** Why it matters in plain words (traffic recorded today could be read by a future quantum computer; the extra key stops that), the devices it applies to (untick any you don't have with you), and what you'll do.
+2. **Each device:** get it and open the WireGuard app, then **Make the new setup**. This is `remote-wg-renew`: a new key pair and preshared key, same address. The QR code (phones) or `.conf` download (computers) is shown once, with how to add it. **Next** waits for "It's added on …". **Skip this device** leaves it as it was. Once its setup is made, **I can't finish this one now** warns that its old setup stops at Apply.
+3. **Last step: switch over.** **Apply now** opens the usual apply-and-confirm window, then you turn on the new connection on each device and delete the old one. **Apply later** leaves it in the pending bar.
+
+Nothing changes on the router until Apply, so devices keep working the old way during the wizard. Don't run it over one of the connections being upgraded: after Apply the page can't reach the router to confirm, and the change rolls back by itself. Skipped devices keep the banner up until they're done.
+
 ### DNS upstream warning
 
 Shown under the reboot banner when the Default AdGuard Home can't reach one or more of its upstream resolvers. Photosphere asks AdGuard to test its upstreams (`helios-ctl dns-health`, AdGuard's own **Test upstreams**) when the page opens and every 5 minutes, and lists each failing upstream with AdGuard's error, such as `connection reset by peer`.
@@ -108,7 +118,7 @@ The row of tiles refreshes every 10 seconds (the live numbers update every 2 sec
 
 ## Under the hood
 
-- Page: `viewOverview` in `pkgs/photosphere/photosphere.js:450`. Data comes from `helios-ctl status`, `reboot-status`, `dns-health` (the DNS upstream warning) and `hardware` (for the UPS tile).
+- Page: `viewOverview` in `pkgs/photosphere/photosphere.js:450`. Data comes from `helios-ctl status`, `reboot-status`, `key-upgrades` (the security upgrade banner), `dns-health` (the DNS upstream warning) and `hardware` (for the UPS tile).
 - Pending bar and Apply dialog: `photosphere.js:341` and `:387`. Backend: `cmd_pending`, `cmd_discard`, `cmd_apply_start`, `cmd_apply_run`, `cmd_confirm`, `cmd_rollback` at `helios-ctl.py:835-974`. The 120 s window is `CONFIRM_SECONDS` (`:65`).
 - Outage monitor: `cmd_uplink_check` (`helios-ctl.py:2599`), run by the `helios-uplink` timer in `modules/photosphere.nix`. State is in `/var/lib/helios/uplink.json` and `outages.jsonl`.
 - The list of watched services is built in `modules/options.nix` (the `services` list written to `/etc/helios/config.json`).

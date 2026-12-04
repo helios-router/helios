@@ -55,10 +55,12 @@ Shows the server's **public** key (Copy button), or "Not created yet: enable Wir
 
 ### Peers
 
-Table: Name, Address (10.61.0.x), Last connected ("never" or "3m ago", from the last WireGuard handshake), Down / up (bytes counted by WireGuard since it started).
+When some peers were made before HeliOS added preshared keys, a **Security upgrade** banner at the top of the tab opens the same wizard as on the [Overview](Page-Overview#security-upgrade-for-remote-devices).
 
-- **Add peer**: asks for a name (lowercase letters, digits, dashes, up to 32). HeliOS creates a key pair and the next free address and shows the device config and a QR code **once**. The private key is not stored. Save the file or scan the code before closing the dialog; if you lose it, use New config. Adding a peer needs WireGuard to have started once: "enable it and apply first".
-- **New config**: new key pair, same address, for a lost or reset device. The old config stops working after Apply.
+Table: Name (with a **Needs upgrade** badge on peers made before HeliOS added preshared keys), Address (10.61.0.x), Last connected ("never" or "3m ago", from the last WireGuard handshake), Down / up (bytes counted by WireGuard since it started).
+
+- **Add peer**: asks for a name (lowercase letters, digits, dashes, up to 32). HeliOS creates a key pair, a preshared key and the next free address, and shows the device config and a QR code **once**. The preshared key (`PresharedKey` in the config) is mixed into WireGuard's handshake, so traffic someone records today stays private even if WireGuard's X25519 key exchange is broken later, for example by a quantum computer. The private key is not stored. Save the file or scan the code before closing the dialog; if you lose it, use New config. Adding a peer needs WireGuard to have started once: "enable it and apply first".
+- **New config**: new key pair and preshared key, same address, for a lost or reset device, or to give a peer marked **Needs upgrade** one (the wizard does this for you, with instructions). The old config stops working after Apply, so set the device up again with the new config or QR code.
 - **Remove**: the device can no longer connect after Apply.
 
 ## OpenVPN card
@@ -127,7 +129,7 @@ The way out's public address is found by the container asking an external addres
 
 ## Secrets and what is immediate
 
-Stored under `/var/lib/heliosphere/`, never in `state.json` or git: Tailscale state, WireGuard server key, the OpenVPN CA and server files, proxy users, and way-out files. The following happen immediately, not through the pending bar: rotate/import key, uploading or removing way-out files, adding or removing a proxy user. Peer and client lists, ports and modes are pending. Discard does not undo the immediate ones.
+Stored under `/var/lib/heliosphere/`, never in `state.json` or git: Tailscale state, WireGuard server key and peers' preshared keys, the OpenVPN CA and server files, proxy users, and way-out files. The following happen immediately, not through the pending bar: rotate/import key, uploading or removing way-out files, adding or removing a proxy user. Peer and client lists, ports and modes are pending. Discard does not undo the immediate ones.
 
 ## State
 

@@ -6137,6 +6137,20 @@ def cmd_remote(a):
     out({"ok": True, "enabled": HS_ENABLED, "publicHost": HS_PUBLIC_HOST, "settings": hs, "status": hs_status(hs), "dirty": state_dirty()})
 
 
+def cmd_key_upgrades(a):
+    """Keys that are older or weaker than what HeliOS makes today and that the owner can
+    replace, for Photosphere's key upgrade wizard. Read only. One item per kind, each
+    listing what it applies to; the wizard explains each kind in plain words.
+    - wireguard-psk: WireGuard peers made before preshared keys (remote-wg-renew adds one)."""
+    items = []
+    if HS_ENABLED:
+        wg = hs_resolve(load_state())["ingress"]["wireguard"]
+        old = [{"name": p["name"], "ip": p.get("ip")} for p in wg["peers"] if not p.get("psk")]
+        if wg["enabled"] and old:
+            items.append({"id": "wireguard-psk", "peers": old})
+    out({"ok": True, "items": items})
+
+
 # ----------------------------------------------------------- WireGuard
 def cmd_remote_wg_add(a):
     hs_check_name(a.name)
@@ -6155,8 +6169,9 @@ def cmd_remote_wg_add(a):
         if ip is None:
             fail("no free WireGuard addresses left")
         priv, pub = hs_wg_keypair()
-        config = hs_wg_client_config(s, wg, priv, ip, server_pub, host)
-        wg["peers"].append({"name": a.name, "publicKey": pub, "ip": ip})
+        psk = hs_wg_new_psk(pub)
+        config = hs_wg_client_config(s, wg, priv, ip, server_pub, host, psk)
+        wg["peers"].append({"name": a.name, "publicKey": pub, "ip": ip, "psk": True})
         s["heliosphere"] = hs
         save_state(s)
     out(hs_wg_result(a.name, ip, config, warn))
@@ -6167,7 +6182,24 @@ def hs_wg_keypair():
     return priv, tool(["wg", "pubkey"], input=priv + "\n").strip()
 
 
-def hs_wg_client_config(s, wg, priv, ip, server_pub, host):
+def hs_wg_psk_path(pub):
+    """Where a peer's preshared key lives, named by its public key (modules/heliosphere.nix
+    builds the same name). By key, not by name: a state restored from history finds the
+    key its peer was made with, and a renewed peer never overwrites the old one."""
+    return hs_path("wireguard", "psk", pub.replace("/", "_").replace("+", "-"))
+
+
+def hs_wg_new_psk(pub):
+    """A preshared key for a new key pair: WireGuard mixes it into the handshake, so
+    traffic recorded today can't be decrypted later by breaking X25519 (e.g. with a
+    quantum computer). Written before state.json names it, so the peer never points at
+    a file that isn't there."""
+    psk = tool(["wg", "genpsk"]).strip()
+    hs_write(hs_wg_psk_path(pub), psk + "\n", 0o600, 0o700)
+    return psk
+
+
+def hs_wg_client_config(s, wg, priv, ip, server_pub, host, psk):
     """A peer's wg-quick config. Full tunnel sends everything home; split sends only
     the home networks this way in may reach (plus the router's DNS)."""
     if wg.get("tunnel") == "split":
@@ -6178,7 +6210,7 @@ def hs_wg_client_config(s, wg, priv, ip, server_pub, host):
     lines = ["[Interface]", f"PrivateKey = {priv}", f"Address = {ip}/32", "DNS = 10.60.0.1"]
     if wg.get("mtu"):
         lines.append(f"MTU = {wg['mtu']}")
-    lines += ["", "[Peer]", f"PublicKey = {server_pub}", f"Endpoint = {hostport(host, wg['port'])}", f"AllowedIPs = {allowed}"]
+    lines += ["", "[Peer]", f"PublicKey = {server_pub}", f"PresharedKey = {psk}", f"Endpoint = {hostport(host, wg['port'])}", f"AllowedIPs = {allowed}"]
     if wg.get("keepalive"):
         lines.append(f"PersistentKeepalive = {wg['keepalive']}")
     return "\n".join(lines) + "\n"
@@ -6194,7 +6226,8 @@ def hs_wg_result(name, ip, config, warn):
 
 
 def cmd_remote_wg_renew(a):
-    """New key pair for an existing peer (lost phone, lost config). Same address."""
+    """New key pair and preshared key for an existing peer (lost phone, lost config, or a
+    peer made before preshared keys). Same address."""
     server_pub = hs_server_public_key()
     if not server_pub:
         fail("Remote access hasn't started WireGuard yet — enable it and apply first")
@@ -6207,8 +6240,9 @@ def cmd_remote_wg_renew(a):
         if peer is None:
             fail(f"no WireGuard peer {a.name!r}")
         priv, pub = hs_wg_keypair()
-        peer["publicKey"] = pub
-        config = hs_wg_client_config(s, wg, priv, peer["ip"], server_pub, host)
+        psk = hs_wg_new_psk(pub)
+        peer["publicKey"], peer["psk"] = pub, True
+        config = hs_wg_client_config(s, wg, priv, peer["ip"], server_pub, host, psk)
         s["heliosphere"] = hs
         save_state(s)
     out(hs_wg_result(a.name, peer["ip"], config, warn))
@@ -7576,7 +7610,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
+NO_GIT = {"key-upgrades", "logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-resume", "logwatch-report", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
 
 
 def main():
@@ -7790,6 +7824,7 @@ def main():
     x.add_argument("name")
     x.set_defaults(fn=cmd_profile_remove)
     sub.add_parser("remote").set_defaults(fn=cmd_remote)
+    sub.add_parser("key-upgrades").set_defaults(fn=cmd_key_upgrades)
     x = sub.add_parser("remote-set")
     x.add_argument("json")
     x.set_defaults(fn=cmd_remote_set)

@@ -1,8 +1,9 @@
 #!/bin/sh
-# wg genkey / wg pubkey (stdin): fake but deterministic-looking base64 keys; records argv
+# wg genkey / genpsk / pubkey (stdin): fake but deterministic-looking base64 keys; records argv
 echo "wg $*" >> "${STUB_LOG:-/dev/null}"
 case "$1" in
   genkey) echo "cHJpdmF0ZWtleS1mb3ItdGVzdHMtb25seS0wMDAwMDA=" ;;
+  genpsk) echo "cHNrLWZvci10ZXN0cy1vbmx5LTAwMDAwMDAwMDAwMDA=" ;;
   # a valid-looking key (base64 of 32 bytes) that still says what it was derived from
   pubkey) read k; printf '%-32.32s' "pub-of-$(echo "$k" | cut -c1-8)" | base64 ;;
   *) exit 1 ;;

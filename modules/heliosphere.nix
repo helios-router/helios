@@ -84,6 +84,7 @@ lib.mkIf (cfg.internal.on "remote") {
     "z ${dir}/openvpn/server/server.crt 0600 root root -"
     "z ${dir}/openvpn/ca/ca.crt 0600 root root -"
     "z ${dir}/wireguard/public 0600 root root -"
+    "d ${dir}/wireguard/psk 0700 root root -"
     "d ${dir}/proxy 0700 heliosphere-proxy heliosphere-proxy -"
     "z ${dir}/proxy/users 0400 heliosphere-proxy heliosphere-proxy -"
     "d ${dir}/egress 0700 root root -"
@@ -152,7 +153,12 @@ lib.mkIf (cfg.internal.on "remote") {
         generatePrivateKeyFile = true;
         # helios-ctl reads the public key from here when it writes client configs
         postSetup = "(umask 077; ${pkgs.wireguard-tools}/bin/wg pubkey < ${dir}/wireguard/private > ${dir}/wireguard/public)";
-        peers = map (p: { inherit (p) publicKey name; allowedIPs = [ "${p.ip}/32" ]; }) R.wireguard.peers;
+        # A peer's preshared key (helios-ctl hs_wg_psk_path: named by its public key,
+        # "/" and "+" made file-safe). Peers made before preshared keys have none.
+        peers = map (p: { inherit (p) publicKey name; allowedIPs = [ "${p.ip}/32" ];
+          presharedKeyFile = if p.psk or false
+            then "${dir}/wireguard/psk/${builtins.replaceStrings [ "/" "+" ] [ "_" "-" ] p.publicKey}" else null;
+        }) R.wireguard.peers;
       };
 
       services.openvpn.servers = lib.mkMerge [
