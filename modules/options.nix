@@ -306,6 +306,16 @@ in
         type = types.nullOr types.str; default = null; example = "https://router.example.com:9090";
         description = "Where the Mute button on a Log AI notification opens Photosphere (no trailing /). Default: the passkey gate's address when it's on, else https://<hostName>.<domain>:9090.";
       };
+      digest = {
+        enable = mkOption {
+          type = types.nullOr types.bool; default = null;
+          description = "The daily summary: once a day, Log AI looks at the whole day before for connections. null: Photosphere's setting (default on).";
+        };
+        time = mkOption {
+          type = types.nullOr (types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]"); default = null; example = "04:00";
+          description = "When the daily summary runs (local time, plus up to 20 minutes). null: Photosphere's setting (default 04:00).";
+        };
+      };
       fetch = {
         enable = mkOption {
           type = types.bool; default = true;
@@ -471,7 +481,8 @@ in
         backend = cfg.internal.logwatchBackend;
         catalog = lib.importJSON ../pkgs/logwatch-models.json;
         mutes = lib.importJSON ../pkgs/logwatch-mutes.json;
-        site = { inherit (cfg.logwatch) backend model remoteUrl; };
+        site = { inherit (cfg.logwatch) backend model remoteUrl; digest = { enabled = cfg.logwatch.digest.enable; inherit (cfg.logwatch.digest) time; }; };
+        llama = lib.importJSON ../pkgs/llama-cpp.json;
       };
       inherit (cfg.interfaces) trunkMac rescueMac;
       detectFile = "/var/lib/helios-detect/hardware.json";

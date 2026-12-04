@@ -41,6 +41,11 @@
   let account = { totp: false, pending: null };
   let gate = { synced: false, enforced: false, passkeys: [], totp: false };
   let gateName = { applied: { domain: null, dnsProvider: null, acmeEmail: null }, saved: { domain: null, dnsProvider: null, acmeEmail: null } };
+  // Log AI: models added from a link, the Hugging Face token, the daily summaries
+  let lwUserModels = [{ file: "Example-2B-Q5_K_M.gguf", name: "Example 2B", source: "hf", url: "https://huggingface.co/example-org/Example-2B-GGUF/resolve/main/Example-2B-Q5_K_M.gguf",
+    repo: "example-org/Example-2B-GGUF", rev: "main", page: "https://huggingface.co/example-org/Example-2B-GGUF", sha256: "3f".repeat(32), verified: true, verifiedBy: "source",
+    license: "apache-2.0", bytes: 1488355328, added: 1796200000, architecture: "qwen35", sizeLabel: "2B", params: 2010000000, quant: "Q5_K_M", contextLength: 262144,
+    thinking: "switch", sampling: { temp: 0.6, top_p: 0.95, top_k: 20 }, ramMB: 2304 }], lwHfToken = false, lwDigestRan = 0, lwFeedback = {};
   let lwState = {}, lwState0 = {}, lwFiles = { "model.gguf": 1107409472 }, lwDl = null,
     lwPaused = { since: T0 - 3600, until: T0 + 5 * 3600, reason: "CPU pressure 52%" };
   // Flare mutes (helios-ctl logwatch-mutes): the user's own, the defaults switched off, and
@@ -56,6 +61,7 @@
     { hash: "91d3b6a0f7c2e458", state: "aurora", severity: "medium", lastSeen: T0 - 9000, summary: "A USB device <b>keeps</b> failing to enumerate.",
       pattern: "kernel: usb #-#: device <b>not</b> accepting address #, error -#" },
   ];
+  const LWC0 = () => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); };
   const lwMuteCat = () => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-mutes.json", false); x.send(); return JSON.parse(x.responseText); };
   const svcOn = (id, over = svcOver) => (over[id] ?? SVC_DEFAULTS[id]);
   // Printing (docs: modules/pioneer.nix). Live CUPS state is faked; the config part is state like the rest.
@@ -952,12 +958,17 @@
       case "logwatch": {
         const LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
         const hw = { memoryMB: 15872, cpus: 4, gpu: true }, budget = (hw.memoryMB - 2048) / 2;
-        if (lwDl && lwDl.state === "running") { lwDl.done = Math.min(lwDl.bytes, lwDl.done + lwDl.bytes / 6); if (lwDl.done >= lwDl.bytes) { lwDl.state = "done"; lwFiles[lwDl.file] = lwDl.bytes; } }
+        if (lwDl && lwDl.state === "running") { lwDl.done = Math.min(lwDl.bytes, lwDl.done + lwDl.bytes / 6); if (lwDl.done >= lwDl.bytes) { lwDl.state = "done"; lwFiles[lwDl.file] = lwDl.bytes;
+          if (lwDl.kind === "link" && !lwUserModels.some(m => m.file === lwDl.file)) lwUserModels.unshift({ ...lwUserModels[lwUserModels.length - 1], file: lwDl.file, name: lwDl.file.replace(/\.gguf$/, ""),
+            verified: !!lwDl.verified, verifiedBy: lwDl.verified ? "source" : null, added: T0, bytes: lwDl.bytes }); } }
         const st = JSON.parse(JSON.stringify({ ...LWC.defaults, ...lwState, guard: { ...LWC.defaults.guard, ...(lwState.guard || {}) },
-          warmup: { ...LWC.defaults.warmup, ...(lwState.warmup || {}) } }));
+          warmup: { ...LWC.defaults.warmup, ...(lwState.warmup || {}) }, digest: { ...LWC.defaults.digest, ...(lwState.digest || {}) } }));
+        const userModels = lwUserModels.map(m => ({ ...m, fits: m.ramMB <= budget, inUse: st.model === "custom" && st.customPath === `/var/lib/llm/${m.file}` }));
+        const preset = LWC.presets[st.model], cur = userModels.find(m => m.inUse);
         return { ok: true, enabled: svcOn("logwatch", svcOver0), settings: st, defaultPrompt: LWC.prompt, site: { backend: "vulkan", model: "/var/lib/llm/model.gguf", remoteUrl: null }, hardware: hw, recommended: "medium",
           presets: Object.entries(LWC.presets).map(([id, v]) => ({ id, ...v, downloaded: lwFiles[v.file] === v.bytes, fits: v.ramMB <= budget })),
-          files: lwFiles, download: lwDl, paused: lwPaused, pressure: { cpu: 3.2, memory: 0.4 },
+          files: { ...lwFiles, ...Object.fromEntries(lwUserModels.map(m => [m.file, m.bytes])) }, download: lwDl, paused: lwPaused, pressure: { cpu: 3.2, memory: 0.4 },
+          userModels, hfToken: lwHfToken, defaultDigestPrompt: LWC.digestPrompt, llamaCpp: "v1.1.1", thinking: preset ? preset.thinking : cur ? cur.thinking : null,
           units: { "logwatch.timer": lwPaused ? "inactive" : "active", "llama-cpp.service": "inactive", "helios-ai-guard.timer": "active" }, dirty: changes().length > 0 };
       }
       case "logwatch-set": { const d = JSON.parse(rest[0]);
@@ -971,7 +982,59 @@
           d.prompt = d.prompt.trim() === LWC.prompt.trim() ? null : d.prompt.trim();
         }
         if (d.warmup && d.warmup.count !== undefined && (d.warmup.count < 2 || d.warmup.count > 1000)) return { ok: false, error: "warmup.count must be a whole number from 2 to 1000" };
-        lwState = { ...lwState, ...d, guard: { ...(lwState.guard || {}), ...(d.guard || {}) }, warmup: { ...(lwState.warmup || {}), ...(d.warmup || {}) } }; return { ok: true, dirty: true }; }
+        if (d.digest && d.digest.time !== undefined && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(d.digest.time)) return { ok: false, error: "digest.time must be HH:MM (24-hour)" };
+        if (d.digest && d.digest.maxTokens !== undefined && (d.digest.maxTokens < 300 || d.digest.maxTokens > 4000)) return { ok: false, error: "digest.maxTokens must be a whole number from 300 to 4000" };
+        lwState = { ...lwState, ...d, guard: { ...(lwState.guard || {}), ...(d.guard || {}) }, warmup: { ...(lwState.warmup || {}), ...(d.warmup || {}) },
+          digest: { ...(lwState.digest || {}), ...(d.digest || {}) } }; return { ok: true, dirty: true }; }
+      case "logwatch-model-resolve": case "logwatch-model-add": { let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return { ok: false, error: "Expected JSON on stdin" }; }
+        const link = (d.link || "").trim();
+        if (!link || /\s/.test(link)) return { ok: false, error: "paste one link (plain ASCII, no spaces)" };
+        if (/^(file|ftp):/i.test(link)) return { ok: false, error: "only https links (or http to a LAN mirror)" };
+        if (/^http:/i.test(link) && !lwState.lanMirrors) return { ok: false, error: "http is only for a LAN mirror: turn on \"Allow LAN mirrors\" first, or use https" };
+        if (/:\/\/[^/]*@/.test(link)) return { ok: false, error: "no user names or passwords in the link: add a Hugging Face token separately" };
+        if (/^https?:\/\/(localhost|127\.|10\.|192\.168\.|169\.254\.)/i.test(link) && !lwState.lanMirrors) return { ok: false, error: "that host is a private or local address: downloads only come from the internet" };
+        const repoOnly = /^[\w.-]+\/[\w.-]+$/.test(link) || /^https:\/\/(huggingface\.co|hf\.co)\/[\w.-]+\/[\w.-]+\/?$/.test(link);
+        const quants = [["Q4_K_M", 1290000000], ["Q5_K_M", 1488355328], ["Q8_0", 2150000000]];
+        const repo = repoOnly ? link.replace(/^https:\/\/(huggingface\.co|hf\.co)\//, "").replace(/\/$/, "") : (link.match(/huggingface\.co\/([\w.-]+\/[\w.-]+)\//) || [])[1];
+        if (repoOnly && !d.file) return { ok: true, kind: "hf", repo, rev: "main", license: "apache-2.0", gated: false, page: `https://huggingface.co/${repo}`, hfToken: lwHfToken,
+          files: quants.map(([q, b]) => ({ path: `${repo.split("/")[1].replace(/-GGUF$/, "")}-${q}.gguf`, file: `${repo.split("/")[1].replace(/-GGUF$/, "")}-${q}.gguf`, bytes: b, sha256: "ab".repeat(32), quant: q })) };
+        const file = d.file || link.split("/").pop();
+        if (!/\.gguf$/.test(file)) return { ok: false, error: "the link must end in a .gguf file name (letters, digits, . _ -)" };
+        if (/-\d{5}-of-\d{5}\.gguf$/.test(file)) return { ok: false, error: "that's one part of a split model: pick a quant that comes as a single .gguf file" };
+        const bytes = (quants.find(([q]) => file.includes(q)) || [null, 1700000000])[1], fromHf = !!repo;
+        const f = { path: file, file, bytes, sha256: fromHf ? "ab".repeat(32) : null, quant: (file.match(/(I?Q\d\w*|F16|BF16)/) || [])[1] || null,
+          ramMB: Math.ceil((bytes * 1.12 / 2 ** 20 + 300) / 128) * 128, fits: true, tooBig: false, diskOk: true, freeMB: 48210, url: link };
+        if (cmd === "logwatch-model-resolve") return { ok: true, kind: fromHf ? "hf" : "url", repo: repo || null, rev: "main", license: fromHf ? "apache-2.0" : null, gated: false, page: null, file: f, hfToken: lwHfToken };
+        if (lwUserModels.some(m => m.file === file)) return { ok: false, error: `${file} is already there: remove it first to download it again` };
+        if (d.sha256 && !/^[0-9a-f]{64}$/.test(d.sha256)) return { ok: false, error: "the sha256 must be 64 hex characters" };
+        lwDl = { kind: "link", file, bytes, done: 0, state: "running", verified: fromHf || !!d.sha256 }; return { ok: true, started: file }; }
+      case "logwatch-model-use": { const m = lwUserModels.find(x => x.file === rest[0]); if (!m) return { ok: false, error: `no added model ${rest[0]}` };
+        lwState = { ...lwState, model: "custom", customPath: `/var/lib/llm/${m.file}`, customRamMB: m.ramMB }; return { ok: true, dirty: true }; }
+      case "logwatch-hf-token": { let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return { ok: false, error: "Expected JSON on stdin" }; }
+        if (d.token && !/^hf_[A-Za-z0-9]{20,80}$/.test(d.token)) return { ok: false, error: "That doesn't look like a Hugging Face token (hf_ and letters/digits)" };
+        lwHfToken = !!d.token; return { ok: true, hfToken: lwHfToken }; }
+      case "logwatch-digests": {
+        const day = n => new Date((T0 - n * 86400) * 1000).toISOString().slice(0, 10);
+        const items = [{ id: "P1", hash: "4c1f0e9a7b2d3e51", pattern: "systemd-networkd.service: wan: Lost carrier", count: 3, runs: 3, hours: ["03"], state: "new", why: ["new today", "followed by P2 3 times"] },
+          { id: "P2", hash: "9a0b1c2d3e4f5061", pattern: "kea-dhcp#-server.service: DHCP#_LEASE_RENEW for wan", count: 7, runs: 4, hours: ["03"], state: "known", why: ["started within 20 min after P1 3 times"] },
+          { id: "P3", hash: "77e3a1b2c4d5e6f7", pattern: "sshd.service: Failed password for invalid user admin from #.#.#.# port #", count: 41, runs: 6, hours: ["02", "03"], state: "muted",
+            why: ["spike: 41 lines, 5.1x the week's median (8)", "addr-1 also appears in kernel"] }];
+        const latest = { day: lwDigestRan ? day(0) : day(1), label: lwDigestRan ? "today so far" : "yesterday", host: "helios", created: T0 - 3600,
+          deterministic: { line: "38 warning patterns in 144 checks: 1 new, 1 spike, 0 sent to Flare. firewall: 2 admin-port traps, 14 web knocks; WAN: 3 address leases, link down 3x.",
+            verdictGuess: "worth a look", items, aliases: { "addr-1": { units: ["kernel", "sshd.service"], ids: ["P3"] } }, counters: {}, patterns: 38, runs: 144 },
+          model: { verdict: "worth a look", findings: [
+            { what: "The WAN link dropped three times overnight, each followed by DHCP renewals", evidence: ["P1", "P2"], cause: "A flaky modem or cable between the router and the modem",
+              action: "Check the WAN cable and the modem's uptime", confidence: "medium" },
+            { what: "One address tried SSH passwords and also hit the firewall trap", evidence: ["P3"], cause: "An internet scanner", action: "none", confidence: "high" }] },
+          meta: { model: "Qwen3-1.7B-Q8_0.gguf", thinking: "switch", mode: "thinking" }, feedback: lwFeedback };
+        return { ok: true, settings: { ...LWC0().defaults.digest, ...(lwState.digest || {}) }, latest, running: false, units: { "helios-logwatch-digest.timer": "active" },
+          history: [2, 3, 4, 5, 6].map((n, i) => ({ day: day(n), label: null, verdict: ["quiet", "quiet", "worth a look", "quiet", null][i], guess: "quiet",
+            findings: [0, 0, 1, 0, 0][i], line: "31 warning patterns in 144 checks: 0 new, 0 spikes, 0 sent to Flare." })) };
+      }
+      case "logwatch-digest-run": if (lwDigestRan && Date.now() - lwDigestRan < 600000) return { ok: false, error: "the summary ran a moment ago: try again in 10 min" };
+        lwDigestRan = Date.now(); return { ok: true, started: true };
+      case "logwatch-digest-feedback": { const i = rest[1], m = rest[2]; if (!["0", "1"].includes(i)) return { ok: false, error: "no such finding" };
+        if (m === "clear") delete lwFeedback[i]; else lwFeedback[i] = m; return { ok: true, feedback: lwFeedback }; }
       case "logwatch-mutes": {
         const cat = lwMuteCat(), LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
         const all = [...lwMutes, ...cat.defaults.filter(d => !lwOff.includes(d.id))];
@@ -1003,6 +1066,8 @@
         const LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
         return { ok: true, enabled: lwState.shadow ?? LWC.defaults.shadow, records: 64, patterns: 41, judged: 37, unknown: 4, agree: 31,
           falseAlarms: 4, misses: 2, disagreements: 6, agreement: 0.838, models: ["Qwen3-1.7B-Q8_0.gguf"], since: T0 - 6 * 86400,
+          digest: { "Qwen3-1.7B-Q8_0.gguf": { days: 9, findings: 7, useful: 4 + Object.values(lwFeedback).filter(v => v === "useful").length, wrong: 1 + Object.values(lwFeedback).filter(v => v === "wrong").length },
+            "Example-2B-Q5_K_M.gguf": { days: 3, findings: 4, useful: 3, wrong: 0 } },
           examples: { falseAlarms: [{ pattern: "avahi-daemon.service: Invalid response packet from host #.#.#.#.", verdict: "flare", reason: "network <i>errors</i> on the LAN",
             rules: "quiet", mutedBy: "avahi", byYou: false, ts: T0 - 7200 }],
             misses: [{ pattern: "kea-dhcp#-server.service: Failed to start Kea DHCPv# Server.", verdict: "aurora", reason: "a one-off start failure",
@@ -1014,7 +1079,7 @@
       case "logwatch-reset": lwState = {}; return { ok: true, dirty: true };
       case "logwatch-model-get": { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); const pr = JSON.parse(x.responseText).presets[rest[0]];
         lwDl = { preset: rest[0], file: pr.file, bytes: pr.bytes, done: 0, state: "running" }; return { ok: true, started: rest[0] }; }
-      case "logwatch-model-remove": delete lwFiles[rest[0]]; return { ok: true };
+      case "logwatch-model-remove": delete lwFiles[rest[0]]; lwUserModels = lwUserModels.filter(m => m.file !== rest[0]); return { ok: true };
       case "logwatch-resume": lwPaused = null; return { ok: true };
       case "dns-health": {
         const rows = [["https://unfiltered.adguard-dns.com/dns-query", null], ["https://cloudflare-dns.com/dns-query", null]];

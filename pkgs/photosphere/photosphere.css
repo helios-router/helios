@@ -577,3 +577,10 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .notify-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .notify-text.notify-long { cursor: pointer; }
 .notify-more { padding-left: 0; }
+
+/* Log AI: daily summary findings, "Add a model" */
+.digest-findings { padding-left: 1.4em; margin: 8px 0; }
+.digest-findings li { margin-bottom: 10px; }
+.digest-findings .btn.on { font-weight: 600; text-decoration: underline; }
+.add-model { margin-top: 8px; }
+.add-model > summary { cursor: pointer; font-weight: 600; }

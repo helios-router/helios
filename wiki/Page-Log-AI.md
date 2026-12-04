@@ -2,6 +2,20 @@
 
 **System > Log AI** (always shown), next to [Mutes](Page-Mutes): settings for AI log triage. While the service is off, the page offers **Turn on**.
 
+## Daily summary card
+
+Once a day (04:00 by default, plus up to 20 minutes) Log AI looks at the whole of the day before, for connections a check of one warning at a time can't see: a warning that starts right after another one, a unit failing at the same hour, one address in several units' lines, a link reset followed by DHCP or WAN renewals, a known warning slowly growing.
+
+- **Code does most of the work.** Every check adds to a small table for the day (`/var/lib/logwatch/worker/days/<day>.tsv`: count per hour, when each pattern came back, the addresses in its lines), so the summary never re-reads a day of journal. From that, code picks the patterns worth a closer look: new today, a spike against the last week's median, one starting within 20 minutes after another (twice or more), an address shared by different units, everything in one hour, anything sent to Flare. It adds a few counters the router keeps: firewall trap hits and knocks (top sources and ports), WAN address leases and link drops, failed internet checks, unit failures, DHCP leases, reboots, system changes.
+- **The model reasons over that list only**, not over raw logs, with each pattern as an id (P1, P2…) and addresses as aliases (addr-1). It answers with a verdict (**quiet**, **worth a look**, **act now**) and up to 5 findings, each citing the ids it's based on; findings that cite nothing real are dropped, and "no hidden patterns found" is a fine answer.
+- **Thinking.** With a model that has a thinking switch (the presets do), the summary turns thinking on, and each regular check turns it off, explicitly every time. A model that always thinks is used as is; one that never does is asked to reason in an analysis field first. Its reasoning is never stored with the summary or sent: only a small debug file (`digests/debug.log`) keeps it.
+- **Small GPUs.** On an Intel HD 530-class iGPU a thinking answer can take several minutes. The regular checks wait while it runs (their skipped lines go to the next one). Turn **Let the model think first** off for a quicker, plainer summary; a runaway answer (repeating itself, or past the token cap) falls back to a no-thinking one automatically.
+- **Delivery.** A low-priority note on the admin-only Log AI topic (photon), titled like "router1 - yesterday: worth a look"; an **act now** also goes to Flare. If the model can't run, the part code works out still goes out, with the reason.
+
+On the card: the latest summary, its findings (each pattern id links to the [Mutes](Page-Mutes) page), **Useful** / **Wrong** per finding, **What it looked at**, the 14 days before, and **Run now** (today so far; at most every 10 minutes). Summaries are kept 30 days. The Useful/Wrong tally per model shows on the Mutes page's shadow check, so you can compare a model you added against a preset on your own logs.
+
+Settings (in the AI log triage card, **Daily summary**): on/off, the time (needs Apply), answer length in tokens (300–4000, default 1500), thinking on/off, and where it goes (photon, or only this page). The instructions are in `pkgs/logwatch-models.json` (`digestPrompt`); `logwatch.digestPrompt` in state.json overrides them.
+
 ## AI log triage card
 
 Shown while the AI log triage service is on. A local language model reads warning-and-worse log lines on a schedule and sends a notification if something needs attention. Known-critical patterns (disk errors, out of memory, link down, failed services, any SSH login, trap hits) alert immediately without the AI. Repeats are collapsed and a pattern already seen in the last 7 days is not sent to the model again. The log text is treated as data; the model can only choose whether to alert and write a short summary. Medium severity goes to the informational topic, high severity to the urgent one, low is ignored. Needs [Notifications](Page-Notifications) to send anything.
@@ -17,6 +31,8 @@ If paused: a warning with the reason and when it resumes, and **Resume now**.
 | Tiny 0.6B, Small 1.7B (default), Medium 4B, Large 8B, Extra large 14B | Each shows download size and RAM needed. Badges: **recommended**, **downloaded**, **too big here** (needs more than half of spare memory). |
 | From site.nix | The model file set in `site.nix`. |
 | Custom file | An absolute path ending in `.gguf`, no `..`. Required when chosen. |
+
+**Your models / Add a model from a link**: paste a Hugging Face link (`huggingface.co/<org>/<repo>/blob/<rev>/<file>.gguf`, `hf://<org>/<repo>/<file>.gguf@<rev>`, or just `<org>/<repo>` to pick a quant from its list with sizes), a ModelScope link, or any https link to a `.gguf` (a GitHub release, a mirror). HeliOS shows the size, the RAM it would need, the licence when the source says, and whether the source publishes a checksum, then downloads it in the background (resumable). Rules: https only (plain http only to a server on your own network, with **Allow LAN mirrors** on); no user names, passwords or tokens in the link; never to a private, loopback or link-local address otherwise, checked again on the connection itself and after each of at most 5 redirects; split models aren't supported. The file is checked against the source's checksum, or one you paste; without either it's kept and marked **unverified**. Its GGUF header must be valid and name an architecture the bundled llama.cpp knows (else: "needs a newer llama.cpp"). The list shows architecture, parameters, quant, RAM, licence, verified/unverified and the thinking capability, with **Use** (then Apply) and **Delete**. A Hugging Face read token for gated repos is kept encrypted with the router's key (never in state.json, git or logs). Community models aren't checked by HeliOS: add ones you trust. The model only ever reads log text; it can't run anything.
 
 **Download selected model**: confirms, then downloads from Hugging Face in the background at lowest priority (needs the file size plus 512 MB free in `/var/lib/llm`), shows a progress bar, and checks the file against its published checksum; a mismatch deletes it. Failures show "Last download failed: ...". If the chosen model is not downloaded, "triage waits until it is". A list of downloaded `.gguf` files has **Delete**; you cannot delete the one in use while the service is on.
 
@@ -82,4 +98,5 @@ Buttons: **Save** (pending), **Reset to defaults** (confirm; removes your settin
 ## Under the hood
 
 - `pkgs/photosphere/photosphere.js`: `viewLogAi()`, `logwatchCard`.
-- `pkgs/helios-ctl.py:1244-1510`: AI log triage commands; `pkgs/logwatch-models.json` (presets, defaults); `pkgs/logwatch.sh`; `modules/discovery.nix`.
+- `pkgs/helios-ctl.py`: AI log triage commands (`logwatch*`, `logwatch-model-resolve/add/use`, `logwatch-digest*`); `pkgs/logwatch-models.json` (presets, prompts, defaults); `pkgs/logwatch.sh` and `pkgs/logwatch.awk` (the per-day table); `modules/discovery.nix` (units, the digest timer).
+- `pkgs/llama-cpp.json`: the pinned llama.cpp release (server image digests) and the architectures it knows; bump it with `tests/update-llama-cpp.sh <tag>`.
