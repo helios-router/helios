@@ -1093,7 +1093,7 @@
       case "printing": {
         const used = new Set(printing.printers.map(x => x.deviceUri));
         const drivers = Object.entries(PRN_CAT).map(([id, v]) => ({ id, ...v, enabled: printing.drivers.includes(id) }));
-        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: [], jobs: [], failed: [], discovered: [], drivers, siteDrivers: [], networks: [] };
+        if (!svcOn("printing", svcOver0)) return { ok: true, enabled: false, running: false, printers: printing.printers.map(x => ({ ...x, live: null, jobs: [] })), jobs: [], failed: [], discovered: [], drivers, siteDrivers: [], networks: [] };
         return { ok: true, enabled: true, running: true, dirty: changes().length > 0,
           printers: printing.printers.map(x => ({ ...x, live: printing0.printers.some(y => y.name === x.name) ? { state: printLive[x.name] || "idle", message: "" } : null, jobs: printJobs.filter(j => j.printer === x.name) })),
           jobs: printJobs, failed: printFailed.filter(j => printing.printers.some(x => x.name === j.printer)), discovered: PRN_FOUND.filter(d => !used.has(d.uri)), siteDrivers: [],
