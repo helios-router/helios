@@ -166,6 +166,7 @@ Secrets are never stored in state.json or git. They live under `/var/lib/heliosp
 |---|---|---|
 | `tailscale/` | Tailscale state + auth key | rw |
 | `wireguard/private` | server key (generated in the container) | rw |
+| `wireguard/psk/<public key>` | a peer's preshared key, written by helios-ctl when the peer is added or renewed; the file name is the peer's public key with `/` → `_` and `+` → `-`. Peers with `"psk": true` in `state.json` use it; older peers have no `psk` and none | rw |
 | `openvpn/ca/` | CA key and cert, issued-cert index | **not mounted** |
 | `openvpn/server/` | `ca.crt server.crt server.key tls-crypt.key crl.pem`; folder 0700 and `crl.pem` 0400, owned by `heliosphere-ovpn` (uid/gid 1194), the account OpenVPN drops to; it re-reads the CRL after that | ro |
 | `proxy/users` | 3proxy users file, `name:CR:<md5-crypt>`; 0400, owned by `heliosphere-proxy` (uid/gid 1195), the account 3proxy runs as | ro |
@@ -180,9 +181,10 @@ helios-ctl, returned **once** in the command's output, and never stored.
 |---|---|
 | `remote` | `{ok, enabled, publicHost, settings, status, dirty}`. `settings` is the resolved heliosphere state. `status` holds per-method live info: `tailscale {online, ip}`, `wireguard {publicKey, peers: [{name, ip, lastHandshake, rx, tx}]}`, `openvpn {clients: [{name, connected}]}`, `proxy {running}`, `egress {mode, configured, up, publicIp}`. Missing info is `null`, never an error. |
 | `remote-set <json>` | validate and store `ingress.*` flags and ports, the proxy's networks, each way in's `lan`, Tailscale's `exitNode`/`hostname`, WireGuard's `tunnel` (`full` or `split`)/`keepalive`/`mtu`, and `egress.mode`, `killswitch` and `egress.proxy` |
-| `remote-wg-add <name>` | new peer: keypair and next free IP. Returns `{config, qrSvg}`; the private key appears only there |
+| `remote-wg-add <name>` | new peer: keypair, preshared key and next free IP. Returns `{config, qrSvg}`; the private key appears only there (the preshared key is also kept on the router, see State) |
 | `remote-wg-remove <name>` | drop the peer |
-| `remote-wg-renew <name>` | new key pair for an existing peer (same address); returns `{config, qrSvg}` once |
+| `key-upgrades` | read only: keys older or weaker than what HeliOS makes today, for Photosphere's upgrade wizard. `{items: [{id: "wireguard-psk", peers: [{name, ip}]}]}`: WireGuard peers without a preshared key, listed while WireGuard is on. Empty when there's nothing to do |
+| `remote-wg-renew <name>` | new key pair and preshared key for an existing peer (same address); returns `{config, qrSvg}` once |
 | `remote-wg-rotate` | new server key, applied immediately; returns `{publicKey, previousPublicKey, restarted}`. Peers keep their keys and must update the server's public key |
 | `remote-wg-import` | server private key on stdin (e.g. moving from another server); same output as rotate |
 | `remote-ovpn-add <name>` | creates the PKI on first use (EC P-256 CA, server cert, tls-crypt key), then issues a client cert. Returns `{config}` (an inline `.ovpn`) |

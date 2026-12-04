@@ -131,6 +131,33 @@ async function checkUpdate(page) {
   if (await updates.getByRole("button", { name: "Install update" }).count()) throw new Error("Install update still offered after confirming");
 }
 
+// Key upgrade: Overview offers it for the demo's laptop-1 (made before preshared keys);
+// the wizard makes its new setup, asks that it's added, applies; then nothing is left
+async function checkKeyUpgrade(page) {
+  await page.goto(url + "#devices"); await page.goto(url + "#overview");
+  const banner = page.locator("#key-upgrades");
+  await banner.getByText(/Security upgrade for 1 remote device/).waitFor();
+  await banner.getByRole("button", { name: "Upgrade devices…" }).click();
+  const wiz = page.getByRole("dialog", { name: "Security upgrade for remote devices" });
+  await wiz.getByText("What is this about?").waitFor();
+  await wiz.getByRole("button", { name: "Start", exact: true }).click();
+  await wiz.getByText("Device 1 of 1").waitFor();
+  await wiz.getByRole("button", { name: "Make the new setup for laptop-1" }).click();
+  await wiz.getByRole("img", { name: /QR code of the new setup for laptop-1/ }).waitFor();
+  const cont = wiz.getByRole("button", { name: "Continue", exact: true });
+  if (await cont.isEnabled()) throw new Error("Continue before the device has its new setup");
+  await wiz.getByLabel(/It's added on laptop-1/).check();
+  await cont.click();
+  await wiz.getByText("Last step: switch over").waitFor();
+  await wiz.getByRole("button", { name: "Apply now", exact: true }).click();
+  await page.getByRole("button", { name: "Keep changes", exact: true }).click();
+  await page.goto(url + "#remote");
+  const row = page.locator("tr").filter({ hasText: "laptop-1" });
+  await row.waitFor();
+  if (await row.getByText("Needs upgrade").count()) throw new Error("laptop-1 still marked after the upgrade");
+  if (await page.locator("#key-upgrades").count()) throw new Error("upgrade banner still shown on Remote access");
+}
+
 // Overview's Updates card: check there, install through the same confirm dialog
 // (cancelled here; checkUpdate takes it through), and reach the full page
 async function checkOverviewUpdates(page) {
@@ -685,6 +712,7 @@ async function run(engine, size) {
   await checkMovedCards(page).catch(error => fail(`moved cards: ${error.message}`));
   await checkOverviewUpdates(page).catch(error => fail(`overview updates card: ${error.message}`));
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
+  await checkKeyUpgrade(page).catch(error => fail(`key upgrade wizard: ${error.message}`));
   await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
   const adminPage = await ctx.newPage();
   adminPage.setDefaultTimeout(10000);

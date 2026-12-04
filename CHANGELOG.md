@@ -17,6 +17,17 @@ track `main` through the flake, and the commit hash is the version.
   update is available, and Check and Install.
 
 ### Security
+- Remote access: new WireGuard peers get a preshared key, in their config and
+  QR code. WireGuard mixes it into the handshake, so traffic recorded today
+  can't be decrypted later by breaking the X25519 key exchange (the
+  "harvest now, decrypt later" risk from quantum computers). Peers added
+  before this keep working without one, show **Needs upgrade** on the Remote
+  access tab, and bring up a **Security upgrade** banner on the Overview.
+- Security upgrade wizard (Overview and Remote access): explains in plain words
+  why older remote devices need a new setup, then goes one device at a time:
+  makes its new setup, shows the QR code or file with how to add it, waits
+  until you've added it, and ends with Apply and how to switch each device
+  over. Devices keep working the old way until you apply.
 - Passkey sign-in: once required, Cockpit's own password login works again. The
   gate (Authelia) read Cockpit's `Authorization: Basic` header as a failed
   password sign-in, answered with a Basic challenge, and the browser showed a

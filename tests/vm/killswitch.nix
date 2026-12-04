@@ -19,6 +19,10 @@ let
     remote = { priv = "fbu3gBzTFhTo2QyNWd1rtjcV7Kn0POgRmOKREySeCeg="; pub = "95eK3vpStESaSUwcq+kc4iHUub/RquZHbBNRSVBoLiM="; };
     egress = { priv = "UIOShc8zMnnc29GqKMI+43j2fak8vxcJZhYbfLRgfqk="; pub = "n2WxxO+DdUCQ7qS1L3+8hQ78pJb8+ffmuEf1GrC1A1E="; };
     upstream = { priv = "pU5wAaiIXbStRDH8RUtg/ZIO8zGYuwCDqNK1acXXp2Q="; pub = "nIavaUXITdLqs0KdgYhX2KUkBwvRosjxut/B/zZgqko="; };
+    # The phone's preshared key, in the file helios-ctl would write: named by the
+    # phone's public key with "/" and "+" made file-safe (its key has both)
+    psk = "eVHXVv9LuqTABtb2t8XY0vGtwWGZVBvF18QnsBJ3tPg=";
+    pskFile = "95eK3vpStESaSUwcq-kc4iHUub_RquZHbBNRSVBoLiM=";
   };
   dest = "198.51.100.10";
 in
@@ -128,7 +132,7 @@ in
         heliosphere = {
           ingress = {
             tailscale.enabled = false;              # needs the real internet
-            wireguard = { enabled = true; peers = [ { name = "phone"; publicKey = keys.remote.pub; ip = "10.61.0.2"; } ]; };
+            wireguard = { enabled = true; peers = [ { name = "phone"; publicKey = keys.remote.pub; ip = "10.61.0.2"; psk = true; } ]; };
           };
           inherit egress;
         };
@@ -147,6 +151,12 @@ in
         openvpn.configuration.helios.state = lib.mkOverride 30 (stateWith { mode = "openvpn"; killswitch = true; });
         proxy.configuration.helios.state = lib.mkOverride 30 (stateWith { mode = "proxy"; killswitch = true; proxy = socks; });
       };
+      # The phone's preshared key, there before the container starts (remote-wg-add writes it)
+      system.activationScripts.killswitchPsk = ''
+        install -d -m 0755 /var/lib/heliosphere
+        install -d -m 0700 /var/lib/heliosphere/wireguard /var/lib/heliosphere/wireguard/psk
+        (umask 077; printf '%s\n' '${keys.psk}' > /var/lib/heliosphere/wireguard/psk/${keys.pskFile})
+      '';
       # The egress tunnel's config, uploaded through helios-ctl as Photosphere does
       environment.etc."killswitch/wg-out.conf".text = ''
         [Interface]
@@ -232,8 +242,8 @@ in
         srv_pub = router.succeed("cat /var/lib/heliosphere/wireguard/public").strip()
         remote.succeed(
             "ip link add wg0 type wireguard"
-            " && printf %s ${keys.remote.priv} > /root/wg.key"
-            f" && wg set wg0 private-key /root/wg.key peer {srv_pub} endpoint {wan_ip}:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 5"
+            " && printf %s ${keys.remote.priv} > /root/wg.key && printf %s ${keys.psk} > /root/wg.psk"
+            f" && wg set wg0 private-key /root/wg.key peer {srv_pub} preshared-key /root/wg.psk endpoint {wan_ip}:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 5"
             " && ip addr add 10.61.0.2/24 dev wg0 && ip link set wg0 up"
             f" && ip route add {DEST}/32 dev wg0 && ip route add 8.8.8.8/32 dev wg0")
         try:
