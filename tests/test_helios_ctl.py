@@ -2337,21 +2337,28 @@ class HeliosCtl(unittest.TestCase):
         r = self.helios("remote-ovpn-add", "laptop")
         cfg = r["config"]
         for line in ("client", "dev tun", "proto udp", "remote 98.42.17.201 1194", "remote-cert-tls server",
-                     "verify-x509-name heliosphere name", "data-ciphers AES-256-GCM:CHACHA20-POLY1305"):
+                     "verify-x509-name heliosphere name", "data-ciphers AES-256-GCM:CHACHA20-POLY1305",
+                     "tls-version-min 1.3 or-highest"):
             self.assertIn(line + "\n", cfg)
         block = lambda tag: cfg.split(f"<{tag}>\n")[1].split(f"\n</{tag}>")[0] + "\n"
-        for tag in ("ca", "cert", "key", "tls-crypt"):
+        for tag in ("ca", "cert", "key", "tls-crypt-v2"):
             self.assertIn(f"</{tag}>", cfg)
+        # Its own tls-crypt-v2 key (just the PEM from openvpn's output), never the shared tls-crypt one
+        self.assertNotIn("<tls-crypt>", cfg)
+        self.assertEqual(block("tls-crypt-v2"), "-----BEGIN OpenVPN tls-crypt-v2 client key-----\nc3R1Yi1jbGllbnQta2V5LSQkJA==\n"
+                                                "-----END OpenVPN tls-crypt-v2 client key-----\n")
         self.assertIn("WAN address", r["endpointWarning"])
         w = os.path.join(self.tmp, "w")
         os.makedirs(w)
         for tag, fn in (("ca", "ca.crt"), ("cert", "c.crt")):
             write_file(os.path.join(w, fn), block(tag))
         srv = self.hs("openvpn", "server")
-        self.assertEqual(sorted(os.listdir(srv)), ["ca.crt", "crl.pem", "server.crt", "server.key", "tls-crypt.key"])
+        self.assertEqual(sorted(os.listdir(srv)), ["ca.crt", "crl.pem", "server.crt", "server.key", "tls-crypt-v2.key", "tls-crypt.key"])
+        self.assertTrue(read_file(os.path.join(srv, "tls-crypt-v2.key")).startswith("-----BEGIN OpenVPN tls-crypt-v2 server key-----\n"))
         modes = {fn: oct(os.stat(os.path.join(srv, fn)).st_mode & 0o777) for fn in os.listdir(srv)}
         # Owner-only: OpenVPN reads all but the CRL as root; the CRL (and folder) are its own account's
-        self.assertEqual(modes, {"ca.crt": "0o600", "server.crt": "0o600", "crl.pem": "0o400", "server.key": "0o600", "tls-crypt.key": "0o600"})
+        self.assertEqual(modes, {"ca.crt": "0o600", "server.crt": "0o600", "crl.pem": "0o400", "server.key": "0o600", "tls-crypt.key": "0o600",
+                                 "tls-crypt-v2.key": "0o600"})
         self.assertEqual(oct(os.stat(srv).st_mode & 0o777), "0o700")
         self.assertEqual(oct(os.stat(self.hs("openvpn", "ca")).st_mode & 0o777), "0o700")
         self.assertEqual(oct(os.stat(self.hs("openvpn", "ca", "ca.crt")).st_mode & 0o777), "0o600")
@@ -2379,11 +2386,62 @@ class HeliosCtl(unittest.TestCase):
                                 os.path.join(w, "c.crt")).returncode, 0)
         self.assertIn("no active", self.helios("remote-ovpn-revoke", "laptop", ok=False)["error"])
         clients = load_json(os.path.join(self.cfg, "state.json"))["heliosphere"]["ingress"]["openvpn"]["clients"]
-        self.assertEqual([(c["name"], c["revoked"]) for c in clients], [("laptop", True), ("phone", False)])
+        self.assertEqual([(c["name"], c["revoked"], c["tlsCryptV2"]) for c in clients], [("laptop", True, True), ("phone", False, True)])
         self.assertIn("Remote access: revoke OpenVPN client laptop", self.helios("pending")["changes"])
         # client keys are not stored anywhere: only the CA and server keys exist on disk
         keys = [os.path.join(dp, fn) for dp, _, fs in os.walk(self.hs()) for fn in fs if "PRIVATE KEY" in read_file(os.path.join(dp, fn), errors="ignore")]
         self.assertEqual(sorted(os.path.basename(k) for k in keys), ["ca.key", "server.key"])
+
+    def test_remote_ovpn_renew_and_key_upgrades(self):
+        if not shutil.which("openssl"):
+            self.skipTest("no openssl")
+        self.helios("remote-set", json.dumps({"ingress": {"openvpn": {"enabled": True}}}))
+        self.helios("remote-ovpn-add", "tablet")
+        self.helios("remote-ovpn-add", "spare")
+        self.helios("remote-ovpn-revoke", "spare")
+        self.assertEqual(self.helios("key-upgrades")["items"], [])
+        # A client from before tls-crypt-v2 (no flag): listed by name; revoked ones never are
+        st = load_json(os.path.join(self.cfg, "state.json"))
+        for c in st["heliosphere"]["ingress"]["openvpn"]["clients"]:
+            del c["tlsCryptV2"]
+        write_file(os.path.join(self.cfg, "state.json"), json.dumps(st))
+        self.assertEqual(self.helios("key-upgrades")["items"], [{"id": "openvpn", "clients": [{"name": "tablet"}]}])
+        old = st["heliosphere"]["ingress"]["openvpn"]["clients"][0]["serial"]
+        srv = self.hs("openvpn", "server")
+        crl = lambda: {x.upper() for x in re.findall(r"Serial Number:\s*([0-9A-Fa-f]+)", subprocess.run(
+            ["openssl", "crl", "-in", srv + "/crl.pem", "-noout", "-text"], capture_output=True, text=True).stdout)}
+        # The wizard's step: a new .ovpn with its own key; the old certificate keeps working until
+        # the apply is confirmed, so nothing changes for the device before then
+        r = self.helios("remote-ovpn-renew", "tablet")
+        self.assertIn("<tls-crypt-v2>\n", r["config"])
+        self.assertNotIn("<tls-crypt>", r["config"])
+        c = load_json(os.path.join(self.cfg, "state.json"))["heliosphere"]["ingress"]["openvpn"]["clients"][0]
+        self.assertEqual((c["serial"], c["tlsCryptV2"], c["retire"]), (r["serial"], True, [old]))
+        self.assertNotEqual(r["serial"], old)
+        self.assertNotIn(old, crl())
+        self.assertEqual(self.helios("key-upgrades")["items"], [])
+        self.assertIn("no active", self.helios("remote-ovpn-renew", "spare", ok=False)["error"])
+        self.assertIn("no active", self.helios("remote-ovpn-renew", "ghost", ok=False)["error"])
+        # Confirmed apply: the replaced certificate is revoked, the new one isn't
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        self.helios("confirm")
+        self.assertIn(old, crl())
+        self.assertNotIn(r["serial"], crl())
+        # Renewed again: only the newly replaced one is revoked (no error for the one already done)
+        r2 = self.helios("remote-ovpn-renew", "tablet")
+        self.helios("apply-start")
+        self.wait_apply("confirm")
+        self.helios("confirm")
+        self.assertTrue({old, r["serial"]} <= crl())
+        self.assertNotIn(r2["serial"], crl())
+        # OpenVPN off: nothing is exposed, so nothing to upgrade
+        st = load_json(os.path.join(self.cfg, "state.json"))
+        st["heliosphere"]["ingress"]["openvpn"]["clients"][0]["tlsCryptV2"] = False
+        write_file(os.path.join(self.cfg, "state.json"), json.dumps(st))
+        self.assertEqual(len(self.helios("key-upgrades")["items"]), 1)
+        self.helios("remote-set", json.dumps({"ingress": {"openvpn": {"enabled": False}}}))
+        self.assertEqual(self.helios("key-upgrades")["items"], [])
 
     def test_remote_proxy_users(self):
         # openssl wrapper that records argv, then runs the real one

@@ -1658,6 +1658,8 @@ def cmd_confirm(a):
         msg = changes[0] if len(changes) == 1 else f"{changes[0]} (+{len(changes) - 1} more)"
         git("commit", "-q", "-m", msg, "-m", "\n".join(changes), "--", STATE_NAME)
         log("Confirmed and committed.")
+        if HS_ENABLED:
+            hs_ovpn_retire(load_state())
         set_apply(state="done", finished=now(), deadline=None, message="Applied")
         run(["systemctl", "stop", "helios-autorollback.timer"])
     out({"ok": True, "state": "done"})
@@ -6158,13 +6160,19 @@ def cmd_key_upgrades(a):
     """Keys that are older or weaker than what HeliOS makes today and that the owner can
     replace, for Photosphere's key upgrade wizard. Read only. One item per kind, each
     listing what it applies to; the wizard explains each kind in plain words.
-    - wireguard-psk: WireGuard peers made before preshared keys (remote-wg-renew adds one)."""
+    - wireguard-psk: WireGuard peers made before preshared keys (remote-wg-renew adds one).
+    - openvpn: OpenVPN clients made before tls-crypt-v2, whose .ovpn holds the tls-crypt
+      key every such client shares (remote-ovpn-renew gives them their own)."""
     items = []
     if HS_ENABLED:
-        wg = hs_resolve(load_state())["ingress"]["wireguard"]
+        hs = hs_resolve(load_state())
+        wg, ov = hs["ingress"]["wireguard"], hs["ingress"]["openvpn"]
         old = [{"name": p["name"], "ip": p.get("ip")} for p in wg["peers"] if not p.get("psk")]
         if wg["enabled"] and old:
             items.append({"id": "wireguard-psk", "peers": old})
+        old = [{"name": c["name"]} for c in ov["clients"] if not c.get("revoked") and not c.get("tlsCryptV2")]
+        if ov["enabled"] and old:
+            items.append({"id": "openvpn", "clients": old})
     out({"ok": True, "items": items})
 
 
@@ -6412,6 +6420,53 @@ def hs_pki_init():
     hs_gen_crl()
 
 
+def hs_tcv2_server_key():
+    """The server's tls-crypt-v2 key, made on first use. OpenVPN unwraps each client's own
+    tls-crypt key with it, so a client's .ovpn no longer holds a secret every other client
+    shares. Written before state.json names a client that needs it (modules/heliosphere.nix
+    adds `tls-crypt-v2` once one does), so the server never points at a missing file."""
+    path = hs_path("openvpn", "server", "tls-crypt-v2.key")
+    if not os.path.exists(path):
+        hs_write(path, hs_tcv2_pem(tool(["openvpn", "--genkey", "tls-crypt-v2-server"]), "server") + "\n", 0o600, 0o700)
+    return path
+
+
+def hs_tcv2_pem(txt, kind):
+    """The key from `openvpn --genkey tls-crypt-v2-*` (written to stdout, never a file)."""
+    m = re.search(rf"-----BEGIN OpenVPN tls-crypt-v2 {kind} key-----\n.*?\n-----END OpenVPN tls-crypt-v2 {kind} key-----", txt or "", re.S)
+    if not m:
+        raise RuntimeError(f"openvpn failed: no tls-crypt-v2 {kind} key in its output")
+    return m.group(0)
+
+
+def hs_tcv2_client_key():
+    """A client's own tls-crypt-v2 key (PEM), wrapped with the server key. Only in its .ovpn."""
+    return hs_tcv2_pem(tool(["openvpn", "--tls-crypt-v2", hs_tcv2_server_key(), "--genkey", "tls-crypt-v2-client"]), "client")
+
+
+def hs_ovpn_issue(name, ov, host):
+    """A new key, certificate and tls-crypt-v2 key for a client; returns (serial, .ovpn).
+    `tls-version-min 1.3 or-highest`: clients that can do TLS 1.3 never fall back to 1.2,
+    so they always reach the hybrid ML-KEM key exchange when both ends support it."""
+    hs_pki_init()
+    key = tool(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"])
+    crt, serial = hs_sign(key, name, "v3_client")
+    tc = hs_tcv2_client_key()
+    config = (f"client\ndev tun\nproto {ov['proto']}\nremote {host} {ov['port']}\nnobind\npersist-key\npersist-tun\n"
+              f"remote-cert-tls server\nverify-x509-name {HS_SERVER_CN} name\ntls-version-min 1.3 or-highest\ncipher AES-256-GCM\n"
+              "data-ciphers AES-256-GCM:CHACHA20-POLY1305\nauth-nocache\n"
+              f"<ca>\n{read_plain(hs_ca_dir('ca.crt')).strip()}\n</ca>\n<cert>\n{crt.strip()}\n</cert>\n"
+              f"<key>\n{key.strip()}\n</key>\n<tls-crypt-v2>\n{tc.strip()}\n</tls-crypt-v2>\n")
+    return serial, config
+
+
+def hs_ovpn_result(name, serial, config, warn):
+    res = {"ok": True, "name": name, "serial": serial, "config": config, "dirty": True}
+    if warn:
+        res["endpointWarning"] = warn
+    return res
+
+
 def cmd_remote_ovpn_add(a):
     hs_check_name(a.name)
     host, warn = hs_endpoint()
@@ -6421,21 +6476,56 @@ def cmd_remote_ovpn_add(a):
         ov = hs["ingress"]["openvpn"]
         if any(x["name"] == a.name and not x.get("revoked") for x in ov["clients"]):
             fail(f"there is already an OpenVPN client called {a.name!r}")
-        hs_pki_init()
-        key = tool(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256"])
-        crt, serial = hs_sign(key, a.name, "v3_client")
-        ov["clients"].append({"name": a.name, "serial": serial, "revoked": False})
+        serial, config = hs_ovpn_issue(a.name, ov, host)
+        ov["clients"].append({"name": a.name, "serial": serial, "revoked": False, "tlsCryptV2": True})
         s["heliosphere"] = hs
         save_state(s)
-        config = (f"client\ndev tun\nproto {ov['proto']}\nremote {host} {ov['port']}\nnobind\npersist-key\npersist-tun\n"
-                  f"remote-cert-tls server\nverify-x509-name {HS_SERVER_CN} name\ncipher AES-256-GCM\n"
-                  "data-ciphers AES-256-GCM:CHACHA20-POLY1305\nauth-nocache\n"
-                  f"<ca>\n{read_plain(hs_ca_dir('ca.crt')).strip()}\n</ca>\n<cert>\n{crt.strip()}\n</cert>\n"
-                  f"<key>\n{key.strip()}\n</key>\n<tls-crypt>\n{read_plain(hs_path('openvpn', 'server', 'tls-crypt.key')).strip()}\n</tls-crypt>\n")
-    res = {"ok": True, "name": a.name, "serial": serial, "config": config, "dirty": True}
-    if warn:
-        res["endpointWarning"] = warn
-    out(res)
+    out(hs_ovpn_result(a.name, serial, config, warn))
+
+
+def cmd_remote_ovpn_renew(a):
+    """A new .ovpn for an existing client (lost device, or one made before tls-crypt-v2).
+    The old certificate keeps working until the next apply is confirmed (hs_ovpn_retire),
+    so nothing changes for the device before Apply, and a rollback strands nobody."""
+    host, warn = hs_endpoint()
+    with Lock():
+        s = load_state()
+        hs = hs_resolve(s)
+        ov = hs["ingress"]["openvpn"]
+        c = next((x for x in ov["clients"] if x["name"] == a.name and not x.get("revoked")), None)
+        if c is None:
+            fail(f"no active OpenVPN client {a.name!r}")
+        serial, config = hs_ovpn_issue(a.name, ov, host)
+        c["retire"] = [x for x in (c.get("retire") or []) if isinstance(x, str)] + [c["serial"]]
+        c["serial"], c["tlsCryptV2"] = serial, True
+        s["heliosphere"] = hs
+        save_state(s)
+    out(hs_ovpn_result(a.name, serial, config, warn))
+
+
+def hs_ovpn_retire(s):
+    """Revoke the certificates renewed clients replaced (their "retire" lists), once the
+    apply that gave them their new setup is confirmed. Already revoked ones are skipped,
+    so it's safe to run on every confirm. Errors are logged, never fatal: the confirm
+    itself has already happened."""
+    ov = ((s.get("heliosphere") or {}).get("ingress") or {}).get("openvpn") or {}
+    todo = [x for c in ov.get("clients") or [] if isinstance(c, dict) for x in c.get("retire") or []
+            if isinstance(x, str) and re.match(r"^[0-9A-F]{2,40}\Z", x)]
+    if not todo or not os.path.exists(hs_ca_dir("index.txt")):
+        return
+    done = {f[3].upper() for f in (x.split("\t") for x in read_plain(hs_ca_dir("index.txt")).splitlines()) if len(f) > 3 and f[0] == "R"}
+    try:
+        n = 0
+        for serial in todo:
+            if serial not in done and os.path.exists(hs_ca_dir("newcerts", serial + ".pem")):
+                hs_ca("-revoke", hs_ca_dir("newcerts", serial + ".pem"))
+                done.add(serial)
+                n += 1
+        if n:
+            hs_gen_crl()
+            log(f"Revoked {n} replaced OpenVPN certificate(s).")
+    except (RuntimeError, OSError) as e:
+        log(f"Couldn't revoke replaced OpenVPN certificates: {e}")
 
 
 def cmd_remote_ovpn_revoke(a):
@@ -7849,6 +7939,7 @@ def main():
     sub.add_parser("remote-wg-import").set_defaults(fn=cmd_remote_wg_import)
     for nm, fn in (("remote-wg-add", cmd_remote_wg_add), ("remote-wg-remove", cmd_remote_wg_remove), ("remote-wg-renew", cmd_remote_wg_renew),
                    ("remote-ovpn-add", cmd_remote_ovpn_add), ("remote-ovpn-revoke", cmd_remote_ovpn_revoke),
+                   ("remote-ovpn-renew", cmd_remote_ovpn_renew),
                    ("remote-proxy-user", cmd_remote_proxy_user), ("remote-proxy-user-remove", cmd_remote_proxy_user_remove)):
         x = sub.add_parser(nm)
         x.add_argument("name")

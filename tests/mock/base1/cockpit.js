@@ -395,7 +395,7 @@
   let dnsUpstreamDown = false;   // browser test: __solMock.setDnsUpstreamDown(true)
   let remote = { ingress: { tailscale: { enabled: true, exitNode: true, hostname: "heliosphere", lan: [] },
       wireguard: { enabled: true, port: 51820, lan: [], tunnel: "full", keepalive: 25, mtu: null, peers: [{ name: "phone-1", publicKey: "mockPubKeyPhone1AAAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.2", psk: true }, { name: "laptop-1", publicKey: "mockPubKeyLaptop1AAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.3" }] },
-      openvpn: { enabled: false, port: 1194, proto: "udp", clients: [], lan: [] },
+      openvpn: { enabled: true, port: 1194, proto: "udp", clients: [{ name: "tablet-1", serial: "3F9A0C21D4E5B678", revoked: false }], lan: [] },
       proxy: { enabled: false, socksPort: 1080, httpPort: 3128, networks: [], users: [] } },
     egress: { mode: "direct", killswitch: true, proxy: { type: "socks5", host: "proxy.example.net", port: 1080 } } };
   let remote0 = JSON.parse(JSON.stringify(remote));
@@ -403,6 +403,13 @@
   let serverKey = "mockServerKey0000000000000000000000000000000=";
   const RESERVED_PORTS = [22, 53, 67, 123, 443, 2586, 3493, 5353, 9090, 41641];
   const rnd = n => Array.from({ length: n }, () => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[Math.floor(Math.random() * 64)]).join("");
+  const ovSerial = () => Array.from({ length: 16 }, () => "0123456789ABCDEF"[Math.floor(Math.random() * 16)]).join("");
+  const ovConfig = ov => {
+    const pem = (t, n, label = t.toUpperCase()) => `<${t}>\n-----BEGIN ${label}-----\n${rnd(n)}\n-----END ${label}-----\n</${t}>\n`;
+    return `client\ndev tun\nproto ${ov.proto}\nremote vpn.example.net ${ov.port}\nnobind\npersist-key\npersist-tun\nremote-cert-tls server\n` +
+      "verify-x509-name heliosphere name\ntls-version-min 1.3 or-highest\ncipher AES-256-GCM\ndata-ciphers AES-256-GCM:CHACHA20-POLY1305\nauth-nocache\n" +
+      pem("ca", 60, "CERTIFICATE") + pem("cert", 60, "CERTIFICATE") + pem("key", 60, "PRIVATE KEY") + pem("tls-crypt-v2", 60, "OpenVPN tls-crypt-v2 client key");
+  };
   const nameOk = n => /^[a-z0-9][a-z0-9-]{0,31}$/.test(n || "");
   function fakeQr(text) {   // QR-like (finder patterns + noise), not scannable
     const N = 29; let seed = 0; for (const c of text) seed = (seed * 31 + c.charCodeAt(0)) >>> 0;
@@ -455,6 +462,7 @@
     if (["tunnel", "keepalive", "mtu", "lan"].some(k => JSON.stringify(a.wireguard[k]) !== JSON.stringify(b.wireguard[k]))) m.push("Change WireGuard settings");
     if (JSON.stringify(a.openvpn.lan) !== JSON.stringify(b.openvpn.lan)) m.push("Change OpenVPN home networks");
     for (const y of b.wireguard.peers) { const x = a.wireguard.peers.find(q => q.name === y.name); if (x && x.publicKey !== y.publicKey) m.push(`New key for WireGuard peer ${y.name}`); }
+    for (const y of b.openvpn.clients) { const x = a.openvpn.clients.find(q => q.name === y.name && !q.revoked); if (x && !y.revoked && x.serial !== y.serial) m.push(`New certificate for OpenVPN client ${y.name}`); }
     if (a.openvpn.port !== b.openvpn.port || a.openvpn.proto !== b.openvpn.proto) m.push(`Change OpenVPN to ${b.openvpn.port}/${b.openvpn.proto}`);
     if (["socksPort", "httpPort"].some(k => a.proxy[k] !== b.proxy[k]) || JSON.stringify(a.proxy.networks) !== JSON.stringify(b.proxy.networks)) m.push("Change proxy settings");
     const diff = (label, xs, ys, key, extra) => { for (const y of ys) if (!xs.some(x => x[key] === y[key])) m.push(`Add ${label} ${y[key]}`);
@@ -690,7 +698,8 @@
       }
       case "key-upgrades": {
         const wg = remote.ingress.wireguard, old = wg.peers.filter(p => !p.psk).map(p => ({ name: p.name, ip: p.ip }));
-        return { ok: true, items: wg.enabled && old.length ? [{ id: "wireguard-psk", peers: old }] : [] };
+        const ov = remote.ingress.openvpn, oldOv = ov.clients.filter(c => !c.revoked && !c.tlsCryptV2).map(c => ({ name: c.name }));
+        return { ok: true, items: [...(wg.enabled && old.length ? [{ id: "wireguard-psk", peers: old }] : []), ...(ov.enabled && oldOv.length ? [{ id: "openvpn", clients: oldOv }] : [])] };
       }
       case "remote": {
         const i = remote.ingress, t = T();
@@ -741,11 +750,15 @@
         const name = rest[0], ov = remote.ingress.openvpn;
         if (!nameOk(name)) return { ok: false, error: "name must be lowercase letters, digits or dashes (max 32)" };
         if (ov.clients.some(c => c.name === name)) return { ok: false, error: `client '${name}' already exists` };
-        const serial = Array.from({ length: 16 }, () => "0123456789ABCDEF"[Math.floor(Math.random() * 16)]).join("");
-        ov.clients.push({ name, serial, revoked: false });
-        const pem = (t, n) => `<${t}>\n-----BEGIN MOCK ${t.toUpperCase()}-----\n${rnd(n)}\n-----END MOCK ${t.toUpperCase()}-----\n</${t}>\n`;
-        const config = (`client\ndev tun\nproto ${ov.proto}\nremote vpn.example.net ${ov.port}\nnobind\npersist-key\nremote-cert-tls server\ncipher AES-256-GCM\nverb 3\n` + pem("ca", 60) + pem("cert", 60) + pem("key", 60) + pem("tls-crypt", 60)).replace(/\\n/g, "\n");
-        return { ok: true, config, dirty: true };
+        const serial = ovSerial();
+        ov.clients.push({ name, serial, revoked: false, tlsCryptV2: true });
+        return { ok: true, name, serial, config: ovConfig(ov), dirty: true };
+      }
+      case "remote-ovpn-renew": {
+        const ov = remote.ingress.openvpn, c = ov.clients.find(x => x.name === rest[0] && !x.revoked);
+        if (!c) return { ok: false, error: `no active OpenVPN client '${rest[0]}'` };
+        c.serial = ovSerial(); c.tlsCryptV2 = true;
+        return { ok: true, name: c.name, serial: c.serial, config: ovConfig(ov), dirty: true };
       }
       case "remote-ovpn-revoke": {
         const c = remote.ingress.openvpn.clients.find(x => x.name === rest[0]);

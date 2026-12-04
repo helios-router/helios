@@ -214,6 +214,9 @@ in
     with subtest("OpenVPN: client added, CRL readable only by OpenVPN, server runs as heliosphere-ovpn"):
         res = json.loads(router.succeed("helios-ctl remote-ovpn-add phone"))
         assert res["ok"] and "<key>" in res["config"], res.get("error")
+        # Its own tls-crypt-v2 key, not the shared tls-crypt one; the server key stays root's
+        assert "<tls-crypt-v2>" in res["config"] and "<tls-crypt>" not in res["config"]
+        assert owner_mode("/var/lib/heliosphere/openvpn/server/tls-crypt-v2.key") == "600 root"
         assert owner_mode("/var/lib/heliosphere/openvpn/server/crl.pem") == "400 heliosphere-ovpn"
         assert owner_mode("/var/lib/heliosphere/openvpn/server/server.crt") == "600 root"
         assert owner_mode("/var/lib/heliosphere/openvpn/ca/ca.key") == "600 root"

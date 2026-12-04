@@ -41,7 +41,7 @@ are as of that audit. Search for the command name if they've moved.
 | `account-2fa-enable` | a code from the new, pending secret |
 | `gate-sync`, `gate-enforce`, `gate-dns-token`, `gate-totp-begin`, `gate-totp-remove`, `gate-passkey-remove` | current password |
 | `gate-off` | **nothing**: it's the recovery path from SSH, the console or the installer's shell, so root is the requirement |
-| `notify-credentials`, `notify-info --reveal`, `remote-wg-rotate` / `-import` / `-renew`, `remote-proxy-user`, `remote-ovpn-add` / `-revoke` | nothing beyond the Cockpit session's administrative access |
+| `notify-credentials`, `notify-info --reveal`, `remote-wg-rotate` / `-import` / `-renew`, `remote-proxy-user`, `remote-ovpn-add` / `-renew` / `-revoke` | nothing beyond the Cockpit session's administrative access |
 
 The last row is a deliberate choice: those secrets belong to devices (phones,
 VPN clients), not to the admin, and the Cockpit session already proved who you are.
@@ -93,6 +93,6 @@ it writes. Every command that writes is stopped for non-admins by root-only file
 | detect | PS (root), timer (DynamicUser) | none | hardware.json |
 | logwatch-model-get / -remove, logwatch-resume | PS | catalog preset; file name (no `/`, `.gguf`) | model files, pause file |
 | printer-test, printer-pause, print-cancel, printer-models | PS | printer name / job id (no leading `-`) | CUPS |
-| remote-wg-add/-renew, remote-wg-rotate/-import, remote-ovpn-add/-revoke, remote-proxy-user, remote-egress-upload/-clear | PS | names (`NAME_RE`); stdin keys, passwords, configs (sanitised, fuzzed) | /var/lib/heliosphere |
+| remote-wg-add/-renew, remote-wg-rotate/-import, remote-ovpn-add/-renew/-revoke, remote-proxy-user, remote-egress-upload/-clear | PS | names (`NAME_RE`); stdin keys, passwords, configs (sanitised, fuzzed) | /var/lib/heliosphere |
 | notify-credentials, notify-info, notify-test | PS | user (regex), stdin password | Solar Wind credentials |
 | account-*, gate-* | PS (gate-off: CLI only) | stdin JSON with the current password or code (see above) | shadow, TOTP, Authelia, gate flag, DNS token |

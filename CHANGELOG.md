@@ -17,6 +17,18 @@ track `main` through the flake, and the commit hash is the version.
   update is available, and Check and Install.
 
 ### Security
+- Remote access, OpenVPN: hybrid post-quantum key exchange. Clients that
+  support it (OpenVPN 2.6 or OpenVPN Connect built with OpenSSL 3.5+) agree
+  on X25519 with ML-KEM-768, so traffic recorded today can't be decrypted
+  later by breaking X25519; others keep working with X25519 as before. New
+  client files also ask the app to use TLS 1.3 whenever it can.
+- Remote access, OpenVPN: each new client gets its own tls-crypt-v2 key
+  instead of the one `tls-crypt` key every client file shared. Clients made
+  before this keep working, show **Needs upgrade**, and join the **Security
+  upgrade** wizard, which gives them a new `.ovpn` file to import (no QR
+  code). OpenVPN clients also get a **New config** button. The router accepts
+  the shared key until the last old client is upgraded and applied; a renewed
+  client's old certificate is revoked once that apply is confirmed.
 - Remote access: new WireGuard peers get a preshared key, in their config and
   QR code. WireGuard mixes it into the handshake, so traffic recorded today
   can't be decrypted later by breaking the X25519 key exchange (the
