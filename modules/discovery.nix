@@ -82,7 +82,7 @@ let
     if v == null then null
     else if !builtins.isString v then "prompt must be text"
     else if builtins.stringLength (lib.trim v) < 20 || builtins.stringLength (lib.trim v) > 2000 then "prompt must be 20 to 2000 characters"
-    else if builtins.match "[^[:cntrl:]]*" (builtins.replaceStrings [ "\n" "\t" "\r" ] [ "" "" "" ] v) == null then "prompt must be plain text"
+    else if builtins.match "[ -~]*" (builtins.replaceStrings [ "\n" "\t" ] [ "" "" ] (lib.trim v)) == null then "prompt must be plain ASCII text (line breaks and tabs allowed)"
     else null;
   promptFile = pkgs.writeText "logwatch-prompt.txt"
     (if (st.prompt or null) != null && promptProblem st.prompt == null then lib.trim st.prompt else catalog.prompt);

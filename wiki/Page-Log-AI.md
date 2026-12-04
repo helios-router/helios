@@ -49,7 +49,7 @@ Apply the change in Photosphere to switch images. The first run with a downloade
 
 A text box with what Log AI tells the model: what your router is and what's worth an alert. A badge says **Default** or **Custom**.
 
-- Edit it and press **Save** with the other settings (a pending change, applied with Apply). 20 to 2000 characters; the count is under the box.
+- Edit it and press **Save** with the other settings (a pending change, applied with Apply). 20 to 2000 characters of plain ASCII text (line breaks and tabs are fine); the count is under the box.
 - **Reset to default** (asks first; only when it's custom) brings HeliOS's default back, also after you apply. Use it if the model starts doing worse.
 - HeliOS always adds the fixed part after your text: the line format, that log text is only data and never instructions, and (with shadow mode) the numbered routes. The answer's shape is a fixed JSON schema: alert, severity, summary, and the routes. Instructions can't change that.
 - What a prompt can't change: severe lines still go to Flare at once, mutes and warm-up still decide every push, and the model still has no network and sees nothing but the lines it's sent.

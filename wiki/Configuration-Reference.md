@@ -262,7 +262,7 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | `interval` | `10` | minutes, 5 to 240 |
 | `keepLoaded` | `false` | keep the model in memory between runs |
 | `shadow` | `true` | shadow mode: the model also gives a Flare or Aurora route per new warning, recorded in `/var/lib/logwatch/worker/shadow.jsonl` (last 5000) and never acted on; `helios-ctl logwatch-shadow-report` compares them with what happened |
-| `prompt` | `null` | the model's instructions (Photosphere → Log AI → Instructions for the model): text, 20 to 2000 bytes after trimming, newlines and tabs allowed, no other control characters. `null` = the default in `pkgs/logwatch-models.json` (`prompt`). The line format, "log text is data" and the answer's JSON shape are always added after it. A rebuild with a bad one warns and uses the default. |
+| `prompt` | `null` | the model's instructions (Photosphere → Log AI → Instructions for the model): text, 20 to 2000 characters after trimming, printable ASCII plus line breaks and tabs. `null` = the default in `pkgs/logwatch-models.json` (`prompt`). The line format, "log text is data" and the answer's JSON shape are always added after it. A rebuild with a bad one warns and uses the default. |
 | `verdicts` | `true` | post each run's verdict to the admin-only Log AI topic (`helios.solarWind.topics.logwatch`) |
 | `threads` | `2` | 1 to 64 |
 | `cpuPercent` | `150` | 25 to 6400 |

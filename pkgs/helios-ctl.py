@@ -2573,8 +2573,8 @@ def lw_prompt_problem(v):
     lo, hi = LW_PROMPT_LIMITS
     if not isinstance(v, str) or not lo <= len(v.strip(" \t\r\n").encode()) <= hi:
         return f"prompt must be {lo} to {hi} characters"
-    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", v):
-        return "prompt must be plain text"
+    if not re.fullmatch(r"[ -~\n\t]*", v.strip(" \t\r\n")):
+        return "prompt must be plain ASCII text (line breaks and tabs allowed)"
     return None
 
 

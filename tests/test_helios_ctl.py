@@ -3422,7 +3422,8 @@ class HeliosCtl(unittest.TestCase):
         default = LOGWATCH_MODELS["prompt"]
         r = self.helios("logwatch")
         self.assertEqual((r["defaultPrompt"], r["settings"]["prompt"]), (default, None))
-        for bad, err in (("too short", "20 to 2000"), ("x" * 2001, "20 to 2000"), ("A prompt with a \x07 bell in it", "plain text"),
+        for bad, err in (("too short", "20 to 2000"), ("x" * 2001, "20 to 2000"), ("A prompt with a \x07 bell in it", "plain ASCII text"),
+                         ("Un routeur à la maison, alerte seulement sur les disques.", "plain ASCII text"),
                          (42, "20 to 2000")):
             self.assertIn(err, self.helios("logwatch-set", json.dumps({"prompt": bad}), ok=False)["error"], bad)
         mine = "You watch a small office router.\nAlert only on disk errors and failed sign-ins."
