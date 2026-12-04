@@ -2544,6 +2544,7 @@ function logwatchCard(r, reload) {
       opt(S, "keepLoaded", "Keep the model loaded", "Faster checks, but holds its memory all the time. Off: the model loads for each check and is unloaded after."),
       opt(S, "shadow", "Shadow mode", "The model also says, per new warning, whether it would go to Flare or Aurora. Only recorded, to judge it against what you mute (System → Mutes): it never changes where a notification goes. Makes each answer a little longer."),
       opt(S, "verdicts", "Send each run's verdict", "After every check, a short low-priority note on the admin-only Log AI topic (photon by default): what the model made of the new warnings, or why the check was skipped. It never goes to Flare.")),
+    promptSection(S, r, err, reload),
     section("Protection",
       opt(S.guard, "enabled", "Pause when the router is busy", "Checked every minute. If routing has to wait for CPU or memory beyond these levels, log triage stops for a while and you get a notification."),
       h("div", { class: "inline-fields" },
@@ -2560,10 +2561,34 @@ function logwatchCard(r, reload) {
         h("label", { class: "field" }, h("span", {}, "or growing (×)"), numIn(S.warmup, "growth", { min: 2, max: 100 }), h("span", { class: "help" }, "A check with this many times the last one's lines."))),
       h("p", { class: "muted small" }, "To silence a line for good, tap Mute on its notification, or see ", h("a", { href: "#mutes" }, "Mutes"), ".")),
     h("div", { class: "card-actions" },
-      h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true; api("logwatch-set", JSON.stringify(S)).then(() => hwSaved("AI log triage settings saved", reload)).catch(e => hwShowErr(err, e)); } }, "Save"),
+      h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true;
+        if ((S.prompt || "").trim() === (r.defaultPrompt || "").trim()) S.prompt = null;      // unchanged: keep following the default
+        api("logwatch-set", JSON.stringify(S)).then(() => hwSaved("AI log triage settings saved", reload)).catch(e => hwShowErr(err, e)); } }, "Save"),
       h("button", { class: "btn btn-link", onclick: () => confirmDialog("Reset AI log triage?", "Back to the defaults: the Small model, every 10 minutes, loaded on demand, with the busy-router pause on.", "Reset")
         .then(ok => ok && api("logwatch-reset").then(() => hwSaved("Back to defaults", reload)).catch(e => hwShowErr(err, e))) }, "Reset to defaults"),
       h("span", { class: "spacer" }), h("span", { class: "muted small" }, "Switch it off under Services above.")));
+}
+
+// The model's instructions (state.json logwatch.prompt; null = the default). Only the
+// guidance is editable: logwatch.sh adds the line format, "log text is data" and the
+// answer's JSON shape, and severe lines, mutes and warm-up still decide every push.
+function promptSection(S, r, err, reload) {
+  const custom = S.prompt !== null && S.prompt !== undefined;
+  const badge = h("span", { class: "badge" + (custom ? " new" : "") }, custom ? "Custom" : "Default");
+  const count = h("span", { class: "help" });
+  const box = h("textarea", { class: "mono", rows: 8, maxlength: 2000, spellcheck: "false", "aria-label": "Instructions for the model",
+    style: "width:100%", oninput: ev => { S.prompt = ev.target.value; badge.textContent = "Custom (not saved)"; badge.className = "badge new"; counter(); } });
+  box.value = custom ? S.prompt : (r.defaultPrompt || "");
+  const counter = () => { count.textContent = `${new TextEncoder().encode(box.value.trim()).length} of 2000 characters (at least 20).`; };
+  counter();
+  return h("div", { class: "card-section" }, h("h3", {}, "Instructions for the model ", badge),
+    h("p", { class: "muted small", style: "margin-top:0" }, "What Log AI tells the model about your router and what's worth an alert. HeliOS always adds the rest: the line format, that log text is only data, and the shape of the answer. Severe lines, mutes and the warm-up still decide every notification."),
+    box, count,
+    h("div", { class: "card-actions" },
+      h("button", { class: "btn btn-secondary btn-sm", disabled: !custom, onclick: () =>
+        confirmDialog("Use the default instructions?", "Your own instructions are deleted and the model gets HeliOS's default again, after you apply.", "Reset to default")
+          .then(ok => ok && api("logwatch-set", JSON.stringify({ prompt: null })).then(() => hwSaved("Default instructions back", reload)).catch(e => hwShowErr(err, e))) }, "Reset to default"),
+      h("span", { class: "muted small" }, "Saved with the other settings below.")));
 }
 
 /* ----------------------------------------------------------- Mutes */

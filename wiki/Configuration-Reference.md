@@ -262,6 +262,7 @@ Overrides of the defaults in `pkgs/logwatch-models.json`.
 | `interval` | `10` | minutes, 5 to 240 |
 | `keepLoaded` | `false` | keep the model in memory between runs |
 | `shadow` | `true` | shadow mode: the model also gives a Flare or Aurora route per new warning, recorded in `/var/lib/logwatch/worker/shadow.jsonl` (last 5000) and never acted on; `helios-ctl logwatch-shadow-report` compares them with what happened |
+| `prompt` | `null` | the model's instructions (Photosphere → Log AI → Instructions for the model): text, 20 to 2000 characters after trimming, printable ASCII plus line breaks and tabs. `null` = the default in `pkgs/logwatch-models.json` (`prompt`). The line format, "log text is data" and the answer's JSON shape are always added after it. A rebuild with a bad one warns and uses the default. |
 | `verdicts` | `true` | post each run's verdict to the admin-only Log AI topic (`helios.solarWind.topics.logwatch`) |
 | `threads` | `2` | 1 to 64 |
 | `cpuPercent` | `150` | 25 to 6400 |
@@ -342,7 +343,7 @@ Read-only data files shipped with HeliOS. Changes to `pkgs/*.json` are flagged f
 | `profiles.json` | `settings`: help text for each profile switch. `defaults`: `admin` (Unfiltered), `adult` (Standard: ads, trackers, malware), `kid` (Kids: adds adult content blocking, Safe Search, YouTube Restricted Mode), `default` (AdGuard defaults). |
 | `printing.json` | Free CUPS driver packages Photosphere can enable: `gutenprint`, `hplip`, `brlaser`, `foo2zjs`, `splix`, `epson-escpr`, `epson-escpr2`. |
 | `services.json` | `core` services, switchable `services` (group, label, size, tab, units, description) and `elsewhere` (QoS, UPnP, UPS and neighbour discovery, Tailscale admin access). |
-| `logwatch-models.json` | `baseUrl` (Hugging Face), `presets`, `defaults` (including `warmup`). |
+| `logwatch-models.json` | `baseUrl` (Hugging Face), `prompt` (the model's default instructions), `presets`, `defaults` (including `warmup`). |
 | `logwatch-mutes.json` | What Log AI does before the model: `severe` (case-insensitive regexes on the raw line: Flare at once, ahead of any mute), `watch` (alert-worthy without the model, but warmed up), `defaults` (the built-in mutes: `id`, `unit`, `message`, `action`, `reason`), `limits`, and `probes` (the lines no mute may match). |
 
 AI log triage presets (all Qwen3 GGUF files; the SHA-256 in the file is checked after download):
