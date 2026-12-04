@@ -2013,21 +2013,31 @@ function secretDialog({ title, filename, config, qrSvg }) {
 /* ------------------------------------------------- Key upgrade wizard */
 // `helios-ctl key-upgrades` lists keys that are older or weaker than what HeliOS
 // makes today. The banner (Overview, Remote access) and this wizard walk the owner
-// through replacing them, in plain words, one device at a time. Today's one kind:
-// "wireguard-psk", WireGuard devices made before preshared keys (remote-wg-renew).
+// through replacing them, in plain words, one device at a time. The kinds:
+// "wireguard-psk", WireGuard devices made before preshared keys (remote-wg-renew), and
+// "openvpn", OpenVPN clients made before their own tls-crypt-v2 key (remote-ovpn-renew).
 // Nothing takes effect until Apply, so the devices keep working while you go.
 const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+const KEY_KINDS = {
+  "wireguard-psk": { app: "WireGuard", renew: "remote-wg-renew", ext: "conf", list: i => i.peers,
+    getApp: "search for “WireGuard” in the App Store or Google Play, or get it from wireguard.com/install on a computer." },
+  "openvpn": { app: "OpenVPN Connect", renew: "remote-ovpn-renew", ext: "ovpn", list: i => i.clients,
+    getApp: "search for “OpenVPN Connect” in the App Store or Google Play, or get it from openvpn.net on a computer." },
+};
+const keyUpgradeDevices = r => ((r && r.items) || []).flatMap(i => KEY_KINDS[i.id] ? (KEY_KINDS[i.id].list(i) || []).map(d => ({ ...d, kind: i.id })) : []);
 function keyUpgradeBanner(r, reload) {
-  const wg = r && (r.items || []).find(i => i.id === "wireguard-psk");
-  if (!wg || !wg.peers.length) return "";
+  const devs = keyUpgradeDevices(r);
+  if (!devs.length) return "";
   return h("div", { class: "alert alert-info key-upgrade-banner", role: "status", id: "key-upgrades" },
-    h("div", {}, h("strong", {}, `Security upgrade for ${plural(wg.peers.length, "remote device")}. `),
+    h("div", {}, h("strong", {}, `Security upgrade for ${plural(devs.length, "remote device")}. `),
       "They connect home with an older setup that computers of the future are expected to break. ",
       "A couple of minutes per device keeps what they send private for good."),
-    h("button", { class: "btn btn-primary btn-sm", onclick: () => keyUpgradeWizard(wg.peers, reload) }, "Upgrade devices…"));
+    h("button", { class: "btn btn-primary btn-sm", onclick: () => keyUpgradeWizard(devs, reload) }, "Upgrade devices…"));
 }
-function keyUpgradeWizard(peers, onDone) {
-  const devices = peers.map(p => ({ name: p.name, ip: p.ip, chosen: true, state: "todo" }));  // todo | made | added | skipped
+function keyUpgradeWizard(list, onDone) {
+  const devices = list.map(p => ({ name: p.name, ip: p.ip, kind: p.kind || "wireguard-psk", chosen: true, state: "todo" }));  // todo | made | added | skipped
+  const has = kind => devices.some(d => d.kind === kind);
+  const apps = [...new Set(devices.map(d => KEY_KINDS[d.kind].app))].join(" or ");
   const body = h("div", { class: "wizard" }), footBox = h("div", { style: "display:contents" });
   const chosen = () => devices.filter(d => d.chosen);
   const made = () => devices.filter(d => d.state === "made" || d.state === "added");
@@ -2048,19 +2058,24 @@ function keyUpgradeWizard(peers, onDone) {
     const sync = () => { startBtn.disabled = !chosen().length; };
     show([
       h("h3", {}, "What is this about?"),
-      h("p", {}, "When a phone or laptop connects home through WireGuard, everything it sends is locked, so nobody in between " +
+      h("p", {}, "When a phone or laptop connects home, everything it sends is locked, so nobody in between " +
         "(a café's Wi-Fi, a mobile network) can read it. The lock is safe against today's computers, but quantum computers, " +
         "which are being built now, are expected to open it one day. Someone who records your traffic today could keep it " +
         "and read it then."),
-      h("p", {}, "HeliOS now gives every new device a second, extra key that even a quantum computer can't get around. " +
-        "These devices were set up before that, so they don't have it yet:"),
+      has("wireguard-psk") ? h("p", {}, h("strong", {}, "WireGuard: "), "HeliOS now gives every new device a second, extra key " +
+        "that even a quantum computer can't get around. The WireGuard devices below were set up before that, so they don't have it yet.") : null,
+      has("openvpn") ? h("p", {}, h("strong", {}, "OpenVPN: "), "HeliOS now gives every device a key of its own, where older " +
+        "setups all share one, and asks the app to use the newest lock, which mixes in one built against quantum computers " +
+        "whenever the app supports it. The OpenVPN devices below were set up before that.") : null,
       h("div", { class: "wizard-devices" }, ...devices.map(d => h("label", { class: "check" },
         h("input", { type: "checkbox", checked: d.chosen, onchange: ev => { d.chosen = ev.target.checked; sync(); } }),
-        h("strong", {}, d.name), " ", h("span", { class: "muted small mono" }, d.ip || "")))),
+        h("strong", {}, d.name), " ", h("span", { class: "muted small" }, KEY_KINDS[d.kind].app.replace(" Connect", "")),
+        " ", h("span", { class: "muted small mono" }, d.ip || "")))),
       h("h3", {}, "What you'll do"),
       h("ol", { class: "wizard-steps" },
-        h("li", {}, "For each device, HeliOS makes a new setup: a QR code to scan, or a file for a computer."),
-        h("li", {}, "You add it to the WireGuard app on that device, next to the old one. Nothing changes yet."),
+        h("li", {}, "For each device, HeliOS makes a new setup: " + [has("wireguard-psk") ? "a QR code to scan, or a file for a computer (WireGuard)" : null,
+          has("openvpn") ? "a .ovpn file to import (OpenVPN)" : null].filter(Boolean).join("; ") + "."),
+        h("li", {}, `You add it to the ${apps} app on that device, next to the old one. Nothing changes yet.`),
         h("li", {}, "Once they all have it, you press Apply, and switch each device over to the new one.")),
       h("div", { class: "alert alert-info small" },
         h("strong", {}, "You'll need each device in your hand, and about two minutes for each. "),
@@ -2074,20 +2089,19 @@ function keyUpgradeWizard(peers, onDone) {
   function device(i) {
     const list = chosen();
     if (i >= list.length) return finish();
-    const d = list[i];
+    const d = list[i], K = KEY_KINDS[d.kind];
     const head = [h("div", { class: "muted small" }, `Device ${i + 1} of ${list.length}`), h("h3", {}, d.name)];
     const next = () => device(i + 1);
     const err = h("div", { class: "alert alert-bad", hidden: true });
     if (d.state === "todo") {
       const makeBtn = btn(`Make the new setup for ${d.name}`, () => {
         makeBtn.disabled = true; err.hidden = true;
-        api("remote-wg-renew", d.name).then(res => { d.state = "made"; d.res = res; device(i); })
+        api(K.renew, d.name).then(res => { d.state = "made"; d.res = res; device(i); })
           .catch(e => { makeBtn.disabled = false; err.hidden = false; err.textContent = e.message; });
       });
       return show([...head,
-        h("p", {}, `Get ${d.name} and open the WireGuard app on it.`),
-        h("p", { class: "muted small" }, "No app? It's free: search for “WireGuard” in the App Store or Google Play, " +
-          "or get it from wireguard.com/install on a computer."),
+        h("p", {}, `Get ${d.name} and open the ${K.app} app on it.`),
+        h("p", { class: "muted small" }, "No app? It's free: " + K.getApp),
         err, h("div", {}, makeBtn)],
         [btn("Skip this device", () => { d.state = "skipped"; next(); }, "btn-secondary"), cancel()]);
     }
@@ -2096,8 +2110,19 @@ function keyUpgradeWizard(peers, onDone) {
     const url = URL.createObjectURL(new Blob([res.config || ""], { type: "text/plain" })); urls.push(url);
     const qr = res.qrSvg ? safeSvg(res.qrSvg) : null;
     const nextBtn = btn(i + 1 < list.length ? "Next device" : "Continue", () => { d.state = "added"; next(); }, "btn-primary", { disabled: d.state !== "added" });
+    const what = d.kind === "openvpn" ? "file" : "code";
+    // OpenVPN: no QR code (the apps can't scan a whole .ovpn), so a file to move to the device
+    const how = d.kind === "openvpn" ? h("div", {},
+      h("p", {}, h("a", { class: "btn btn-primary", href: url, download: `${d.name}.ovpn` }, `Download ${d.name}.ovpn`)),
+      h("p", {}, h("strong", {}, "On a phone or tablet: "), "move the file onto it with AirDrop, Quick Share or a cable, not by e-mail or chat. " +
+        "Then tap the file and open it with ", h("strong", {}, "OpenVPN Connect"), ", or in the app tap ", h("strong", {}, "+"), ", then ",
+        h("strong", {}, "Upload File"), " and pick it. Doing this on the phone itself? Tap the button above, then open the file. " +
+        "Call it something you'll recognise, like “home new”."),
+      h("p", {}, h("strong", {}, "On a computer: "), "download it, then in OpenVPN Connect choose ", h("strong", {}, "Import Profile"),
+        " (or in OpenVPN GUI, ", h("strong", {}, "Import file…"), ")."),
+      h("p", { class: "muted small" }, "Leave the old profile where it is for now. You'll switch at the end.")) : null;
     show([...head,
-      h("div", { class: "secret-grid" },
+      how || h("div", { class: "secret-grid" },
         qr ? h("div", { class: "qr", role: "img", "aria-label": `QR code of the new setup for ${d.name}` }, qr)
           : h("textarea", { class: "mono", readonly: true, rows: 12, style: "width:100%" }, res.config || ""),
         h("div", {},
@@ -2107,7 +2132,7 @@ function keyUpgradeWizard(peers, onDone) {
             ", then in WireGuard choose ", h("strong", {}, "Import tunnel(s) from file"), "."),
           h("p", { class: "muted small" }, "Leave the old connection where it is for now. You'll switch at the end."))),
       h("div", { class: "alert alert-warn small" }, h("strong", {}, "Shown only this once. "),
-        "The code holds the device's secret key, and HeliOS doesn't keep it. Don't send it by e-mail or chat. " +
+        `The ${what} holds the device's secret key, and HeliOS doesn't keep it. Don't send it by e-mail or chat. ` +
         "If something goes wrong, run this upgrade again for this device."),
       h("label", { class: "check" }, h("input", { type: "checkbox", checked: d.state === "added",
         onchange: ev => { d.state = ev.target.checked ? "added" : "made"; nextBtn.disabled = !ev.target.checked; } }),
@@ -2126,7 +2151,7 @@ function keyUpgradeWizard(peers, onDone) {
       h("p", {}, `New setups are ready for ${ready.map(d => d.name).join(", ")}. Until you apply, everything keeps working the old way.`),
       h("ol", { class: "wizard-steps" },
         h("li", {}, h("strong", {}, "Apply now. "), "The router switches to the new keys, which takes about a minute. The old setups stop working."),
-        h("li", {}, h("strong", {}, "On each device, "), "turn on the new connection in the WireGuard app, and delete the old one.")),
+        h("li", {}, h("strong", {}, "On each device, "), `turn on the new connection in the ${[...new Set(ready.map(d => KEY_KINDS[d.kind].app))].join(" or ")} app, and delete the old one.`)),
       skipped.length ? h("p", { class: "muted small" }, `Skipped: ${skipped.join(", ")}. They keep working the old way; ` +
         "a reminder stays on the Overview page until they're upgraded too.") : null,
       h("div", { class: "alert alert-info small" }, h("strong", {}, "Using one of these connections right now? "),
@@ -2294,10 +2319,19 @@ function viewRemote(root) {
       h("div", { class: "card-section" }, h("div", { class: "card-sub" }, h("h3", {}, "Clients"), h("button", { class: "btn btn-secondary btn-sm", onclick: addClient }, "Add client")),
         list(ov.clients.length ? [h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Name"), h("th", {}, "Status"), h("th", { class: "actions" }, ""))),
           h("tbody", {}, ...ov.clients.map(c => { const live = ovLive.find(x => x.name === c.name);
-            return h("tr", {}, h("td", {}, h("strong", {}, c.name), h("div", { class: "secondary small mono" }, c.serial || "")),
+            return h("tr", {}, h("td", {}, h("strong", {}, c.name), c.revoked || c.tlsCryptV2 ? null : [" ", h("span", { class: "badge restricted",
+                title: "Set up before HeliOS gave each client its own tls-crypt key: its file holds a key every such client shares. Use “Upgrade devices” above, or “New config”." }, "Needs upgrade")],
+                h("div", { class: "secondary small mono" }, c.serial || "")),
               h("td", {}, c.revoked ? h("span", { class: "badge paused" }, "revoked") : live && live.connected !== null ? statusEl(live.connected ? "ok" : "warn", live.connected ? "Connected" : "Not connected") : "—"),
-              h("td", { class: "actions" }, c.revoked ? null : h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => remove(`Revoke ${c.name}?`,
-                "Its certificate stops working for good. It takes effect when you apply.", "Revoke", "remote-ovpn-revoke", c.name, `Client ${c.name} revoked`) }, "Revoke"))); })))] : [], "No clients yet.")));
+              h("td", { class: "actions" }, c.revoked ? null : [
+                h("button", { class: "btn btn-link btn-sm", title: "New key, certificate and .ovpn file (lost or reset device)", onclick: () => renewClient(c.name) }, "New config"),
+                h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => remove(`Revoke ${c.name}?`,
+                "Its certificate stops working for good. It takes effect when you apply.", "Revoke", "remote-ovpn-revoke", c.name, `Client ${c.name} revoked`) }, "Revoke")])); })))] : [], "No clients yet.")));
+    function renewClient(name) {
+      confirmDialog(`New config for ${name}?`, "The device gets a new .ovpn file. Its old one keeps working until you apply, then stops.", "Create new config")
+        .then(ok => ok && api("remote-ovpn-renew", name).then(res => { secretDialog({ title: `OpenVPN config for ${name}`, filename: `${name}.ovpn`, config: res.config });
+          toast(`New config for ${name} — apply to activate`); refreshPending(); load(); }).catch(e => toast(e.message, true)));
+    }
     function addClient() {
       formDialog({ title: "Add OpenVPN client", intro: "The first client also creates the certificate authority, which can take a moment.", okLabel: "Create client",
         fields: [{ key: "name", label: "Device name", placeholder: "e.g. laptop", mono: true, help: "Lowercase letters, digits, dashes." }],
