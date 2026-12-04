@@ -211,6 +211,9 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Photosphere's Apply and Update dialogs omit the expected Git dirty-tree
+  warning while testing changes when only `state.json` or `flake.lock`,
+  respectively, has changed. Other warnings and the raw build log are available.
 - Log AI: a model answer that isn't JSON no longer stops the check (it read as "no
   alert" before reaching the summary, then the run failed).
 - Photosphere no longer makes Cockpit show its red "Oops" when a request fails.

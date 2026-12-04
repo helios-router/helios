@@ -1534,6 +1534,19 @@ def log(msg):
         f.write(f"[{dt.datetime.now().strftime('%H:%M:%S')}] {msg}\n")
 
 
+def only_dirty_config_file(filename):
+    result = git("--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal", check=False)
+    # Skip the status columns and require exactly one NUL-terminated path.
+    return result.returncode == 0 and result.stdout[3:] == filename + "\0"
+
+
+def rebuild_logged(command, expected_file):
+    # Check before the rebuild so a later cleanup cannot hide an unexpected warning.
+    set_apply(expectedDirtyFile=expected_file if only_dirty_config_file(expected_file) else None)
+    with open(APPLY_LOG, "a") as f:
+        return subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+
+
 def state_hash():
     return git("hash-object", "--", STATE_NAME).stdout.strip()
 
@@ -1557,7 +1570,7 @@ def cmd_apply_start(a):
         changes = describe_change(head_state(), state)
         open(APPLY_LOG, "w").close()
         set_apply(state="running", kind="apply", started=now(), finished=None, deadline=None, changes=changes,
-                  stateHash=state_hash(), message="Starting…")
+                  stateHash=state_hash(), expectedDirtyFile=None, message="Starting…")
     start_apply_run()
     out({"ok": True, "state": "running", "changes": changes})
 
@@ -1588,8 +1601,7 @@ def cmd_apply_run(a):
         rebuild = shlex.split(os.environ.get("HELIOS_REBUILD", "nixos-rebuild switch"))
         profile = os.environ.get("HELIOS_SYSTEM_PROFILE", "/nix/var/nix/profiles/system")
         before = os.path.realpath(profile)
-        with open(APPLY_LOG, "a") as f:
-            r = subprocess.run(rebuild, stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+        r = rebuild_logged(rebuild, STATE_NAME)
         if r.returncode != 0 and os.path.realpath(profile) != before:
             # switch-to-configuration failed after the new generation was made the
             # default (e.g. a unit didn't start): it IS running, so it gets the
@@ -1688,7 +1700,13 @@ def cmd_apply_status(a):
         lines = []
     if st.get("deadline"):
         st["remaining"] = max(0, st["deadline"] - now())
-    out({"ok": True, "apply": st, "log": lines[-300:]})
+    expected_file = st.pop("expectedDirtyFile", None)
+    status = {"ok": True, "apply": st, "log": lines[-300:]}
+    warning = f"warning: Git tree '{os.path.realpath(CONFIG_DIR)}' is dirty"
+    if (st.get("state") in ("running", "confirm") and expected_file
+            and warning in status["log"] and only_dirty_config_file(expected_file)):
+        status["expectedDirtyWarning"] = warning
+    out(status)
 
 
 def cmd_apply_dismiss(a):
@@ -2033,7 +2051,8 @@ def cmd_update(a):
         changes = [f"Update HeliOS {short_rev(chk['current'])} → {short_rev(available)}"]
         open(APPLY_LOG, "w").close()
         set_apply(state="running", kind="update", started=now(), finished=None, deadline=None, changes=changes,
-                  stateHash=state_hash(), lockHash=text_hash(chk["lock"]), system=None, message="Starting…")
+                  stateHash=state_hash(), lockHash=text_hash(chk["lock"]), system=None,
+                  expectedDirtyFile=None, message="Starting…")
     start_apply_run()
     if not a.no_wait and (os.environ.get("HELIOS_INTERACTIVE") == "1" or (sys.stdin.isatty() and sys.stderr.isatty())):
         follow_update(changes)
@@ -2104,8 +2123,7 @@ def update_run():
             raise RuntimeError("flake.lock or the settings changed before the update started")
         log("nixos-rebuild test … (the router runs the update but still boots the old HeliOS until you confirm)")
         before = os.path.realpath(CURRENT)
-        with open(APPLY_LOG, "a") as f:
-            r = subprocess.run(rebuild_cmd("test"), stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+        r = rebuild_logged(rebuild_cmd("test"), LOCK_NAME)
         after = os.path.realpath(CURRENT)
         activated = r.returncode == 0 or after != before
         if not activated:
@@ -2132,8 +2150,7 @@ def update_confirm(st):
     if st.get("system") and os.path.realpath(CURRENT) != st["system"]:
         fail("the router no longer runs the update (did it restart?); roll back and update again")
     log("Making the update the boot default (nixos-rebuild boot) …")
-    with open(APPLY_LOG, "a") as f:
-        r = subprocess.run(rebuild_cmd("boot"), stdout=f, stderr=subprocess.STDOUT, cwd=CONFIG_DIR)
+    r = rebuild_logged(rebuild_cmd("boot"), LOCK_NAME)
     if r.returncode:
         log(f"nixos-rebuild boot failed (exit {r.returncode}): the update runs, but a restart would boot the old HeliOS.")
         fail("couldn't make the update the boot default (see the log): confirm again, or roll back")
