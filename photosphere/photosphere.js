@@ -2605,7 +2605,7 @@ function muteForm(seed, saved) {
 function mutePattern(p, reload, open) {
   if (!p.found) return h("li", { class: "mute-pattern" }, h("span", { class: "muted small" },
     "This alert isn't in Log AI's records any more (they're kept for 7 days)."));
-  const state = { flare: "Sent to Flare", warm: "Warming up (on Aurora)", aurora: "Sent to Aurora", quiet: "Judged harmless", new: "New" }[p.state] || "Seen";
+  const state = { flare: "Sent to Flare", warm: "Warming up (on Aurora)", aurora: "Sent to Aurora", quiet: "Judged harmless", new: "New", muted: "Muted (still in photon)" }[p.state] || "Seen";
   const box = h("div", {});
   const body = p.severe ? h("p", { class: "small" }, "This kind of line (a crash, a disk or memory error, a sign-in, the trap) always alerts and can't be muted.")
     : p.mutedBy ? h("p", { class: "small" }, "Already muted by ", h("code", { class: "mono" }, p.mutedBy), ".")
