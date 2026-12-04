@@ -95,7 +95,7 @@ On a router: `sudo helios-ctl <command>`; every command prints one line of JSON 
 | Change flow | `pending`, `discard`, `restore`, `apply-start`, `apply-run`, `apply-status`, `apply-dismiss`, `confirm`, `rollback`, `settings-set`, `update` (`--check`, `--rev`), `update-check-start`, `update-status` |
 | Filtering | `profiles`, `profile-set`, `profile-remove`, `adguard-sync` |
 | WAN | `qos`, `qos-set`, `qos-suggest`, `upnp`, `upnp-block`, `upnp-unblock`, `upnp-close`, `upnp-clear` |
-| Notifications | `notify-setup`, `notify-credentials`, `notify-info`, `notify-test`, `notify-recent` |
+| Notifications | `notify-setup`, `notify-credentials`, `notify-info`, `notify-test`, `notify-recent`, `notify-retention-set` |
 | Hardware | `detect`, `hardware`, `hardware-set`, `hardware-remove`, `driver-set`, `ups-event`, `ups-forward`, `vulnix-report` |
 | Remote access | `remote`, `remote-set`, `remote-wg-*`, `remote-ovpn-*`, `remote-proxy-user*`, `remote-egress-*` (see `docs/heliosphere.md`) |
 | Services and printing | `services`, `service-set`, `printing`, `printer-set`, `printer-remove`, `printer-test`, `printer-pause`, `printing-drivers`, `printer-models`, `print-cancel` |

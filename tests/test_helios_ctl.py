@@ -89,6 +89,7 @@ class AG(BaseHTTPRequestHandler):
             body = "\n".join(json.dumps({"event": "message", "time": 1764000000 + i, "title": m["title"], "message": m["body"], "priority": 3})
                              for i, m in enumerate(msgs))
             NTFY["auth"] = self.headers.get("Authorization")
+            NTFY["path"] = self.path
             self.send_response(200)
             self.end_headers()
             self.wfile.write(body.encode())
@@ -1447,6 +1448,50 @@ class HeliosCtl(unittest.TestCase):
         self.assertTrue(NTFY["auth"].startswith("Basic "))              # reads with the phone login
         self.helios("notify-setup", "--rotate")
         self.assertNotEqual(read_file(os.path.join(self.data, "solarwind-token")).strip(), token)
+
+    def test_notify_recent_topics_and_paging(self):
+        self.helios("notify-setup")
+        NTFY["posts"] = [{"topic": t, "title": f"{t} {i}", "body": "x"}
+                         for t, n in (("flare", 3), ("aurora", 40), ("photon", 5), ("corona", 2)) for i in range(n)]
+        # The fake server stamps 1764000000 + position, within no real age window,
+        # which it ignores: age is ntfy's own since= parameter
+        every = self.helios("notify-recent", "--limit", "200")
+        self.assertEqual([(t["kind"], t["topic"], t["total"]) for t in every["topics"]],
+                         [("flare", "flare", 3), ("aurora", "aurora", 40), ("logwatch", "photon", 5)])
+        self.assertEqual(every["total"], 48)
+        self.assertNotIn("corona", json.dumps(every))                    # sign-in codes never listed
+        self.assertEqual(every["retention"], {"days": 7, "maxPerTopic": 1000})
+        first = self.helios("notify-recent", "--topic", "aurora", "--limit", "25")
+        self.assertEqual((first["total"], first["offset"], len(first["messages"])), (40, 0, 25))
+        self.assertEqual(first["messages"][0]["title"], "aurora 39")     # newest first
+        rest = self.helios("notify-recent", "--topic", "aurora", "--limit", "25", "--offset", "25")
+        self.assertEqual([m["title"] for m in rest["messages"]], [f"aurora {i}" for i in range(14, -1, -1)])
+        past = self.helios("notify-recent", "--topic", "aurora", "--limit", "25", "--offset", "500")
+        self.assertEqual(past["offset"], 25)                             # clamped to the last page
+        photon = self.helios("notify-recent", "--topic", "photon")       # by name or kind
+        self.assertEqual(({m["kind"] for m in photon["messages"]}, photon["total"]), ({"logwatch"}, 5))
+        latest = first["messages"][0]["time"]
+        unread = self.helios("notify-recent", "--topic", "flare", "--seen", f"aurora={latest - 4}")
+        self.assertEqual({t["kind"]: t["unread"] for t in unread["topics"]}, {"flare": 0, "aurora": 4, "logwatch": 0})
+        for bad in (("--topic", "corona"), ("--topic", "admin"), ("--limit", "0"), ("--limit", "201"),
+                    ("--offset", "-1"), ("--seen", "aurora=soon")):
+            self.assertFalse(self.helios("notify-recent", *bad, ok=False)["ok"], bad)
+
+    def test_notify_retention(self):
+        self.helios("notify-setup")
+        state = os.path.join(self.cfg, "state.json")
+        before = read_file(state)
+        for bad in ({}, {"days": 0}, {"days": 91}, {"days": "7"}, {"days": True}, {"days": 1.5},
+                    {"maxPerTopic": 24}, {"maxPerTopic": 5001}, {"other": 1}, [7]):
+            self.assertFalse(self.helios("notify-retention-set", json.dumps(bad), ok=False)["ok"], bad)
+        self.assertEqual(read_file(state), before)
+        self.helios("notify-retention-set", json.dumps({"maxPerTopic": 25}))
+        self.helios("notify-retention-set", json.dumps({"days": 14}))
+        self.assertEqual(load_json(state)["notifications"], {"retention": {"days": 14, "maxPerTopic": 25}})
+        NTFY["posts"] = [{"topic": "aurora", "title": f"a {i}", "body": "x"} for i in range(30)]
+        recent = self.helios("notify-recent", "--topic", "aurora", "--limit", "200")
+        self.assertEqual((recent["total"], recent["messages"][-1]["title"]), (25, "a 5"))
+        self.assertIn("since=336h", NTFY["path"])
 
     def test_solar_wind_custom_phone_login(self):
         import bcrypt
@@ -2951,12 +2996,12 @@ class HeliosCtl(unittest.TestCase):
         write_file(envf, "\n".join(lines + ["NTFY_AUTH_ACCESS=" + ",".join(old)]) + "\n")
         self.assertEqual(self.helios("notify-setup")["aclAdded"], ["helios:photon:write-only", "phone:photon:read-only"])
         self.assertEqual(access(), old + ["helios:photon:write-only", "phone:photon:read-only"])
-        # Like corona, it's left out of the Notifications page's recent list
+        # The Notifications page lists it (its Photon tab); corona stays out
         self.helios("notify-test", "flare")
         self.env.update(STATE_DIR=self.tmp, SERVICE_RESULT="success", EXIT_CODE="exited", EXIT_STATUS="0")
         self.helios("logwatch-report")
         self.assertEqual(NTFY["posts"][-1]["topic"], "photon")
-        self.assertEqual([m["kind"] for m in self.helios("notify-recent")["messages"]], ["flare"])
+        self.assertEqual([m["kind"] for m in self.helios("notify-recent")["messages"]], ["flare", "logwatch"])
 
     def test_logwatch_report_posts_low_priority_and_consumes_the_record(self):
         last = os.path.join(self.tmp, "worker", "last-run.json")

@@ -553,3 +553,12 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .shadow-stats { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 4px 0 8px; }
 .shadow-stats div { display: flex; flex-direction: column; }
 .shadow-stats strong { font-size: 20px; }
+
+/* Notification history: topic tabs and pager */
+.notify-tabs { flex-wrap: wrap; max-width: 100%; }
+.notify-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.notify-tabs button[aria-selected="true"] { background: var(--primary-soft); font-weight: 600; box-shadow: inset 0 -3px 0 var(--primary); }
+.notify-pager { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.notify-pager label { margin-right: auto; }
+.notify-step { display: inline-flex; gap: 8px; margin-left: auto; }
+.retention-field { width: 9em; }

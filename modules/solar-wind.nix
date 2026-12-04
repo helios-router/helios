@@ -33,12 +33,23 @@ let
   }.${arch};
   serverConfig = (pkgs.formats.yaml { }).generate "server.yml" config.services.ntfy-sh.settings;
   stateDir = "/var/lib/ntfy-sh";
+  # Notification history (state.json "notifications".retention, set in Photosphere;
+  # helios-ctl notify-retention-set checks the same bounds). ntfy only limits by age.
+  retention = { days = 7; maxPerTopic = 1000; } // ((cfg.state.notifications or { }).retention or { });
+  within = lo: hi: v: builtins.isInt v && v >= lo && v <= hi;
+  daysOk = within 1 90 retention.days;
 in
 lib.mkIf (cfg.internal.on "notifications") {
-  assertions = [{
-    assertion = !config.services.ntfy-sh.enable;
-    message = "HeliOS notifications run in Podman. Remove the native services.ntfy-sh.enable setting.";
-  }];
+  assertions = [
+    {
+      assertion = !config.services.ntfy-sh.enable;
+      message = "HeliOS notifications run in Podman. Remove the native services.ntfy-sh.enable setting.";
+    }
+    {
+      assertion = daysOk && within 25 5000 retention.maxPerTopic;
+      message = "state.json notifications.retention: days must be 1-90 and maxPerTopic 25-5000";
+    }
+  ];
   services.ntfy-sh = {
     environmentFile = envFile;
     settings = {
@@ -51,7 +62,7 @@ lib.mkIf (cfg.internal.on "notifications") {
       auth-default-access = "deny-all";
       enable-signup = false;
       enable-login = true;
-      cache-duration = "72h";
+      cache-duration = "${toString ((if daysOk then retention.days else 7) * 24)}h";
     } // lib.optionalAttrs sw.iosRelay { upstream-base-url = "https://ntfy.sh"; };
   };
   environment.etc."ntfy/server.yml".source = serverConfig;

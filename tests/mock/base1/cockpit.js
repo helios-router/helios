@@ -552,6 +552,25 @@
   const tin = (rate, sent, avg, peak, drops, ecn) => ({ threshold_rate: rate, sent_bytes: sent, sent_packets: Math.round(sent / 900), drops, ecn_mark: ecn, ack_drops: 0, peak_delay_us: peak, avg_delay_us: avg, base_delay_us: 6, sparse_flows: 2, bulk_flows: 1, backlog_bytes: 0 });
 
   const phone = { user: "phone", password: "xK3vQ9mR2pLw7TnB5cYh8dJz" };
+  // Notification history, newest first: a few flares, enough aurora and photon to page
+  let retention = { days: 7, maxPerTopic: 1000 };
+  const note = (age, title, message, priority = 3) => ({ time: now0 - age, title, message, priority });
+  const filler = (count, first, every, title, message, priority) =>
+    Array.from({ length: count }, (_, i) => note(first + i * every, `${title} #${count - i}`, message, priority));
+  const notifications = {
+    flare: [
+      note(3600 * 3, "helios: critical log events", "kernel: heliopause-trap: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=22", 5),
+      note(86400 * 2, "helios: critical log events", "r8152 2-1:1.0 trunk0: USB disconnect, device number 3", 5),
+    ],
+    aurora: [
+      note(600, "Test from helios", "This is a test aurora notification from HeliOS."),
+      note(3600 * 2, "helios: notable log events", "kernel: heliopause-knock: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=80"),
+      note(3600 * 6 - 187, "Internet is back", "helios: internet was down for 3m 7s (from 16:11)."),
+      note(3600 * 20, "helios: medium log warning", "kea-dhcp4-server reported repeated DHCPDECLINE messages from one IoT device — likely an IP conflict."),
+      ...filler(120, 3600 * 21, 3600, "helios: notable log events", "Example log line sent to Aurora by a mute.", 3),
+    ],
+    logwatch: filler(60, 900, 3600, "helios: Log AI check", "Nothing unusual.", 2),
+  };
   function solctl(args, stdin) {
     const [cmd, ...rest] = args;
     const t = T();
@@ -1125,14 +1144,29 @@
         return { ok: true, state: "Running" };
       }
       case "notify-test": return { ok: true };
-      case "notify-recent": return { ok: true, messages: [
-        { kind: "aurora", time: t - 600, title: "Test from helios", message: "This is a test aurora notification from HeliOS.", priority: 3 },
-        { kind: "aurora", time: t - 3600 * 2, title: "helios: notable log events", message: "kernel: heliopause-knock: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=80", priority: 3 },
-        { kind: "flare", time: t - 3600 * 3, title: "helios: critical log events", message: "kernel: heliopause-trap: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=22", priority: 5 },
-        { kind: "aurora", time: t - 3600 * 6 + 187, title: "Internet is back", message: "helios: internet was down for 3m 7s (from 16:11).", priority: 3 },
-        { kind: "aurora", time: t - 3600 * 20, title: "helios: medium log warning", message: "kea-dhcp4-server reported repeated DHCPDECLINE messages from one IoT device — likely an IP conflict.", priority: 3 },
-        { kind: "flare", time: t - 86400 * 2, title: "helios: critical log events", message: "r8152 2-1:1.0 trunk0: USB disconnect, device number 3", priority: 5 },
-      ] };
+      case "notify-recent": {
+        const opt = name => rest.includes(name) ? rest[rest.indexOf(name) + 1] : null;
+        const listed = { flare: "flare", aurora: "aurora", logwatch: "photon" };   // never the sign-in codes
+        const want = opt("--topic"), limit = Number(opt("--limit") || 40);
+        const seen = Object.fromEntries(rest.filter((x, i) => rest[i - 1] === "--seen").map(x => x.split("=")));
+        if (want && !listed[want]) return { ok: false, error: "topic: one of flare, aurora, photon" };
+        const kept = kind => notifications[kind].filter(m => m.time >= t - retention.days * 86400).slice(0, retention.maxPerTopic);
+        const topics = Object.entries(listed).map(([kind, topic]) => { const list = kept(kind);
+          return { kind, topic, total: list.length, error: false, latest: list[0]?.time || 0,
+            unread: kind in seen ? list.filter(m => m.time > Number(seen[kind])).length : 0 }; });
+        const msgs = (want ? [want] : Object.keys(listed)).flatMap(kind => kept(kind).map(m => ({ kind, ...m }))).sort((a, b) => b.time - a.time);
+        let offset = Number(opt("--offset") || 0);
+        if (offset >= msgs.length) offset = Math.max(0, Math.floor((msgs.length - 1) / limit) * limit);
+        return { ok: true, topics, topic: want, total: msgs.length, offset, limit, retention: { ...retention }, messages: msgs.slice(offset, offset + limit) };
+      }
+      case "notify-retention-set": {
+        const d = JSON.parse(rest[0]), bounds = { days: [1, 90], maxPerTopic: [25, 5000] };
+        for (const [k, v] of Object.entries(d))
+          if (!bounds[k] || !Number.isInteger(v) || v < bounds[k][0] || v > bounds[k][1])
+            return { ok: false, error: `${k} must be a whole number from ${bounds[k]?.[0]} to ${bounds[k]?.[1]}` };
+        retention = { ...retention, ...d };
+        return { ok: true, retention, dirty: true };
+      }
       case "backup": return { ok: true, changed: false, time: t, pushed: true };
       case "account": return { ok: true, user: "admin", sshKeys: 1, passwordChanged: now0 - 86400 * 40, mutableUsers: true, totp: account.totp, totpEnforced: true, totpPending: !!account.pending };
       case "account-password": { let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return { ok: false, error: "Expected JSON on stdin" }; }

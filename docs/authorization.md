@@ -73,8 +73,9 @@ it writes. Every command that writes is stopped for non-admins by root-only file
 
 | Command | Caller | Input (validation) | Writes |
 |---|---|---|---|
-| status, dns-health, devices, networks, pending, apply-status, counters, vnstat, qos, upnp, history, hardware, reboot-status, logwatch, services, printing, profiles, remote, account, gate, gate-code, gate-ca, notify-recent | PS | none | nothing |
-| device-set, network-set, qos-set, settings-set, upnp-block/-unblock, driver-set, hardware-set, maintenance-set, logwatch-set, printer-set, printing-drivers, profile-set, remote-set | PS | JSON (each has its own validation: MAC/NAME/VLAN regexes, catalogs, ranges) | state.json |
+| status, dns-health, devices, networks, pending, apply-status, counters, vnstat, qos, upnp, history, hardware, reboot-status, logwatch, services, printing, profiles, remote, account, gate, gate-code, gate-ca | PS | none | nothing |
+| notify-recent | PS | listed topic (never the sign-in codes), limit, offset, seen times | nothing |
+| device-set, network-set, qos-set, settings-set, upnp-block/-unblock, driver-set, hardware-set, maintenance-set, notify-retention-set, logwatch-set, printer-set, printing-drivers, profile-set, remote-set | PS | JSON (each has its own validation: MAC/NAME/VLAN regexes, catalogs, ranges) | state.json |
 | device-remove, network-remove, hardware-remove, printer-remove, profile-remove, remote-wg-remove, remote-proxy-user-remove | PS | a name, looked up | state.json (and Heliosphere files) |
 | block | PS | MAC (looked up), on/off | state.json, live nft sets |
 | restrict-unnamed, service-set, logwatch-reset | PS | on/off/default, catalog id | state.json |
