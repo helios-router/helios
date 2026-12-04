@@ -412,6 +412,12 @@ class HeliosCtl(unittest.TestCase):
         by = {x["mac"]: x for x in d["devices"]}
         self.assertTrue(by["11:22:33:44:55:66"]["known"])
         self.assertTrue(by["11:22:33:44:55:66"]["online"])          # neighbor stub says REACHABLE
+        # IPv4 and IPv6 neighbours of one MAC: IPv4 stays current_ip, IPv6 global first, failed entries dropped
+        self.assertEqual(by["11:22:33:44:55:66"]["current_ip"], "10.20.0.10")
+        self.assertEqual(by["11:22:33:44:55:66"]["ipv6"], ["2001:db8:20::10", "fe80::1322:33ff:fe44:5566"])
+        self.assertEqual(by["bb:bb:bb:00:00:02"]["current_ip"], "10.40.0.100")   # an IPv6 entry doesn't replace it
+        self.assertEqual(by["bb:bb:bb:00:00:02"]["neigh_state"], "REACHABLE")   # the liveliest entry wins
+        self.assertEqual(by["aa:aa:aa:00:00:01"]["ipv6"], [])
         self.assertFalse(by["aa:aa:aa:00:00:01"]["known"])
         self.assertEqual(by["aa:aa:aa:00:00:01"]["hostname"], "Kids-PC")
         self.assertEqual(by["bb:bb:bb:00:00:02"]["lease_vlan"], "iot")

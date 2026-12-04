@@ -467,15 +467,30 @@ def parse_leases():
     return leases
 
 
+NEIGH_RANK = {"REACHABLE": 0, "DELAY": 1, "PROBE": 2, "STALE": 3, "PERMANENT": 4}
+
+
 def neighbors():
+    """MAC → {ip: IPv4 or None, ipv6: [global first, then link-local], dev, state: the liveliest entry's}."""
     data = run_json(["ip", "-j", "neigh", "show"], default=[]) or []
     res = {}
     for n in data:
         mac = (n.get("lladdr") or "").lower()
         states = n.get("state") or []
-        if not mac or any(s in ("FAILED", "INCOMPLETE") for s in states):
+        dst = n.get("dst") or ""
+        if not mac or not dst or any(s in ("FAILED", "INCOMPLETE") for s in states):
             continue
-        res[mac] = {"ip": n.get("dst"), "dev": n.get("dev"), "state": (states or ["?"])[0]}
+        e = res.setdefault(mac, {"ip": None, "ipv6": [], "dev": n.get("dev"), "state": None})
+        state = (states or ["?"])[0]
+        if e["state"] is None or NEIGH_RANK.get(state, 9) < NEIGH_RANK.get(e["state"], 9):
+            e["state"] = state
+        if ":" in dst:
+            if dst not in e["ipv6"]:
+                e["ipv6"].append(dst)
+        elif e["ip"] is None:
+            e["ip"], e["dev"] = dst, n.get("dev")
+    for e in res.values():
+        e["ipv6"].sort(key=lambda a: a.lower().startswith("fe80:"))   # global addresses first
     return res
 
 
@@ -506,7 +521,8 @@ def cmd_devices(a):
         n = neigh.get(mac)
         e["online"] = bool(n and n["state"] in ("REACHABLE", "DELAY", "PROBE", "STALE", "PERMANENT"))
         e["neigh_state"] = n["state"] if n else None
-        e["current_ip"] = (n or {}).get("ip") or e.get("lease_ip") or e.get("ip")
+        e["current_ip"] = (n or {}).get("ip") or e.get("lease_ip") or e.get("ip")      # IPv4
+        e["ipv6"] = (n or {}).get("ipv6") or []
     # Maker from the offline OUI table; a randomised (private) Wi-Fi address has no maker to look up
     vendors = oui_vendors(m for m in by_mac if not mac_is_private(m))
     for mac, e in by_mac.items():

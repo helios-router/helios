@@ -702,6 +702,13 @@ function mountUpdatesSummary(box) {
 const devFilter = { vlan: "all", onlyNew: false, q: "" };
 // Who made a device, from the router's offline OUI table (MACs never leave the router).
 // A randomised (private) Wi-Fi address has no maker to look up.
+// IPv6 neighbours (global first, then link-local): two shown, the rest in a tooltip
+const deviceIpv6Lines = d => {
+  const all = d.ipv6 || [];
+  const lines = all.slice(0, 2).map(a => h("div", { class: "small ipv6", title: a.toLowerCase().startsWith("fe80:") ? "IPv6 link-local" : "IPv6" }, a));
+  if (all.length > 2) lines.push(h("div", { class: "muted small", title: all.slice(2).join("\n") }, `+${all.length - 2} more IPv6`));
+  return lines;
+};
 const deviceMaker = d => d.private ? "Private Wi-Fi address" : d.vendor || "";
 // A name suggestion for an unnamed device, from what it calls itself or who made it ("Samsung Electronics" → samsung)
 const deviceNameHint = d => {
@@ -746,7 +753,7 @@ function viewDevices(root) {
       if (devFilter.vlan !== "all" && v !== devFilter.vlan) return false;
       if (devFilter.onlyNew && d.known) return false;
       if (devFilter.q) {
-        const hay = [d.name, d.hostname, d.current_ip, d.ip, d.mac, d.notes, deviceMaker(d)].join(" ").toLowerCase();
+        const hay = [d.name, d.hostname, d.current_ip, d.ip, ...(d.ipv6 || []), d.mac, d.notes, deviceMaker(d)].join(" ").toLowerCase();
         if (!hay.includes(devFilter.q)) return false;
       }
       return true;
@@ -781,7 +788,8 @@ function viewDevices(root) {
               : "Maker, looked up from the MAC address on the router (offline)" }, deviceMaker(d)) : null,
             h("div", { class: "secondary mono" }, d.mac)))),
         h("td", { "data-label": "Network" }, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null),
-        h("td", { class: "mono", "data-label": "Address" }, d.current_ip || "—", d.known && d.ip ? h("div", { class: "muted small" }, d.ip === d.current_ip ? "fixed" : `fixed ${d.ip}`) : h("div", { class: "muted small" }, "DHCP")),
+        h("td", { class: "mono", "data-label": "Address" }, d.current_ip || (d.ipv6 || []).length ? null : "—", d.current_ip ? h("div", {}, d.current_ip) : null,
+          ...deviceIpv6Lines(d), d.known && d.ip ? h("div", { class: "muted small" }, d.ip === d.current_ip ? "fixed" : `fixed ${d.ip}`) : h("div", { class: "muted small" }, "DHCP")),
         h("td", { "data-label": "DNS" }, deviceDnsTierLabel(dns, tier), h("div", { class: "muted small" }, dnsDetails)),
         h("td", { "data-label": "Groups" }, groups.length
           ? h("span", { class: "chips device-groups" }, groups.map(name => h("span", { class: "badge media" }, name)))
@@ -881,7 +889,7 @@ function editDevice(d, all, reload, groups, dns) {
   const err = h("div", { class: "alert alert-bad", hidden: true });
   const body = [
     h("div", { class: "muted", style: "margin-bottom:14px" }, h("span", { class: "mono" }, d.mac),
-      d.hostname ? ` · calls itself “${d.hostname}”` : "", d.current_ip ? ` · now at ${d.current_ip}` : "",
+      d.hostname ? ` · calls itself “${d.hostname}”` : "", d.current_ip ? ` · now at ${d.current_ip}` : "", (d.ipv6 || []).length ? ` · IPv6 ${d.ipv6.join(", ")}` : "",
       d.private ? " · private Wi-Fi address (maker unknown)" : d.vendor ? ` · made by ${d.vendor}` : ""),
     err,
     h("label", { class: "field" }, h("span", {}, "Name"), nameIn, suggestBox,

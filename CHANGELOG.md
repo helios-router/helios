@@ -13,6 +13,9 @@ track `main` through the flake, and the commit hash is the version.
   without Advanced mode; **Log AI**, next to Mutes; and **Services** (with
   Containers), in Advanced mode. Drivers and the security scan moved to Hardware
   & drivers. Advanced keeps the system details and tool links.
+- Photosphere: Devices lists each device's IPv6 addresses under its IPv4
+  address. Before, a device the router had only seen over IPv6 could show a
+  link-local `fe80::` address in place of its IPv4 lease.
 - Photosphere: Devices shows who made each device, looked up from its MAC
   address in the router's offline table (MACs never leave the router). Unnamed
   devices without a hostname are titled by their maker, the search box matches

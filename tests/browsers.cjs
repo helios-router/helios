@@ -292,7 +292,7 @@ async function checkNotifyHistory(page) {
 }
 
 // Devices: the maker from the MAC (offline OUI table), private Wi-Fi addresses, search, and a name hint
-async function checkDeviceMakers(page) {
+async function checkDeviceMakers(page) {   // and their IPv4 + IPv6 addresses
   await page.goto(url + "#overview");
   await page.goto(url + "#devices");
   const row = text => page.getByRole("row").filter({ hasText: text });
@@ -306,6 +306,15 @@ async function checkDeviceMakers(page) {
   await row("Galaxy-Tab-A8").waitFor({ state: "hidden" });
   await search.fill("private wi-fi");
   await row("da:3f:91:5c:08:7e").waitFor();
+  await row("ESP_4A21F0").waitFor({ state: "hidden" });
+  // IPv4 and IPv6 side by side: two IPv6 lines, the rest folded; IPv6 is searchable
+  await search.fill("");
+  const europaAddr = row("68:ec:c5:31:aa:02");
+  await europaAddr.getByText("10.30.0.21", { exact: true }).waitFor();
+  await europaAddr.getByText("2001:db8:30::5c1e:2a7f:91b4:3d02", { exact: true }).waitFor();
+  await europaAddr.getByText("+1 more IPv6", { exact: true }).waitFor();
+  await search.fill("fe80::2e4d");
+  await row("Galaxy-Tab-A8").getByText("10.30.0.117", { exact: true }).waitFor();
   await row("ESP_4A21F0").waitFor({ state: "hidden" });
   await search.fill("");
   await amazon.getByRole("button", { name: "Name it", exact: true }).click();

@@ -22,7 +22,7 @@
   ];
   let committed = JSON.parse(JSON.stringify(devices));
   const unknown = [
-    { mac: "2c:4d:54:e1:77:09", hostname: "Galaxy-Tab-A8", vlan: "family", ip: "10.30.0.117", vendor: "Samsung Electronics Co.,Ltd" },
+    { mac: "2c:4d:54:e1:77:09", hostname: "Galaxy-Tab-A8", vlan: "family", ip: "10.30.0.117", ipv6: ["fe80::2e4d:54ff:fee1:7709"], vendor: "Samsung Electronics Co.,Ltd" },
     { mac: "c4:5b:be:4a:21:f0", hostname: "ESP_4A21F0", vlan: "iot", ip: "10.40.0.104", vendor: "Espressif Inc." },
     { mac: "00:e0:4c:68:12:aa", hostname: "DESKTOP-K3J2QH", vlan: "strict", ip: "10.50.0.100", vendor: "Realtek Semiconductor" },
     // No hostname: the maker is the only clue
@@ -509,11 +509,12 @@
     const list = devices.map(d => ({ ...d, known: true, online: !offline.has(d.name) && !d.blocked, neigh_state: "REACHABLE",
       lease_ip: d.ip, lease_vlan: d.vlan, hostname: { titan: "nas", mars: "mars", ceres: "DESKTOP-KIDS", pluto: "LGwebOSTV", charon: "Chromecast", haumea: "roborock-vacuum-a75" }[d.name] || "",
       private: /^.[26ae]/i.test(d.mac), vendor: /^.[26ae]/i.test(d.mac) ? null : { titan: "Synology Incorporated", pluto: "LG Electronics", charon: "Google, Inc.", haumea: "Beijing Roborock Technology Co., Ltd." }[d.name] || null,
-      lease_since: t - 3600 * (2 + d.ip.length % 7), current_ip: d.ip }));
+      lease_since: t - 3600 * (2 + d.ip.length % 7), current_ip: d.ip,
+      ipv6: { titan: ["2001:db8:20::10", "fe80::1322:33ff:fe44:5566"], europa: ["2001:db8:30::5c1e:2a7f:91b4:3d02", "2001:db8:30::21", "fe80::6aec:c5ff:fe31:aa02"] }[d.name] || [] }));
     for (const u of unknown) if (!devices.find(d => d.mac === u.mac))
       list.push({ mac: u.mac, name: "", vlan: u.vlan, ip: null, profile: "default", blocked: false, media: false, notes: "", known: false,
         online: true, lease_ip: u.ip, lease_vlan: u.vlan, hostname: u.hostname, lease_since: t - 900, current_ip: u.ip,
-        private: !!u.private, vendor: u.private ? null : u.vendor || null });
+        private: !!u.private, vendor: u.private ? null : u.vendor || null, ipv6: u.ipv6 || [] });
     list.sort((a, b) => (a.known - b.known) || (a.name || a.mac).localeCompare(b.name || b.mac));
     return list;
   }
