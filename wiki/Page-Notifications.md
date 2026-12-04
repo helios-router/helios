@@ -25,7 +25,7 @@ If notifications are switched off in the site configuration, the tab shows one c
 
 ### Recent notifications
 
-The history, one tab per topic: **Flare**, **Aurora** and **Photon** (the tabs carry the configured topic names). Each lists that topic's messages, newest first: a title, the message (shortened after 220 characters) and how long ago it was sent (hover for the date). Corona is never listed, because it carries sign-in codes.
+The history, one tab per topic: **Flare**, **Aurora** and **Photon** (the tabs carry the configured topic names). Each lists that topic's messages, newest first: a title, the message and how long ago it was sent (hover for the date). A long message (over 220 characters or 6 lines) shows its start: click it, or **Show all (N lines)**, to read the whole message as it was sent, and **Show less** (or click it again) to fold it. What's open stays open while the list refreshes. Corona is never listed, because it carries sign-in codes.
 
 | Control | What it does |
 | --- | --- |

@@ -1274,8 +1274,31 @@ const stored = key => { try { return localStorage.getItem(key); } catch (e) { re
 const store = (key, value) => { try { localStorage.setItem(key, value); } catch (e) { /* storage blocked */ } };
 const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 
+// A long message shows its start; clicking it (or Show all) shows all of it. Which ones
+// are open survives the page's own refresh.
+const NOTIFY_SHORT = { chars: 220, lines: 6 };
+function notifyRow(m, expanded) {
+  const key = `${m.time}|${m.title}|${m.message.length}`;
+  const lines = m.message.split("\n");
+  const long = m.message.length > NOTIFY_SHORT.chars || lines.length > NOTIFY_SHORT.lines;
+  const open = long && expanded.has(key);
+  const short = () => { const s = lines.slice(0, NOTIFY_SHORT.lines).join("\n"); return (s.length > NOTIFY_SHORT.chars ? s.slice(0, NOTIFY_SHORT.chars) : s) + "…"; };
+  let li;
+  const toggle = () => { open ? expanded.delete(key) : expanded.add(key); li.replaceWith(notifyRow(m, expanded)); };
+  const text = h("div", { class: "secondary notify-text" + (long ? " notify-long" : ""), title: long && !open ? "Click to show the whole message" : null,
+    onclick: long ? () => { if (!open || !window.getSelection()?.toString()) toggle(); } : null }, long && !open ? short() : m.message);
+  li = h("li", {},
+    h("div", { class: "name-cell" },
+      h("div", { class: "primary" }, m.title || "(no title)"), text,
+      long ? h("button", { type: "button", class: "btn btn-link btn-sm notify-more", "aria-expanded": String(open), onclick: toggle },
+        open ? "Show less" : `Show all (${lines.length} line${lines.length === 1 ? "" : "s"})`) : null),
+    h("span", { class: "muted small", style: "white-space:nowrap", title: fmtTime(m.time) }, fmtAgo(m.time)));
+  return li;
+}
+
 function notifyHistory(onRetention) {
   let offset = 0, request = 0;
+  const expanded = new Set();
   let size = Number(stored(NOTIFY_SIZE_KEY));
   if (!NOTIFY_SIZES.includes(size)) size = NOTIFY_SIZES[0];
   let seen = {};
@@ -1310,11 +1333,7 @@ function notifyHistory(onRetention) {
     if (focused) tabs.querySelector(`[data-kind="${focused}"]`)?.focus();
     about.textContent = NOTIFY_ABOUT[notifyTab] || "";
     list.replaceChildren(current && current.error ? h("div", { class: "empty" }, "Couldn't read this topic. Is the notification server running?")
-      : r.messages.length ? h("ul", { class: "list" }, r.messages.map(m => h("li", {},
-        h("div", { class: "name-cell" },
-          h("div", { class: "primary" }, m.title || "(no title)"),
-          h("div", { class: "secondary", style: "white-space:pre-line" }, m.message.length > 220 ? m.message.slice(0, 220) + "…" : m.message)),
-        h("span", { class: "muted small", style: "white-space:nowrap", title: fmtTime(m.time) }, fmtAgo(m.time)))))
+      : r.messages.length ? h("ul", { class: "list notify-list" }, r.messages.map(m => notifyRow(m, expanded)))
       : h("div", { class: "empty" }, notifyTab === "logwatch" ? "No verdicts in the history yet." : "Nothing sent yet. Use “Send test” to try it."));
     range.textContent = r.total ? `${offset + 1}–${offset + r.messages.length} of ${r.total}` : "0 messages";
     newer.disabled = offset === 0;

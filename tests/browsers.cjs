@@ -293,7 +293,19 @@ async function checkNotifyHistory(page) {
   const range = text => card.getByText(text, { exact: true }).waitFor();
   await tab("Flare").waitFor();
   if (await card.getByRole("tab").count() !== 3) throw new Error("expected the Flare, Aurora and Photon tabs");
-  await range("1–2 of 2");
+  await range("1–3 of 3");
+  // A long message: its start, then all of it on a click (and back); never markup
+  const long = card.locator("li").filter({ hasText: "recurring log warning" });
+  const more = long.getByRole("button", { name: /^Show all \(12 lines\)$/ });
+  await more.waitFor();
+  if (await long.getByText(/Kea <b>DHCPv#<\/b> Server/).count()) throw new Error("a long message is shown whole before a click");
+  await long.locator(".notify-text").click();
+  await long.getByText(/Kea <b>DHCPv#<\/b> Server/).waitFor();
+  if (await long.locator("b").count()) throw new Error("message text rendered as HTML");
+  const less = long.getByRole("button", { name: "Show less", exact: true });
+  if (await less.getAttribute("aria-expanded") !== "true") throw new Error("Show less isn't marked expanded");
+  await less.click();
+  await long.getByRole("button", { name: /^Show all/ }).waitFor();
   await tab("Aurora").click();
   await range("1–25 of 124");
   await card.getByText("Test from helios", { exact: true }).waitFor();
