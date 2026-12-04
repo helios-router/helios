@@ -19,11 +19,11 @@ const CATEGORIES = {
   devices: ["hardware"],
   networks: ["filtering", "qos"],
   firewall: [],
-  remote: [],
+  remote: ["admin-tailscale"],
   traffic: ["history"],
   notifications: ["mutes", "logai", "updates", "account", "printing", "services", "advanced"],
 };
-const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "notifications"];
+const ADVANCED_CATEGORIES = ["devices", "networks", "firewall", "remote", "notifications"];
 // Phones: the bottom bar has the first four; the rest are under More
 const MORE = ["remote", "traffic", "notifications"];
 
@@ -67,6 +67,41 @@ async function checkPasskeyName(page) {
   await ask.getByText(/Passkeys are tied to gate\.example\.com/).waitFor();
   await ask.getByRole("button", { name: "Cancel", exact: true }).click();
   await card.getByText("Certificate for gate.example.com", { exact: true }).waitFor();
+}
+
+async function checkAdminTailscale(page, size) {
+  await page.goto(url + "#remote");
+  await page.getByRole("heading", { name: "Heliosphere Tailscale", exact: true }).waitFor();
+  await page.getByText("100.101.12.8", { exact: true }).waitFor();
+  const mode = page.locator("#category-mode");
+  const sections = page.getByRole("navigation", { name: "Remote access sections" });
+  await mode.getByRole("button", { name: "Basic", exact: true }).click();
+  await sections.getByRole("link", { name: "Admin Tailscale" }).waitFor({ state: "hidden" });
+  await page.goto(url + "#admin-tailscale");
+  await page.getByRole("button", { name: "Show advanced settings", exact: true }).click();
+  await sections.getByRole("link", { name: "Admin Tailscale" }).waitFor();
+  const admin = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Admin Tailscale", exact: true }) });
+  await admin.getByText("100.101.12.7", { exact: true }).waitFor();
+  await admin.getByText("6 of 9 online", { exact: true }).waitFor();
+  await admin.getByRole("button", { name: "Log in with a new key", exact: true }).click();
+  await admin.getByText("tag:helios", { exact: true }).waitFor();
+
+  if (size === "phone") {
+    await page.locator('#bottom-tabs a[data-tab="more"]').click();
+    await page.getByRole("link", { name: "Admin Tailscale", exact: true }).click();
+    await admin.getByText("100.101.12.7", { exact: true }).waitFor();
+  }
+
+  // Heliosphere's service switch must not remove navigation to the router's connection.
+  await page.goto(url + "#services");
+  const service = page.locator(".svc-row").filter({ has: page.getByRole("checkbox", { name: "Remote access", exact: true }) });
+  await service.getByRole("checkbox").uncheck();
+  await service.getByRole("button", { name: "reset", exact: true }).waitFor();
+  if (await page.locator('#tabs a[data-tab="remote"]').getAttribute("hidden") !== null)
+    throw new Error("Remote access is hidden when only Admin Tailscale is enabled");
+  await page.goto(url + "#remote");
+  await sections.getByRole("link", { name: "Admin Tailscale" }).click();
+  await admin.getByText("100.101.12.7", { exact: true }).waitFor();
 }
 
 // HeliOS updates (System → Updates, no Advanced mode needed): check → read the
@@ -679,6 +714,10 @@ async function run(engine, size) {
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
   await checkKeyUpgrade(page).catch(error => fail(`key upgrade wizard: ${error.message}`));
   await checkRestart(page, errors).catch(error => fail(`backend restart: ${error.message}`));
+  const adminPage = await ctx.newPage();
+  adminPage.setDefaultTimeout(10000);
+  await checkAdminTailscale(adminPage, size).catch(error => fail(`Admin Tailscale: ${error.message}`));
+  await adminPage.close();
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   // Last: it leaves pending changes (the gate turned on), which hold back Install update
   await checkPasskeyName(page).catch(error => fail(`passkey sign-in name: ${error.message}`));

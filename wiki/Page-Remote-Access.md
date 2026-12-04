@@ -1,10 +1,14 @@
 # Remote access tab
 
-Remote access lets you use your home internet connection, with your DNS filtering, from anywhere. It runs in a separate container on the router (internally called Heliosphere, address 10.60.0.2). The firewall treats that container as a filtered network: internet only, DNS through the router's filter, and **never your home networks** unless you allow specific ones per way in.
+Heliosphere lets you use your home internet connection, with your DNS filtering, from anywhere. It runs in a separate container on the router at 10.60.0.2. The firewall treats that container as a filtered network: internet only, DNS through the router's filter, and **never your home networks** unless you allow specific ones per way in.
 
-Remote access is its own top tab (see [Header and navigation](Page-Header-and-Navigation)). It is not an advanced page, and it appears only when the Remote access service is on. If it is off, the tab shows a card with a **Turn on** button; turning it on is a pending change and the software is downloaded at the next Apply.
+**Remote access** is a top tab with a **Heliosphere** section and an **Admin Tailscale** section in Advanced mode. It appears when either service is enabled. If Heliosphere is off, its section shows a **Turn on** button. Turning it on is a pending change and the software is downloaded at the next Apply. See [Header and navigation](Page-Header-and-Navigation).
 
 Design notes for contributors are in `docs/heliosphere.md`.
+
+## Admin Tailscale
+
+In **Remote access**, switch to **Advanced** and open **Admin Tailscale**. This is the router's own trusted Tailscale connection. The card shows its status, address and online peer count. To sign in, use an auth key with the router's tag, `tag:helios` by default. The same card is also on [Overview](Page-Overview).
 
 ## Basics
 

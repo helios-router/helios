@@ -88,6 +88,9 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Remote access has an **Admin Tailscale** section in Advanced mode for the
+  router's own trusted connection. Check its status, address and peers or sign
+  in with an auth key, even when Heliosphere is off.
 - Mutes: silence a noisy log line without waiting for a HeliOS update. Every
   Log AI alert on Flare (and its first-time note on Aurora) has a **Mute** button.
   It opens the new Photosphere page System → Mutes with the line filled in; after the

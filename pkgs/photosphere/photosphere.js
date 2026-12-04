@@ -640,12 +640,7 @@ function viewOverview(root) {
             h("button", { class: "btn btn-plain btn-sm", title: `Restart ${x.unit}`,
               onclick: () => systemctl("restart", x.unit).then(() => toast(`Restarted ${x.label}`), e => toast(e.message, true)) }, "Restart"));
         }))),
-      card("Admin Tailscale", null, h("dl", { class: "kv" },
-        h("dt", {}, "Admin exit"), h("dd", {}, statusEl(st.tailscale.online ? "ok" : "warn",
-          st.tailscale.online ? `${st.tailscale.name} online` : st.tailscale.state === "NeedsLogin" ? "not logged in" : "offline")),
-        h("dt", {}, "Address"), h("dd", { class: "mono" }, (st.tailscale.ips || [])[0] || "—"),
-        h("dt", {}, "Peers"), h("dd", {}, `${st.tailscale.peers_online} of ${st.tailscale.peers} online`)),
-        st.tailscale.enabled !== false ? tsLogin.show(st.tailscale) : null),
+      adminTailscaleCard(st.tailscale, tsLogin),
     );
     updateRates();
   };
@@ -1163,8 +1158,7 @@ function viewHistory(root) {
 }
 
 /* ----------------------------------------------------- Tailscale login */
-// Overview → Tailscale: paste an auth key. Shown open while the router needs a
-// login, behind "Log in with a new key" once it's online. The key goes over stdin.
+// Shared by the router and Heliosphere Tailscale cards. The key goes over stdin.
 function tailscaleLoginForm(reload, heliosphere = false) {
   const key = h("input", { type: "password", autocomplete: "off", spellcheck: false, placeholder: "tskey-auth-…", class: "login-field" });
   const err = h("div", { class: "alert alert-bad", hidden: true });
@@ -1199,6 +1193,27 @@ function tailscaleLoginForm(reload, heliosphere = false) {
     if (needs) form.hidden = false; else if (!key.value) form.hidden = true;
     return box;
   } };
+}
+
+function adminTailscaleCard(ts, login, intro = null) {
+  const enabled = ts.enabled !== false;
+  const status = !enabled ? "Disabled" : ts.online ? `${ts.name || "Router"} online`
+    : ts.state === "NeedsLogin" ? "not logged in" : "offline";
+  return card("Admin Tailscale", null, intro,
+    h("dl", { class: "kv" },
+      h("dt", {}, "Status"), h("dd", {}, statusEl(enabled && ts.online ? "ok" : "warn", status)),
+      h("dt", {}, "Address"), h("dd", { class: "mono" }, (ts.ips || [])[0] || "—"),
+      h("dt", {}, "Peers"), h("dd", {}, `${ts.peers_online} of ${ts.peers} online`)),
+    enabled ? login.show(ts) : null);
+}
+
+function viewAdminTailscale(root) {
+  const login = tailscaleLoginForm(() => load());
+  const load = () => api("status").then(st => root.replaceChildren(adminTailscaleCard(st.tailscale, login,
+    h("p", { class: "muted small", style: "margin-top:0" },
+      `Tailscale on ${st.hostname} provides trusted access to the router and home networks. Access is controlled by your tailnet policy.`))))
+    .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
+  load();
 }
 
 /* ---------------------------------------------------------- Solar Wind */
@@ -2123,7 +2138,7 @@ function viewRemote(root) {
 
   function draw(r, keys) {
     if (!r.enabled) {
-      root.replaceChildren(serviceOffCard("remote", "Remote access", "Use your home internet connection, with your DNS filtering, from anywhere: through Tailscale, WireGuard, OpenVPN or a proxy.", load));
+      root.replaceChildren(serviceOffCard("remote", "Heliosphere", "Use your home internet connection, with your DNS filtering, from anywhere: through Tailscale, WireGuard, OpenVPN or a proxy.", load));
       return;
     }
     const S = r.settings || {}, ing = S.ingress || {}, st = r.status || {};
@@ -2165,7 +2180,7 @@ function viewRemote(root) {
     // Tailscale
     const tsE = hwErr(), tss = st.tailscale;
     ts.exitNode = ts.exitNode !== false; ts.hostname = ts.hostname || "heliosphere"; ts.lan = ts.lan || [];
-    const tsCard = card("Tailscale", toggle(ts, "Enabled"),
+    const tsCard = card("Heliosphere Tailscale", toggle(ts, "Enabled"),
       h("p", { class: "muted small", style: "margin-top:0" }, "For devices that run Tailscale. Nothing to forward on your router."), tsE,
       h("dl", { class: "kv" }, h("dt", {}, "Status"), h("dd", {}, tss && tss.online !== null ? statusEl(tss.online ? "ok" : "warn", tss.online ? "Online" : "Offline") : "—"),
         h("dt", {}, "Address"), h("dd", { class: "mono" }, (tss && tss.ip) || "—")),
@@ -3411,7 +3426,7 @@ function viewMore(root) {
       ? ev => { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } : null }, label),
       note ? h("span", { class: "muted small" }, note) : null))));
   root.append(h("div", { class: "grid g-2" },
-    !SERVICES.remote || serviceOff("remote") ? null : group("Remote access", [["#remote", "Tailscale, WireGuard, OpenVPN and proxy"]]),
+    remoteAccessAvailable() ? group("Remote access", [["#remote", "Heliosphere"], adv ? ["#admin-tailscale", "Admin Tailscale"] : null]) : null,
     group("Insights", [["#traffic", "Traffic"], ["#history", "Activity & history"]]),
     group("System", [["#notifications", "Notifications"], ["#mutes", "Mutes"], ["#logai", "Log AI"], ["#updates", "Updates"], ["#account", "Account & sign-in"],
       ["#printing", "Printing", adv ? null : "Advanced"], ["#services", "Services", adv ? null : "Advanced"],
@@ -3426,6 +3441,7 @@ const CHILD_PAGES = {
   hardware: { parent: "devices", label: "Hardware", advanced: true },
   filtering: { parent: "networks", label: "DNS & filtering", advanced: true },
   qos: { parent: "networks", label: "Internet & QoS" },
+  "admin-tailscale": { parent: "remote", label: "Admin Tailscale", advanced: true },
   history: { parent: "traffic", label: "Activity & history" },
   mutes: { parent: "notifications", label: "Mutes" },
   logai: { parent: "notifications", label: "Log AI" },
@@ -3436,15 +3452,17 @@ const CHILD_PAGES = {
   advanced: { parent: "notifications", label: "Advanced", advanced: true },
 };
 // A tab's own page, where its label differs from the tab's
-const LANDING_LABELS = { devices: "Clients", traffic: "Traffic", notifications: "Notifications" };
+const LANDING_LABELS = { devices: "Clients", remote: "Heliosphere", traffic: "Traffic", notifications: "Notifications" };
 // Phones: tabs past the first four live under More
 const MORE_TABS = ["remote", "traffic", "notifications", "more"];
 const advancedOn = () => { try { return localStorage.getItem(ADV_KEY) === "1"; } catch (e) { return false; } };
 function setAdvanced(on) { try { on ? localStorage.setItem(ADV_KEY, "1") : localStorage.removeItem(ADV_KEY); } catch (e) { /* storage blocked */ } applyAdvanced(); }
-// Switchable services (System → Services); tabs of services that are off stay hidden
+// Switchable services (System → Services)
 let SERVICES = {};
+let adminTailscaleEnabled = false;
 const loadServices = () => api("services").then(r => { SERVICES = Object.fromEntries(r.services.map(x => [x.id, x])); applyAdvanced(); return r; });
 const serviceOff = id => SERVICES[id] && !SERVICES[id].enabled;
+const remoteAccessAvailable = () => adminTailscaleEnabled || Boolean(SERVICES.remote && !serviceOff("remote"));
 function syncTabMenu() {
   const category = categoryOf(currentTab());
   const active = MORE_TABS.includes(category) ? "more" : category;
@@ -3456,7 +3474,7 @@ function syncTabMenu() {
   $("#head-page").textContent = category === "more" ? "More" : tabLabel($(`#tabs a[data-tab="${category}"]`));
   const badge = $("#tab-new"), bottom = $("#bottom-new");
   bottom.hidden = badge.hidden; bottom.textContent = badge.textContent;
-  $('#tabs a[data-tab="remote"]').hidden = !SERVICES.remote || serviceOff("remote");
+  $('#tabs a[data-tab="remote"]').hidden = !remoteAccessAvailable();
 }
 const tabLabel = link => link.firstChild.textContent.trim();
 const categoryOf = page => CHILD_PAGES[page]?.parent || page;
@@ -3501,7 +3519,7 @@ function changeAdvancedMode(on) {
 for (const button of document.querySelectorAll("#category-mode button")) {
   button.addEventListener("click", () => { const on = button.dataset.mode === "advanced"; if (on !== advancedOn()) changeAdvancedMode(on); });
 }
-const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, mutes: viewMutes, logai: viewLogAi, updates: viewUpdates, account: viewAccount, services: viewServices, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
+const VIEWS = new Map(Object.entries({ overview: viewOverview, devices: viewDevices, networks: viewNetworks, firewall: viewFirewall, printing: viewPrinting, hardware: viewHardware, remote: viewRemote, "admin-tailscale": viewAdminTailscale, traffic: viewTraffic, qos: viewQos, notifications: viewSolarWind, history: viewHistory, mutes: viewMutes, logai: viewLogAi, updates: viewUpdates, account: viewAccount, services: viewServices, advanced: viewAdvanced, filtering: viewFiltering, more: viewMore }));
 function currentTab() { const t = (location.hash || "#overview").slice(1).split("/")[0]; return VIEWS.has(t) ? t : "overview"; }
 function rerender() {
   const oldFirewallLinks = { "#firewall/filtering": "#filtering", "#upnp": "#firewall/forwarding",
@@ -3544,6 +3562,7 @@ let resizeT = null;
 window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => document.dispatchEvent(new CustomEvent("helios-samples")), 150); });
 
 const initialStatus = api("status").then(st => {
+  adminTailscaleEnabled = Boolean(st.tailscale && st.tailscale.enabled !== false);
   firewallPolicy = st.firewall?.policy === true;
   firewallDemo = st.firewall?.demo === true;
   RESERVED = ["heliosphere", ...(st.reservedNames || [])];
