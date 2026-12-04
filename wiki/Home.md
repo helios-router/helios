@@ -1,69 +1,22 @@
 # HeliOS
 
-HeliOS is a router operating system built on NixOS. It turns a small x86-64 box and a VLAN-capable managed switch into a router that:
+HeliOS turns a small computer into your home router. You manage it in your browser from a dashboard called **Photosphere**. You can put your own computers, family devices and smart gadgets on separate networks, choose what they can reach, and set up filtering for unwanted sites.
 
-* splits the home into separate networks (VLANs), each with a role that decides what it may reach;
-* generates the nftables firewall from those roles;
-* filters DNS per device with AdGuard Home;
-* gives remote access through Tailscale, WireGuard or OpenVPN in an isolated container;
-* sends push notifications from a self-hosted ntfy server;
-* is managed from a web page (a Cockpit plugin called Photosphere), with automatic rollback if a change locks you out.
+## Set up your router
 
-The router is described by two files you own, `site.nix` and `state.json`, kept in your own private git repository. Nothing household-specific lives in the HeliOS repository itself.
+1. [Install HeliOS](Installation). Check what you need, make a USB installer, connect your equipment and open the dashboard for the first time.
+2. [Configure your router](Configuration). Name your devices, set up Wi-Fi, choose filtering and protect your admin account.
+3. [Keep your router up to date](Updates-and-Security). Install updates from the dashboard and learn how to get back in if a change interrupts access.
 
-## Who it is for
+The standard setup uses a 64-bit Intel or AMD computer and a managed Ethernet switch that supports **VLANs**. These let one switch carry separate networks over the same cables. For Wi-Fi, use an access point that supports assigning Wi-Fi networks to VLANs. You'll make those settings in the switch and access point's own screens.
 
-* People comfortable with NixOS, git and a command line who want a home router they can read, version and roll back.
-* People who already have, or will buy, a managed switch that supports VLANs. HeliOS configures the router side only; it does not configure the switch or access points. It can write a checklist for them (see [Page-Hardware](Page-Hardware)).
-* Not a click-and-forget appliance. The README states that the project is young, was written with AI assistance and reviewed by the maintainer, and that you should read what you deploy and keep a way back (rollback, the rescue port).
+[Try the dashboard demo](https://helios-router.github.io/helios/) with sample data before setting up your router.
 
-## What you need
+## Explore features and technical details
 
-* A small x86-64 machine with one NIC cabled to a managed switch (router-on-a-stick). A second NIC is optional and becomes an out-of-band rescue port.
-* NixOS 25.11 or newer (the flake follows `nixos-25.11`).
-* Optional: a Tailscale account or your own Headscale server; a GPU or iGPU for AI log triage; a domain and a server only if you put notifications behind your own reverse proxy.
+- [Photosphere](Photosphere) explains each dashboard screen, from Devices and Networks to printing and notifications.
+- [Heliosphere](Heliosphere) covers optional remote connections, including what each connection can access.
+- [How HeliOS works](How-It-Works) describes the router components, firewall and how settings take effect.
+- [Configuration reference](Configuration-Reference) lists the settings files and options for people managing HeliOS by hand.
 
-## Parts
-
-| Name | What it is | Module |
-|---|---|---|
-| Heliopause | nftables firewall, DNS hijack and bypass blocking | `heliopause.nix` |
-| Magnetosphere | DNS filtering with AdGuard Home | `magnetosphere.nix` |
-| Heliosphere | remote access container (shown as "Remote access") | `heliosphere.nix` |
-| Photosphere | the web UI, a Cockpit plugin, plus `helios-ctl` | `photosphere.nix`, `pkgs/` |
-| Solar Wind | ntfy push notifications (shown as "Notifications") | `solar-wind.nix` |
-| Voyager | WAN edge: QoS and UPnP / NAT-PMP | `voyager.nix` |
-| Hubble | hardware watchdog and traffic statistics | `hubble.nix` |
-| Discovery | optional AI log triage | `discovery.nix` |
-
-Supporting modules: `lagrange.nix` (VLANs, mDNS, NTP), `galileo.nix` (Galileo: DHCP and local names), `airlock.nix` (admin user, SSH), `tailscale.nix`, `pioneer.nix`, `rosetta.nix`, `recovery.nix`, `options.nix`. See [How It Works](How-It-Works) for each.
-
-## Wiki map
-
-| Page | Read it to |
-|---|---|
-| [How It Works](How-It-Works) | understand the architecture: files, modules, networks and roles, the apply and rollback flow |
-| [Configuration](Configuration) | look up every `helios.*` option, every `state.json` key and every catalog file |
-| [Installation](Installation) | install from the ISO or by hand, set up the switch, first boot, Headscale |
-| [Passkey Sign-In](Passkey-Sign-In) | the optional sign-in page: passkeys (recommended) or a code on top of the admin password, certificates, setup, lockouts |
-| [Updates and Security](Updates-and-Security) | update a router; understand CI, the PR guard and vulnerability reporting |
-| [Development](Development) | work on the repository: layout, tests, demo, adding drivers, profiles and services |
-
-Photosphere pages (several tabs have more than one section):
-
-| Page | Page | Page |
-|---|---|---|
-| [Header and Navigation](Page-Header-and-Navigation) | [Overview](Page-Overview) | [Hardware](Page-Hardware) |
-| [Devices](Page-Devices) | [Networks](Page-Networks) | [Traffic](Page-Traffic) |
-| [Firewall](Page-Firewall) | [DNS & filtering](Page-Filtering) | [Internet & QoS](Page-QoS) |
-| [UPnP & Port Forwarding](Page-UPnP) | [Remote Access](Page-Remote-Access) | [Activity & history](Page-History) |
-| [Notifications](Page-Notifications) | [Printing](Page-Printing) | [Advanced](Page-Advanced) |
-| [Mutes](Page-Mutes) | [Log AI](Page-Log-AI) | [Updates](Page-Updates) |
-| [Account & sign-in](Page-Account) | [Services](Page-Services) | |
-
-A read-only demo of the web UI with made-up data is published from the `gh-pages` branch (linked from the README). It is rebuilt automatically on every merge to main.
-
-## Reporting problems
-
-* Documentation errors and bugs: open an issue.
-* Security problems: report privately, not in a public issue. See [Updates and Security](Updates-and-Security).
+For wiki errors or bugs, [open a GitHub issue](https://github.com/helios-router/helios/issues). Report potential security problems privately using [the security reporting process](Updates-and-Security#reporting-a-vulnerability).

@@ -18,7 +18,7 @@ Sign-ins end after 15 minutes without activity, and after 60 minutes at most. Th
 Until passkey sign-in is required, the second factor can be a code that Cockpit itself asks for (below). The card recommends [Passkey sign-in](#passkey-sign-in-card) instead; once that's required it takes over and these buttons go away.
 
 * **Change password**: asks for the current password, then the new one (12–128 characters) twice. Used for Cockpit, `sudo` and the console. Your Cockpit session stays signed in. Hidden if the router sets passwords in its Nix configuration (`users.mutableUsers = false`); change them there.
-* **Turn on two-factor sign-in**: scan the QR code (or type the key) into an authenticator app, then enter the 6-digit code it shows. Nothing changes until that code matches. You then get five one-use recovery codes, shown once; save or download them. From then on Cockpit asks for a code after the password.
+* Choose **Use a code at Cockpit sign-in**, then scan the QR code (or type the key) into an authenticator app, then enter the 6-digit code it shows. Nothing changes until that code matches. You then get five one-use recovery codes, shown once; save or download them. From then on Cockpit asks for a code after the password.
 * **Move to a new phone**: asks for a current code from the old phone (or a recovery code), then the same setup with a new key. The old app keeps working until you finish.
 * **Turn off**: asks for a current code (or a recovery code); then Cockpit asks for the password only again.
 
@@ -51,7 +51,7 @@ While the service is off the card offers **Turn on passkey sign-in** (Authelia d
 3. **Passkeys.** **Add passkey** explains the steps: open the sign-in page (`https://<host>.<domain>:9090/auth/`), sign in with the admin password, add a WebAuthn credential under Settings → Two-Factor Authentication, confirm with the one-time code the dialog shows (**Show latest code**), then the key's PIN and a touch. The key must check its PIN (user verification `required`) and store the passkey (discoverable). Register two if you can. Each has **Remove**.
 4. **Code from an app (fallback).** **Set up code** shows a QR code; enter a code to check the app has it. **Remove code**.
 5. **Try it.** Sign in at the sign-in page with the passkey in a private window before requiring it.
-6. **Require it at sign-in.** Only possible once the password is copied and a passkey or code exists. From then on, sign in at `https://<host>.<domain>:9090` (other addresses redirect there). Any code Cockpit itself asked for until now (the Admin account card's) is retired: the gate asks for the second factor instead. **Stop requiring** turns it off again.
+6. **Require at sign-in.** Only possible once the password is copied and a passkey or code exists. From then on, sign in at the address shown on the card. It uses your own name if you configured one, or `https://<host>.<domain>:9090` by default. Any code Cockpit itself asked for until now (the Admin account card's) is retired: the gate asks for the second factor instead. **Stop requiring** turns it off again.
 
 Every change asks for the admin password. The last second factor can't be removed while the gate is required. Locked out: use the rescue port, or run `sudo helios-ctl gate-off` over SSH or on the console (or from the installer's [Recovery shell](Installation#recovery-shell): `helios-mount`, `nixos-enter --root /mnt`, then `helios-ctl gate-off`).
 

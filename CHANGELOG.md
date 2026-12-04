@@ -8,6 +8,8 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Changed
+- Wiki: simpler guides for installing, configuring and updating a router, with
+  Photosphere and Heliosphere details and technical references farther down.
 - Photosphere: the crowded System → Advanced page is split up. New pages under
   System: **Updates** (with the reboot window) and **Account & sign-in**, both
   without Advanced mode; **Log AI**, next to Mutes; and **Services** (with

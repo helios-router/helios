@@ -2,9 +2,9 @@
 
 Heliosphere lets you use your home internet connection, with your DNS filtering, from anywhere. It runs in a separate container on the router at 10.60.0.2. The firewall treats that container as a filtered network: internet only, DNS through the router's filter, and **never your home networks** unless you allow specific ones per way in.
 
-**Remote access** is a top tab with a **Heliosphere** section and an **Admin Tailscale** section in Advanced mode. It appears when either service is enabled. If Heliosphere is off, its section shows a **Turn on** button. Turning it on is a pending change and the software is downloaded at the next Apply. See [Header and navigation](Page-Header-and-Navigation).
+**Remote access** is a top tab with a **Heliosphere** section and an **Admin Tailscale** section in Advanced mode. It appears when either service is enabled. If both are off, open **System → Services** in Advanced mode to enable **Remote access**, then apply. If Admin Tailscale is already enabled, you can also select **Turn on** from the Heliosphere section. [Header and navigation](Page-Header-and-Navigation)
 
-Design notes for contributors are in `docs/heliosphere.md`.
+See [Heliosphere](Heliosphere) for container networking, the admin Tailscale policy, and contributor design notes.
 
 ## Admin Tailscale
 

@@ -4,7 +4,7 @@
 
 ## Services card
 
-Turn optional parts of HeliOS on or off. Turning a service on downloads its software at the next Apply; turning it off removes it at the next Apply. Both can be rolled back like any change.
+Turn optional parts of HeliOS on or off. At the next Apply, HeliOS starts or stops the service and downloads software as needed. You can roll back that settings change during the confirmation window.
 
 **Core: always on** (no switches; a dot shows health: green all running, red if any failed, grey otherwise; hover for each unit):
 
@@ -26,6 +26,7 @@ Turn optional parts of HeliOS on or off. Turning a service on downloads its soft
 | Print server | optional (medium) | [Printing](Page-Printing) |
 | Remote access | optional (medium) | [Remote access](Page-Remote-Access) |
 | AI log triage | optional (large) | [Log AI](Page-Log-AI) |
+| Passkey sign-in | optional (small) | [Account & sign-in](Page-Account) |
 
 Each row shows "site.nix default" when you have not touched it, or "set here" with a **reset** button that returns it to the `site.nix` default. A **Settings** link appears for services that are on and have a tab. Toasts say "apply to download and start it" or "apply to stop and remove it".
 

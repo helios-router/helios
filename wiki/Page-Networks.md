@@ -107,7 +107,7 @@ Each switch is turned into firewall, DNS or discovery settings at the next Apply
 | Admin | Devices here may manage the router (SSH, Cockpit on port 9090, AdGuard Home) and skip the "trap". On every non-admin network, connections to the router's admin ports (22, 23, 80, 443, 2222, 3000, 8080, 8090, 9090, and the notification port) are dropped and logged once per hour per device. DHCP and DNS still work. |
 | Internet | May reach the internet. Without it, the network is cut off from the WAN. |
 | Reach (Can open connections to) | Which other networks it may start connections to. Replies always return. |
-| Filtered DNS | Plain DNS is forced through the network’s configured resolver (hard-coded DNS servers are redirected), and DNS-over-TLS, well-known DNS-over-HTTPS addresses and Cloudflare WARP are blocked so filtering cannot be bypassed. |
+| Filtered DNS | HeliOS redirects plain DNS to the network's configured resolver. It also blocks DNS-over-TLS, known DNS-over-HTTPS addresses and Cloudflare WARP to limit common ways around the filter. |
 | mDNS | Joins mDNS reflection between networks that have it, for printer discovery and casting. Reflecting leaks local names into the network, so only enable it where that is wanted. |
 | Printing | May use the router's print server (port 631). |
 | UPnP | Devices may open ports with UPnP or NAT-PMP. |

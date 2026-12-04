@@ -4,7 +4,7 @@
 
 ![How HeliOS applies a change](https://raw.githubusercontent.com/helios-router/helios/main/docs/how-it-works.svg)
 
-* `site.nix` holds the fixed parts of the router: host name, admin user, NIC MAC addresses, which features exist. See [Configuration](Configuration) for every `helios.*` option.
+* `site.nix` holds the fixed parts of the router: host name, admin user, NIC MAC addresses, which features exist. See [Configuration reference](Configuration-Reference) for every `helios.*` option.
 * `state.json` holds the parts that change often: networks, devices, QoS, UPnP, filtering profiles, drivers, hardware, remote access, printers, service switches. Photosphere edits it.
 * `site.nix` reads `state.json` with `helios.state = builtins.fromJSON (builtins.readFile ./state.json);`. Every module reads `config.helios` and the parsed state; there is no other source of truth.
 * The modules also write `/etc/helios/config.json` (host name, domain, networks, roles, catalogs, watched services, notification settings). `helios-ctl` and Photosphere read it, so the UI always agrees with what the modules built.
@@ -14,7 +14,7 @@
 
 A network is one VLAN and one /24. Without a `networks` list in `state.json` the five defaults from `pkgs/networks.json` are used; `templates/state.json` ships the same five, ready to edit.
 
-Network fields: interface `name` (1 to 12 lowercase letters or digits, starting with a letter), `label`, `vlan`, `prefix` (first three octets, router is `.1`), optional `ipv6` subnet id, `role`, optional `color`, optional `access` overrides, optional `defaultProfile`.
+Network fields: interface `name` (1 to 12 lowercase letters or digits, starting with a letter), `label`, `vlan`, `prefix` (first three octets, router is `.1`), optional `ipv6` subnet id, `role`, optional `color`, optional `access` overrides, optional `dnsTier` (DNS Profile ID).
 
 Inside each /24: router `.1`, fixed addresses `.20` to `.99`, DHCP pool `.100` to `.250`. The modem's VLAN (`helios.interfaces.wanVlan`, default 10) is the WAN and cannot be a network.
 
@@ -95,20 +95,20 @@ Per device in `state.json`: `media` marks a TV or similar, `mediaServer` (`tcp`,
 
 ## From a click to a running router
 
-1. You edit something in [Photosphere](Page-Header-and-Navigation). It runs `helios-ctl` (as root, through Cockpit's superuser channel), which edits `state.json` in `configDir`. The change shows in the pending banner.
+1. You edit something in [Photosphere](Photosphere). It runs `helios-ctl` through the `helios-admin` helper in the Cockpit session. The backend edits `state.json` in `configDir`, and the change shows in the pending banner.
 2. Discard restores `state.json` from git.
 3. Apply runs `helios-ctl apply-start`, which refuses with "nothing to apply" if `state.json` is unchanged. It starts a systemd unit (`helios-apply`) so closing the browser cannot kill the rebuild, and that runs `nixos-rebuild switch` in `configDir`.
-4. If the rebuild fails, the file is unstaged, nothing on the router changed and your edits stay pending.
+4. If the rebuild fails before activating a new system, the file is unstaged and your edits stay pending. If activation reports an error after the new system becomes active, HeliOS still starts the confirmation timer.
 5. If it succeeds, `helios-ctl` syncs AdGuard client profiles, cleans up removed printers, then starts a 120 second timer (`helios-autorollback`).
 6. **Keep changes** commits `state.json` to git (message summarises the changes) and stops the timer. **Revert now**, or no confirmation within 120 seconds, runs `nixos-rebuild switch --rollback`, restores `state.json` from git and re-syncs AdGuard.
-7. A HeliOS update (`helios-ctl update`) uses the same window with `nixos-rebuild test` instead of `switch`, so the old HeliOS stays the boot default until **Keep update** runs `nixos-rebuild boot` and commits `flake.lock`. See [Updates and Security](Updates-and-Security#how-an-update-is-applied).
+7. A HeliOS update (`helios-ctl update`) uses the same window with `nixos-rebuild test` instead of `switch`, so the old HeliOS stays the boot default until **Keep update** runs `nixos-rebuild boot` and commits `flake.lock`. See [Update and security reference](Update-and-Security-Reference#how-an-update-is-applied).
 8. [History](Page-History) lists the git commits; Restore loads an older `state.json` as a new pending change. Backups and pauses are commits too.
 
 Not everything goes through a rebuild:
 
 | Action | How |
 |---|---|
-| Pause or resume a device | Adds or removes its IP in the live `cutoff` nft set, and commits just that toggle. No rebuild, no confirmation. |
+| Pause or resume a device | Updates the live firewall sets for the device's IP and MAC. With a clean pending list, it also commits the toggle. Otherwise the toggle is saved with the other pending edits. |
 | Secrets (WireGuard keys, OpenVPN PKI, proxy users, egress files) | Written immediately under `/var/lib/heliosphere/`; never in `state.json` or git. |
 | Nightly backup | Copies AdGuard's settings into `backups/adguard` in `configDir`, commits, and pushes if a git remote exists. |
 
@@ -116,7 +116,7 @@ Not everything goes through a rebuild:
 
 ## Modules
 
-`modules/default.nix` imports these in order. All specifics come from `options.nix`.
+`modules/default.nix` imports these modules. `options.nix` defines shared inputs.
 
 | Module | Space name | What it does |
 |---|---|---|
@@ -124,11 +124,12 @@ Not everything goes through a rebuild:
 | `lagrange.nix` | Lagrange | Pins NIC names by MAC (`trunk0`, optional `rescue0`), creates the `wan` VLAN and one VLAN interface per network, Avahi, chrony for every network, sysctl hardening. With mapped router ports it builds a VLAN-aware bridge `lan0`. |
 | `galileo.nix` | Galileo | Kea DHCP on every network (2 hour leases, router as gateway, DNS and NTP, fixed reservations for named devices) and local names `<device>.<domain>` for every named device. Named after Galileo, who named Jupiter's moons. |
 | `heliopause.nix` | Heliopause | The firewall described above. Also holds Magnetosphere's DNS hijack and bypass blocks, because nftables needs them in the same chains. |
-| `magnetosphere.nix` | Magnetosphere | Turns off systemd-resolved, points the router at 127.0.0.1, runs Default and requested AdGuard Home instances in Podman, with shared host DNS forwarders for public providers. Heliopause directs assigned VLANs to their tier. The default instance uses per-device profiles synced from `state.json`. |
+| `magnetosphere.nix` | Magnetosphere | Turns off systemd-resolved, points the router at 127.0.0.1, runs Default and requested AdGuard Home instances in Podman, with shared host DNS forwarders for public providers. Heliopause directs assigned VLANs to their tier. A device can override its network's DNS Profile. On apply, the backend cleans up legacy HeliOS client profiles in AdGuard. |
 | `airlock.nix` | Airlock | Admin user in `wheel` with your SSH keys; SSH with keys only, no root login, no X11, 3 auth tries; password login only on the rescue address; port 22 not opened on the WAN. From the rescue subnet Cockpit skips the code (`pam_access`). Cockpit sign-in checks the password first (`requisite`), then asks for a TOTP code once two-factor sign-in is on (`pam_google_authenticator`, secret in `/var/lib/helios/totp/<user>`, root-only). |
 | `gate.nix` | Passkey sign-in (optional) | With the `gate` service on: Cockpit moves to `127.0.0.1:9089` and Caddy serves `:9090` (its own internal CA). Authelia (`authelia-helios`, `127.0.0.1:9091/auth`) is the gate: rule `two_factor` for `<host>.<domain>`; a passkey that checks its PIN satisfies it on its own (`experimental_enable_passkey_uv_two_factors`), otherwise password + TOTP. Caddy only enforces it while `/var/lib/helios-gate/enforced` exists (Photosphere writes it), sends the rescue subnet (matched by client address) straight to Cockpit, and redirects other names to the sign-in page's name. With an own name set (Photosphere → state.json `gate`, or `helios.gate.domain`, which wins), that name is the owner's domain: Caddy (built with the provider's DNS plugin, `pkgs/caddy-dns.nix`) gets a Let's Encrypt certificate through a DNS-01 record (token encrypted with `systemd-creds` in `/var/lib/helios-gate/dns-token.cred`, set in Photosphere) and falls back to its internal CA while that fails; `/etc/hosts` maps the domain to the router. Authelia's authz endpoint takes the session cookie only (Caddy also strips `Authorization` from the check, so Cockpit's Basic login reaches Cockpit only); Caddy serves HTTP/1.1 and 2 (no HTTP/3: only TCP :9090 is open) and logs certificate work at INFO; `helios-cockpit-listen` restarts Cockpit's socket when the gate is switched (switch-to-configuration doesn't restart sockets); a path unit pushes Authelia's one-time codes to the admin topic. Authelia is the oldest of stable or the flake's pinned `nixpkgs-unstable` that has every security fix (`autheliaSecure` in the module). |
+| `admin-session.nix` | Admin sessions | Enforces idle and maximum sign-in times and runs the local helper that authorizes Photosphere's backend calls. |
 | `tailscale.nix` | tailscale | The router joins the tailnet with the configured tag, `--accept-dns=false`, `--netfilter-mode=off` (Heliopause handles `tailscale0`), optionally advertises an exit node and the `tailnet` networks as subnet routes, optionally with `--login-server` for Headscale. |
-| `heliosphere.nix` | Heliosphere | A NixOS container (`ve-heliosphere`, 10.60.0.2, host side 10.60.0.1) with the ways in and out, below. |
+| `heliosphere.nix` | Heliosphere | A NixOS container (`ve-heliosphere`, 10.60.0.2, host side 10.60.0.1) with its own ingress and egress settings. See [Heliosphere](Heliosphere). |
 | `solar-wind.nix` | Solar Wind | Official ntfy image in Podman, bundled for offline installs. It reuses `/var/lib/ntfy-sh` and the existing credentials. Access defaults to deny-all, sign-ups are disabled, and the cache lasts 72 hours. Optional Tailscale Funnel unit. |
 | `photosphere.nix` | Photosphere | Installs `helios-ctl` and the Cockpit plugin, enables Cockpit on port 9090 (not opened by NixOS; Heliopause admits admin networks and Tailscale), and the timers for the outage monitor (every 30 seconds) and the nightly backup (03:17). |
 | `voyager.nix` | Voyager | QoS service `helios-sqm` (CAKE or fq_codel plus HTB on `wan`, download shaped through an `ifb4wan` mirror) and miniupnpd for UPnP and NAT-PMP with a deny list. |
@@ -140,16 +141,7 @@ Not everything goes through a rebuild:
 
 ### Heliosphere in detail
 
-Everything inside the container inherits its isolation, because the host treats `ve-heliosphere` as a filtered, internet-only network.
-
-* Ways in (any mix, set in `state.json` `heliosphere.ingress`): Tailscale (exit node, default on), WireGuard (10.61.0.0/24, UDP port forwarded from the WAN), OpenVPN (10.62.0.0/24), and a SOCKS5/HTTP proxy (3proxy) offered only to chosen home networks, never on the WAN.
-* Each way in may be allowed to reach chosen home networks (`lan`); by default none. The container enforces this per interface and the host allows the union.
-* Way out (one at a time, `heliosphere.egress`): `direct`, `wireguard` (wg-quick with a provider config), `openvpn` (a provider `.ovpn`), or `proxy` (tun2socks through an upstream proxy). The kill switch (default on) drops container traffic if the tunnel is down.
-* DNS: clients always get the router's AdGuard (10.60.0.1); the container also blocks DoT and the DoH/WARP addresses itself, because the host cannot see inside a tunnel. All clients look like 10.60.0.2 to AdGuard and share one profile.
-* Secrets under `/var/lib/heliosphere/`; the OpenVPN CA stays on the host and is not mounted into the container. Client private keys are shown once when created and not stored.
-* Network ranges 10.60.0.0/24, 10.61.0.0/24 and 10.62.0.0/24 are reserved; a network cannot use them.
-
-Design notes: `docs/heliosphere.md` in the repository.
+See [Heliosphere](Heliosphere) for the container's connection options, routing, filtering and secrets.
 
 ### Discovery (AI log triage) in detail
 

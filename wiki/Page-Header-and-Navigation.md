@@ -77,7 +77,7 @@ The bar refreshes every 5 seconds and after every save, and it is hidden when th
 What it does **not** cover:
 
 - Some actions happen immediately and never show up as pending: closing UPnP ports, printer test pages, pausing and cancelling print jobs, rotating or importing the WireGuard server key, creating or removing stored secrets (VPN configs, logins, proxy passwords), starting a model download, backing up, rebooting, changing the admin password, turning two-factor sign-in on or off.
-- Pausing and resuming a device is committed right away when nothing else is pending. If other edits are already pending, the pause is part of them instead.
+- Pausing and resuming a device updates the live firewall right away. If other edits are pending, the saved toggle stays with those edits. Otherwise it is committed right away.
 - Discard only reverts the settings file. Secret files that were written immediately are not undone.
 
 Some pages (Remote access, Services, Printing) say "apply to activate" in their notices: that is this bar.
@@ -103,7 +103,7 @@ Pressing **Apply changes** runs a rebuild of the router's configuration in the b
 
 Most updates take effect when you apply. A new kernel, kernel modules or boot image only run after a reboot. HeliOS compares what is booted with what is installed.
 
-- **Overview banner** (Overview only): when a reboot is waiting, a blue banner says "Reboot to finish an update", names the running and installed kernel, and shows either "It reboots by itself *Sun 04:00*" (if a reboot window is set) or "Everything else is already updated." Buttons: **Reboot now**, and **Schedule...** (only shown when no window is set; opens Advanced).
+- **Overview banner** (Overview only): when a reboot is waiting, a blue banner says "Reboot to finish an update", names the running and installed kernel, and shows either "It reboots by itself *Sun 04:00*" (if a reboot window is set) or "Everything else is already updated." Buttons: **Reboot now**, and **Schedule…** (shown when no window is set, opens Updates).
 - **Reboot now** asks for confirmation ("Everything on your network loses internet for a minute or two"). It is refused while an apply is running or waiting for confirmation.
 - **Notification**: once a day HeliOS checks, and sends one notification per new kernel ("Reboot needed") through [Notifications](Page-Notifications), if that service is on.
 - The schedule itself lives on System > Updates: see [Updates](Page-Updates), "Maintenance".
@@ -117,7 +117,7 @@ Short messages appear at the bottom: green for success (about 3.5 seconds), red 
 - `pkgs/photosphere/index.html`: header, tabs, section bar, Basic/Advanced switch, bottom tab bar, `#access` alert, `#pending` list.
 - `pkgs/cockpit-theme/` contains the signed-in shell patch and stylesheet. `modules/photosphere.nix` installs the Cockpit package and sidebar menu overrides.
 - `pkgs/photosphere/photosphere.js` uses Cockpit's `shell:style` browser preference and migrates the former `photosphere-theme` setting on first load.
-- `pkgs/photosphere/photosphere.js`: `api()` runs `helios-ctl` with Cockpit's superuser channel and shows the access notice.
+- `pkgs/photosphere/photosphere.js`: `api()` calls `helios-admin` first and falls back to Cockpit's superuser channel if the helper is unavailable.
 - `pkgs/photosphere/photosphere.js`: `refreshPending()`, discard and apply buttons (5 s poll).
 - `pkgs/photosphere/photosphere.js`: `openApplyModal()`, 1 s poll of `apply-status`.
 - `pkgs/photosphere/photosphere.js`: advanced mode (`photosphere-advanced`), `CHILD_PAGES`, `applyAdvanced()`, `syncTabMenu()`, `VIEWS`, `rerender()`.
