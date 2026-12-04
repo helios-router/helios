@@ -8,9 +8,10 @@
 #   that read the same here, in Python and in Nix.
 #
 # mode=track: ARGV[1] is seen.tsv, then this run's patterns ("tag\tcount\thash\tpattern",
-#   tag W for watch lines, M for the rest). Writes the updated table to `out` and prints
-#   what to do with each pattern:
+#   tag W for watch lines, X for muted ones, M for the rest). Writes the updated table to
+#   `out` and prints what to do with each pattern:
 #     new       first time (M): ask the model
+#     newx      first time (X): show the model, marked [muted]; never pushed or warmed up
 #     watching  first time (W), warm-up on: Aurora, and remember it
 #     flare     first time (W) with warm-up off, or already COUNT lines in this run
 #     escalate  warming up and came back enough: Flare (also prints window lines and runs, summary)
@@ -68,10 +69,14 @@ mode == "mute" {
 mode == "track" {
   tag = $1; c = $2 + 0; h = $3; p = $4
   if (h == "") next
-  if (!(h in first)) {
-    order[++rows] = h
+  # Muted before and not any more: as good as new (triage it, warm it up)
+  fresh = !(h in first) || (st[h] == "muted" && tag != "X")
+  if (fresh) {
+    if (!(h in first)) order[++rows] = h
     first[h] = now; ws[h] = now; wc[h] = c; wr[h] = 1; lc[h] = c; last[h] = now; pat[h] = p; sum[h] = ""
-    if (tag == "W") {
+    if (tag == "X") {
+      sev[h] = ""; st[h] = "muted"; print "newx", h, c, p
+    } else if (tag == "W") {
       sev[h] = "watch"
       if (warm && c < cthr) { st[h] = "warm"; print "watching", h, c, p }
       else { st[h] = "flare"; print "flare", h, c, p }
@@ -81,7 +86,12 @@ mode == "track" {
     next
   }
   last[h] = now; pat[h] = p
-  if (st[h] == "warm") {
+  if (tag == "X") {
+    # Muted now: a warm-up in progress stops, and nothing escalates
+    if (st[h] == "warm") st[h] = "muted"
+    lc[h] = c
+    print "known", h, c, p
+  } else if (st[h] == "warm") {
     if (now - ws[h] > win) { ws[h] = now; wc[h] = c; wr[h] = 1 } else { wc[h] += c; wr[h]++ }
     grew = (lc[h] > 0 && c >= growth * lc[h] && c >= 3)
     lc[h] = c

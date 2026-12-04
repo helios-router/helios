@@ -8,6 +8,12 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Changed
+- Mutes only quiet Flare (and Aurora, for an Ignore mute). Log AI's photon verdict
+  now lists what each check muted, by pattern and count, marked "(muted for Flare)",
+  instead of only "N lines muted". New muted warnings still go to the model, last and
+  marked `[muted]` (up to 20 a check), so its verdict and the shadow check see them.
+  It's told to leave them out of the alert, and they never cause a push. Muting a
+  warning that's warming up stops the warm-up; unmuting it starts it over.
 - Wiki: simpler guides for installing, configuring and updating a router, with
   Photosphere and Heliosphere details and technical references farther down.
 - Photosphere: the crowded System → Advanced page is split up. New pages under
