@@ -1,5 +1,5 @@
 {
-  "_comment": "What runs on a HeliOS router. Core services always run. Switchable services can be turned on/off in Photosphere (Advanced → Services); state.json \"services\" overrides the site.nix default. Turning one on downloads its software at the next apply; turning it off removes it at the next apply.",
+  "_comment": "What runs on a HeliOS router. Core services always run. Switchable services can be turned on/off in Photosphere (System → Services); state.json \"services\" overrides the site.nix default. Turning one on downloads its software at the next apply; turning it off removes it at the next apply.",
   "core": [
     {
       "id": "network",
@@ -97,12 +97,12 @@
       "group": "optional",
       "label": "Passkey sign-in",
       "size": "small",
-      "tab": "advanced",
+      "tab": "account",
       "units": [
         "authelia-helios",
         "caddy"
       ],
-      "desc": "Sign in to these pages with a passkey (built into your phone or computer, a password manager like Bitwarden, or a hardware key) on top of the admin password. Passkeys are the recommended second factor; a 6-digit code works as a fallback. Set it up in Advanced → Admin account once it's on."
+      "desc": "Sign in to these pages with a passkey (built into your phone or computer, a password manager like Bitwarden, or a hardware key) on top of the admin password. Passkeys are the recommended second factor; a 6-digit code works as a fallback. Set it up in System → Account & sign-in once it's on."
     },
     "logwatch": {
       "group": "optional",
@@ -112,7 +112,7 @@
         "logwatch.timer"
       ],
       "desc": "A local language model reads the system log and alerts you to what matters. You pick and download a model (0.6–9 GB) to suit the router; it pauses itself when the router is busy.",
-      "tab": "advanced"
+      "tab": "logai"
     }
   },
   "elsewhere": [

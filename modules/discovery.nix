@@ -2,7 +2,7 @@
 # AI log triage ("logwatch"): a local LLM reads journal warnings on a timer and
 # sends anything worrying as a notification (urgent → flare, notable → aurora).
 #
-# Settings: state.json "logwatch" (Photosphere → Advanced → AI log triage) over
+# Settings: state.json "logwatch" (Photosphere → System → Log AI) over
 # the defaults in pkgs/logwatch-models.json; site.nix's helios.logwatch.* sets
 # the backend/model when Photosphere leaves them on "site".
 #

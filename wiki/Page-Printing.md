@@ -4,9 +4,9 @@ An optional print server (CUPS) running in Podman on the router. It shares USB a
 
 ## If the print server is off
 
-The tab shows a "Print server" card with a **Turn on** button ("Optional extra, medium download. Also under Advanced, Services."). Turning it on is a pending change; the software is downloaded and started at the next Apply. Until then the card reads "Not started yet: it's turned on and starts when you apply the pending changes." Turning the service off later (on [Advanced](Page-Advanced)) removes it at the next apply.
+The tab shows a "Print server" card with a **Turn on** button ("Optional extra, medium download. Also under System → Services."). Turning it on is a pending change; the software is downloaded and started at the next Apply. Until then the card reads "Not started yet: it's turned on and starts when you apply the pending changes." Turning the service off later (on [Services](Page-Services)) removes it at the next apply.
 
-Whether it starts on is set in `site.nix` (`helios.printing.enable`); the Advanced switch overrides it.
+Whether it starts on is set in `site.nix` (`helios.printing.enable`); the switch on System > Services overrides it.
 
 ## Print server card
 

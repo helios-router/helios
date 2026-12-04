@@ -30,7 +30,7 @@ A Basic/Advanced switch sits at the right of the section bar, on tabs that have 
 | --- | --- |
 | Devices | [Hardware](Page-Hardware) |
 | Networks | [DNS & filtering](Page-Filtering) |
-| System | Printing (only if the Printing service is on), Advanced |
+| System | Printing (only if the Printing service is on), Services, Advanced |
 
 If you open an advanced section while Advanced is off, you get a card with a "Show advanced settings" button instead of the page.
 
@@ -67,7 +67,7 @@ Shown only when an update is installed but the router is still running the old k
 | Control | What it does |
 | --- | --- |
 | Reboot now | Asks for confirmation, then reboots the router (`helios-ctl reboot`). Every network loses internet for a minute or two. Refused while a change is being applied or waiting for confirmation. |
-| Schedule... | Shown only if no reboot window is set. Turns on Advanced mode and opens System -> Advanced, where the reboot window lives. |
+| Schedule... | Shown only if no reboot window is set. Opens System -> [Updates](Page-Updates), where the reboot window lives. |
 
 If a reboot window is set, the banner says when the router will reboot by itself.
 
@@ -80,6 +80,10 @@ Shown when WireGuard is on and some of its devices were set up before HeliOS gav
 3. **Last step: switch over.** **Apply now** opens the usual apply-and-confirm window, then you turn on the new connection on each device and delete the old one. **Apply later** leaves it in the pending bar.
 
 Nothing changes on the router until Apply, so devices keep working the old way during the wizard. Don't run it over one of the connections being upgraded: after Apply the page can't reach the router to confirm, and the change rolls back by itself. Skipped devices keep the banner up until they're done.
+
+### Updates card
+
+The running HeliOS version, when it was last checked, and whether an update is available. **Check for updates** and **Install update** work as on [Updates](Page-Updates), including the two-minute confirm-or-rollback window; **What's new** links there. Hidden on routers not set up from the HeliOS flake.
 
 ### DNS upstream warning
 

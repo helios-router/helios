@@ -7,6 +7,15 @@ track `main` through the flake, and the commit hash is the version.
 
 ## [Unreleased]
 
+### Changed
+- Photosphere: the crowded System → Advanced page is split up. New pages under
+  System: **Updates** (with the reboot window) and **Account & sign-in**, both
+  without Advanced mode; **Log AI**, next to Mutes; and **Services** (with
+  Containers), in Advanced mode. Drivers and the security scan moved to Hardware
+  & drivers. Advanced keeps the system details and tool links.
+- Photosphere: Overview has an **Updates** card: running version, whether an
+  update is available, and Check and Install.
+
 ### Security
 - Remote access: new WireGuard peers get a preshared key, in their config and
   QR code. WireGuard mixes it into the handshake, so traffic recorded today
@@ -213,6 +222,9 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Photosphere's Apply and Update dialogs omit the expected Git dirty-tree
+  warning while testing changes when only `state.json` or `flake.lock`,
+  respectively, has changed. Other warnings and the raw build log are available.
 - Log AI: a model answer that isn't JSON no longer stops the check (it read as "no
   alert" before reaching the summary, then the run failed).
 - Photosphere no longer makes Cockpit show its red "Oops" when a request fails.
