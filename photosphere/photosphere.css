@@ -62,6 +62,7 @@ h2 { font-size: 16px; }
 h3 { font-size: 14px; font-weight: 600; }
 .muted { color: var(--text-2); }
 .mono { font-family: var(--mono); font-size: 13px; }
+.ipv6 { overflow-wrap: anywhere; }
 .num { font-variant-numeric: tabular-nums; }
 .small { font-size: 12px; }
 [hidden] { display: none !important; }
