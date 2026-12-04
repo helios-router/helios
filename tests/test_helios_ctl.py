@@ -2433,7 +2433,7 @@ class HeliosCtl(unittest.TestCase):
         self.helios("apply-start")
         self.wait_apply("confirm")
         self.helios("confirm")
-        self.assertTrue({old, r["serial"]} <= crl())
+        self.assertLessEqual({old, r["serial"]}, crl())
         self.assertNotIn(r2["serial"], crl())
         # OpenVPN off: nothing is exposed, so nothing to upgrade
         st = load_json(os.path.join(self.cfg, "state.json"))
