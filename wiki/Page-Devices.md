@@ -43,7 +43,7 @@ The banner's matching is by MAC address, so it covers IPv4 and IPv6.
 | --- | --- |
 | Network chips | **All** or one network. Each chip shows how many devices are on it. A device is counted on the network of its current lease if it has one, otherwise on its configured network. |
 | New only | Shows only unnamed devices. |
-| Search | Matches name, DHCP hostname, current IP, fixed IP, MAC, notes and maker ("private wi-fi" finds randomised addresses). |
+| Search | Matches name, DHCP hostname, current IP, IPv6 addresses, fixed IP, MAC, notes and maker ("private wi-fi" finds randomised addresses). |
 
 The footer shows "N of M devices - K online". Your filter settings are remembered until you reload the page.
 
@@ -54,7 +54,7 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 | Pause button | Only on named devices whose network has internet access. A green play icon means the device has internet; a red pause icon means it is paused. Clicking toggles it immediately (see Pause below). |
 | Device | A status dot (green online, grey offline, red paused), the name, badges, and a second line with the notes (or the DHCP hostname), the maker, and the MAC address under that. Unnamed devices show their hostname in italics (or the maker, if the device sent no hostname) and "Not named yet". See [Who made it](#who-made-it). |
 | Network | The network pill. If a named device is currently leasing on a different network than the one you reserved for it, a line "reserved on <network>" shows in amber. |
-| Address | The current IP. Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
+| Address | The current IPv4 address, then any IPv6 addresses the router has seen the device use (global first, then link-local; two are shown and the rest fold into "+N more IPv6"). Below it: "fixed" if the current IP is the reserved one, "fixed 10.x.x.x" if the reservation differs, or "DHCP" for unnamed devices. |
 | DNS Profile | The effective profile and whether it comes from the network or a device override. |
 | Firewall groups | The names of all firewall groups assigned to the device. |
 | Seen | "Now" if online, otherwise how long ago the lease started, or a dash. |
