@@ -394,7 +394,7 @@
   let heliosphereOn = true;
   let dnsUpstreamDown = false;   // browser test: __solMock.setDnsUpstreamDown(true)
   let remote = { ingress: { tailscale: { enabled: true, exitNode: true, hostname: "heliosphere", lan: [] },
-      wireguard: { enabled: true, port: 51820, lan: [], tunnel: "full", keepalive: 25, mtu: null, peers: [{ name: "phone-1", publicKey: "mockPubKeyPhone1AAAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.2" }, { name: "laptop-1", publicKey: "mockPubKeyLaptop1AAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.3" }] },
+      wireguard: { enabled: true, port: 51820, lan: [], tunnel: "full", keepalive: 25, mtu: null, peers: [{ name: "phone-1", publicKey: "mockPubKeyPhone1AAAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.2", psk: true }, { name: "laptop-1", publicKey: "mockPubKeyLaptop1AAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.3" }] },
       openvpn: { enabled: false, port: 1194, proto: "udp", clients: [], lan: [] },
       proxy: { enabled: false, socksPort: 1080, httpPort: 3128, networks: [], users: [] } },
     egress: { mode: "direct", killswitch: true, proxy: { type: "socks5", host: "proxy.example.net", port: 1080 } } };
@@ -688,6 +688,10 @@
         if (i < 0) return { ok: false, error: `no device '${rest[0]}'` };
         hardware.splice(i, 1); return { ok: true, dirty: true };
       }
+      case "key-upgrades": {
+        const wg = remote.ingress.wireguard, old = wg.peers.filter(p => !p.psk).map(p => ({ name: p.name, ip: p.ip }));
+        return { ok: true, items: wg.enabled && old.length ? [{ id: "wireguard-psk", peers: old }] : [] };
+      }
       case "remote": {
         const i = remote.ingress, t = T();
         return { ok: true, enabled: heliosphereOn && svcOn("remote", svcOver0), publicHost: "vpn.example.net", settings: JSON.parse(JSON.stringify(remote)), dirty: changes().length > 0,
@@ -711,16 +715,16 @@
         let n = 2; while (wg.peers.some(p => p.ip === `10.61.0.${n}`)) n++;
         if (n > 254) return { ok: false, error: "no free addresses left" };
         const ip = `10.61.0.${n}`;
-        wg.peers.push({ name, publicKey: rnd(43) + "=", ip });
-        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${ip}/32\nDNS = 10.60.0.1\n\n[Peer]\nPublicKey = ${serverKey}\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n`.replace(/\\n/g, "\n");
+        wg.peers.push({ name, publicKey: rnd(43) + "=", ip, psk: true });
+        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${ip}/32\nDNS = 10.60.0.1\n\n[Peer]\nPublicKey = ${serverKey}\nPresharedKey = ${rnd(43)}=\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n`.replace(/\\n/g, "\n");
         return { ok: true, config, qrSvg: fakeQr(config), dirty: true };
       }
       case "remote-wg-renew": {
         const wg = remote.ingress.wireguard, p_ = wg.peers.find(x => x.name === rest[0]);
         if (!p_) return { ok: false, error: `no WireGuard peer '${rest[0]}'` };
-        p_.publicKey = rnd(43) + "=";
+        p_.publicKey = rnd(43) + "="; p_.psk = true;
         const allowed = wg.tunnel === "split" ? [...wg.lan.map(n => (networks.find(x => x.name === n) || {}).prefix + ".0/24"), "10.60.0.1/32"].join(", ") : "0.0.0.0/0";
-        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${p_.ip}/32\nDNS = 10.60.0.1\n${wg.mtu ? `MTU = ${wg.mtu}\n` : ""}\n[Peer]\nPublicKey = ${serverKey}\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = ${allowed}\n${wg.keepalive ? `PersistentKeepalive = ${wg.keepalive}\n` : ""}`;
+        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${p_.ip}/32\nDNS = 10.60.0.1\n${wg.mtu ? `MTU = ${wg.mtu}\n` : ""}\n[Peer]\nPublicKey = ${serverKey}\nPresharedKey = ${rnd(43)}=\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = ${allowed}\n${wg.keepalive ? `PersistentKeepalive = ${wg.keepalive}\n` : ""}`;
         return { ok: true, name: p_.name, ip: p_.ip, config, qrSvg: fakeQr(config), dirty: true };
       }
       case "remote-wg-rotate": case "remote-wg-import": {
