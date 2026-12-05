@@ -867,7 +867,12 @@ async function run(engine, size) {
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(`pageerror: ${e.message}`));
-  page.on("console", m => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
+  // WebKit under Cockpit's policy logs "Refused to apply a stylesheet" for a style Playwright
+  // itself injects (once per page). Photosphere adds no stylesheets; its own inline-style
+  // violations would read "Refused to apply inline style", and Firefox and Chromium run
+  // under the same policy and still fail on any of those.
+  const playwrightNoise = t => engine === "webkit" && t.startsWith("Refused to apply a stylesheet because its hash");
+  page.on("console", m => { if (m.type() === "error" && !playwrightNoise(m.text())) errors.push(`console: ${m.text()}`); });
   const res = { engine, size, problems: [], pages: 0 };
   const fail = msg => res.problems.push(msg);
 
