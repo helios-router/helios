@@ -268,12 +268,24 @@ async function checkRebootNotice(page) {
 // Each moved card is on its new page and gone from Advanced
 async function checkMovedCards(page) {
   const places = { updates: ["HeliOS updates", "Maintenance"], account: ["Admin account", "Passkey sign-in"],
-    services: ["Services", "Podman"], hardware: ["Drivers", "Security scan"], advanced: ["System"] };
+    services: ["Services", "Podman"], hardware: ["Drivers", "Security scan"], advanced: ["System", "Time zone"] };
   for (const [tab, titles] of Object.entries(places)) {
     await page.goto(`${url}#${tab}`);
     for (const name of titles) await page.locator("#view").getByRole("heading", { name, exact: true }).waitFor();
   }
-  if (await page.locator("#view > div .card").count() !== 1) throw new Error("Advanced has more than the System card");
+  if (await page.locator("#view > div .card").count() !== 2) throw new Error("Advanced has more than the System and Time zone cards");
+  // The time zone: one tap to use this device's; it shows as a pending change
+  const tz = page.locator("#view .card").filter({ has: page.getByRole("heading", { name: "Time zone", exact: true }) });
+  const useMine = tz.getByRole("button", { name: /^Use this device's time zone/ });
+  if (await useMine.count()) await useMine.click();
+  else {   // this browser is on UTC itself (CI): type one
+    await tz.locator("summary").click();
+    await tz.getByLabel("Time zone", { exact: true }).fill("America/Chicago");
+    await tz.getByRole("button", { name: "Set", exact: true }).click();
+  }
+  await page.getByText(/Time zone set to/).first().waitFor();
+  await tz.getByRole("button", { name: "Back to UTC", exact: true }).click();
+  await page.getByText("Time zone back to the default", { exact: false }).first().waitFor();
   // Log AI: off offers to turn it on, on shows the settings
   await page.goto(url + "#logai");
   await page.locator("#view").getByRole("heading", { name: "AI log triage", exact: true }).waitFor();
