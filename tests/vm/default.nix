@@ -1,6 +1,7 @@
 # NixOS VM tests: nix build path:.#vmTests.<name> -L
 { self, pkgs, installerArgs }:
 {
+  asuswrt = pkgs.testers.runNixOSTest ./asuswrt.nix;
   router = pkgs.testers.runNixOSTest (import ./router.nix { inherit self; });
   hardening = pkgs.testers.runNixOSTest (import ./hardening.nix { inherit self; });
   passkey = pkgs.testers.runNixOSTest (import ./passkey.nix { inherit self; });

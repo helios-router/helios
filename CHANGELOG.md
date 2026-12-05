@@ -8,6 +8,7 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- Hardware: manual AP checklists support hidden SSIDs. Experimental Asuswrt 388 read-only discovery and offline preview (no live AP changes).
 - Firewall: reusable **Address objects** and explicit LAN/WAN IP/CIDR selectors for
   IPv4 and IPv6, including mixed-family bulk entry. Ordered device-to-WAN rules
   can allow approved VPN endpoints and block everything else without changing LAN

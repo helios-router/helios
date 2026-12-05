@@ -1982,6 +1982,7 @@ function editManual(d, hw, reload) {
   const drawSsids = () => ssidBody.replaceChildren(...model.ssids.map((s, i) => h("tr", {},
     h("td", {}, h("input", { type: "text", value: s.ssid, placeholder: "Wi-Fi name", autocomplete: "off", oninput: ev => { s.ssid = ev.target.value; } })),
     h("td", {}, hwNetSelect(s.network, v => { s.network = v; })),
+    h("td", {}, h("input", { type: "checkbox", checked: !!s.hidden, "aria-label": "Hide SSID", onchange: ev => { s.hidden = ev.target.checked; } })),
     h("td", { class: "actions" }, h("button", { class: "btn btn-plain btn-sm", title: "Remove SSID", onclick: () => { model.ssids.splice(i, 1); drawSsids(); } }, "✕")))));
   drawPorts(); drawSsids();
   const nextPort = () => { const nums = model.ports.map(p => Number(p.port)).filter(Number.isFinite); return String((nums.length ? Math.max(...nums) : 0) + 1); };
@@ -1996,7 +1997,7 @@ function editManual(d, hw, reload) {
       h("button", { class: "btn btn-secondary btn-sm", style: "margin-top:8px", onclick: () => { model.ports.push({ port: nextPort(), mode: "access", network: (NETWORKS[0] || {}).name }); drawPorts(); } }, "Add port"),
       h("span", { class: "help", style: "display:block;color:var(--text-2);font-size:12px;margin-top:4px" }, "Describe how each port should be set up; the checklist is generated from this.")),
     kind === "ap" ? h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Wi-Fi networks (SSIDs)"),
-      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "SSID"), h("th", {}, "Network"), h("th", {}, ""))), ssidBody),
+      h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "SSID"), h("th", {}, "Network"), h("th", {}, "Hidden"), h("th", {}, ""))), ssidBody),
       h("button", { class: "btn btn-secondary btn-sm", style: "margin-top:8px", onclick: () => { model.ssids.push({ ssid: "", network: (NETWORKS[0] || {}).name }); drawSsids(); } }, "Add SSID")) : null,
   ];
   const title = `${isNew ? "Add" : "Edit"} ${kind === "ap" ? "access point" : "switch"}`;
@@ -2005,7 +2006,7 @@ function editManual(d, hw, reload) {
       err.hidden = true;
       const payload = { ...(isNew ? {} : d), ...(d.mac ? { mac: d.mac } : {}), id: model.id || hwSlug(model.label), kind, driver: "manual", label: model.label.trim() || model.id, notes: model.notes,
         ports: model.ports.map(p => hwCleanPort(p)) };
-      if (kind === "ap") payload.ssids = model.ssids.filter(s => s.ssid.trim()).map(s => ({ ssid: s.ssid.trim(), network: s.network }));
+      if (kind === "ap") payload.ssids = model.ssids.filter(s => s.ssid.trim()).map(s => ({ ssid: s.ssid.trim(), network: s.network, ...(s.hidden !== undefined ? { hidden: s.hidden } : {}) }));
       if (model.from && model.from !== payload.id) payload.from = model.from;
       api("hardware-set", JSON.stringify(payload)).then(() => { close(); return hwSaved(`${payload.label} saved`, reload); }).catch(e => hwShowErr(err, e));
     } }, isNew ? `Add ${kind === "ap" ? "access point" : "switch"}` : "Save"),

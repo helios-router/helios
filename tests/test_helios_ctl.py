@@ -2101,6 +2101,14 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual((ports[1]["networks"], ports[1]["wan"]), (["family", "iot"], False))
         self.assertEqual(r["device"]["driver"], "local-ports")
 
+    def test_hidden_ssid_checklist(self):
+        ap = {"id": "living-ap", "kind": "ap", "ssids": [
+            {"ssid": "Things", "network": "iot", "hidden": True}]}
+        self.assertTrue(self.helios("hardware-set", json.dumps(ap))["device"]["ssids"][0]["hidden"])
+        self.assertIn("hide the SSID", self.helios("hardware")["checklists"]["living-ap"][0])
+        ap["ssids"][0]["hidden"] = "yes"
+        self.assertIn("hidden", self.helios("hardware-set", json.dumps(ap), ok=False)["error"])
+
     def test_hardware_edit_rename_remove_and_checklists(self):
         sw = {"id": "main-switch", "kind": "switch", "label": "Main switch", "ports": [
             {"port": "1", "mode": "trunk", "networks": "all", "wan": True, "note": "to router"},
