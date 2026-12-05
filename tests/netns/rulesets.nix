@@ -51,8 +51,30 @@ let
     service = forward.service // { entries = [ { proto = "tcp"; ports = "17451"; } ]; };
   };
   forwardSite = f: upnp: (site template.networks devices) // { portForwards = [ f ]; inherit upnp; };
+  addressObject = entries: { id = "approved"; name = "Approved endpoints"; inherit entries; };
+  approved = scope: { type = "addressObject"; ids = [ "approved" ]; inherit scope; };
+  vpnAllow = allowRange // {
+    source = { type = "device"; ids = [ "02:00:00:00:00:20" ]; };
+    destination = approved "wan";
+    service = { type = "custom"; entries = [ { proto = "udp"; ports = "51820"; } ]; };
+  };
+  vpnBlock = vpnAllow // { id = "block-wan"; name = "Block WAN"; action = "block";
+    destination = { type = "wan"; ids = []; }; service = { type = "any"; }; };
+  addressPolicy = entries: rules: let base = policy template.networks rules; in base // {
+    firewall = base.firewall // { addresses = [ (addressObject entries) ]; };
+  };
+  restrictedForward = entries: (forwardSite (forward // {
+    source = { type = "addressObject"; ids = [ "approved" ]; };
+  }) { enabled = true; }) // { firewall.addresses = [ (addressObject entries) ]; };
   variants = {
     base = site template.networks devices;
+    vpn-allowlist = addressPolicy [ "203.0.113.10" "2001:db8:ff::10" ] [ vpnAllow vpnBlock ];
+    vpn-removed = addressPolicy [ "203.0.113.11" "2001:db8:ff::11" ] [ vpnAllow vpnBlock ];
+    vpn-block-first = addressPolicy [ "203.0.113.10" "2001:db8:ff::10" ] [ vpnBlock vpnAllow ];
+    address-source-block = addressPolicy [ "10.20.0.100" "fd20::100" ] [
+      (blockRange // { source = approved "trusted"; destination = selector "family"; }) ];
+    forward-restricted = restrictedForward [ "192.0.2.1" "2001:db8::/64" ];
+    forward-source-removed = restrictedForward [ "192.0.2.2" ];
     # family may open connections to iot (iot may not open them to family)
     family-reaches-iot = site (access "family" { reach = [ "iot" ]; }) devices;
     # ...and the family tablet forgotten: unnamed, so quarantined on family
@@ -106,9 +128,15 @@ let
   mgmtRejected = !(builtins.tryEval (builtins.stringLength (ruleset targetMgmt))).success;
   dhcpRejected = !(builtins.tryEval (builtins.stringLength
     (ruleset (forwardSite (forward // { externalPort = 68; }) { enabled = false; })))).success;
+  invalidAddressRejected = !(builtins.tryEval (builtins.stringLength
+    (ruleset (addressPolicy [ "192.0.2.1; accept" ] [ vpnAllow ])))).success;
+  missingAddressRejected = !(builtins.tryEval (builtins.stringLength
+    (ruleset (policy template.networks [ vpnAllow ])))).success;
   upnpConfig = (configuration variants.manual-forward-with-upnp).services.miniupnpd.appendConfig;
   reserveBeforeAllow = builtins.match ".*deny 17450 0.0.0.0/0 0-65535.*allow 1024-65535.*" upnpConfig != null;
 in
+assert lib.assertMsg invalidAddressRejected "invalid addresses must be rejected";
+assert lib.assertMsg missingAddressRejected "missing address objects must be rejected";
 assert lib.assertMsg mgmtRejected "manual forwards must reject management targets";
 assert lib.assertMsg dhcpRejected "manual forwards must reject the WAN DHCP client port";
 assert lib.assertMsg reserveBeforeAllow "manual forward ports must be denied before any UPnP allows";

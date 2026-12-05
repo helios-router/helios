@@ -4,6 +4,8 @@
 
 let
   policy = state.firewall or { };
+  A = import ./firewall-addresses.nix { inherit lib state; };
+  isAddress = e: lib.elem (e.type or null) [ "address" "addressObject" ];
   catalog = lib.importJSON ../pkgs/firewall-catalog.json;
   rules = policy.rules or [ ];
   services = catalog.services ++ (policy.services or [ ]);
@@ -52,7 +54,9 @@ let
         else if kind == "device" then map macOf devices
         else groupIds;
     in
-      if kind == "any" || (destination && lib.elem kind [ "wan" "router" ]) then keys == [ ]
+      if isAddress endpoint then A.validSelector endpoint && lib.elem (endpoint.scope or null)
+        ([ "*" ] ++ names ++ lib.optional destination "wan")
+      else if kind == "any" || (destination && lib.elem kind [ "wan" "router" ]) then keys == [ ]
       else lib.elem kind [ "network" "device" "group" ] && keys != [ ]
         && builtins.all (key: lib.elem key referenced) keys
         && (kind == "network" || builtins.all (d: safeReservation d
@@ -80,11 +84,19 @@ let
     && builtins.isList rules && lib.length rules <= 128 && builtins.all safeRule rules && unique (ids rules);
 
   # An empty list means no path; an empty string matches both address families.
-  # Device allows retain their existing IPv4 scope; source blocks additionally
+  # Existing device allows retain their IPv4 scope; explicit address destinations
+  # also allow IPv6 by ingress MAC. Source blocks additionally
   # match IPv6 by ingress MAC, regardless of SLAAC address or delegated prefix.
-  endpointMatches = direction: iface: action: endpoint:
+  endpointMatches = direction: iface: action: other: endpoint:
     if iface == "__router" then lib.optional (endpoint.type == "router") ""
     else if endpoint.type == "router" then [ ]
+    else if isAddress endpoint then
+      let scope = endpoint.scope; xs = A.entries endpoint;
+      in lib.optionals (scope == iface || (scope == "*" && lib.elem iface names))
+        (lib.concatMap (version:
+          let addresses = A.ofFamily version xs;
+          in lib.optional (addresses != []) "${if version == 4 then "ip" else "ip6"} ${direction} ${A.nftSet addresses}"
+        ) [4 6])
     else if endpoint.type == "any" then lib.optional (lib.elem iface names) ""
     else if endpoint.type == "wan" then lib.optional (iface == "wan") ""
     else if endpoint.type == "network" then lib.optional (lib.elem iface endpoint.ids) ""
@@ -93,8 +105,10 @@ let
       addresses = lib.sort builtins.lessThan (lib.unique (map (d: d.ip) selected));
       macs = lib.sort builtins.lessThan (lib.unique (map macOf selected));
     in lib.optional (addresses != [ ]) "ip ${direction} { ${lib.concatStringsSep ", " addresses} }"
-      ++ lib.optional (direction == "saddr" && action == "block" && macs != [ ] && I.byName.${iface}.ipv6 != null)
-        "meta nfproto ipv6 ether saddr { ${lib.concatStringsSep ", " macs} }";
+      ++ lib.optional (direction == "saddr" && (action == "block" || isAddress other) && macs != [ ] && (I.byName.${iface}.ipv6 != null || other.type == "wan" || (isAddress other && other.scope == "wan")))
+        "meta nfproto ipv6 ether saddr { ${lib.concatStringsSep ", " macs} }"
+      ++ lib.optional (direction == "saddr" && action == "block" && (other.type == "wan" || (isAddress other && other.scope == "wan")) && macs != [])
+        "meta nfproto ipv4 ether saddr { ${lib.concatStringsSep ", " macs} }";
 
   serviceMatches = router: service:
     if service.type == "any" then [ "" ]
@@ -103,19 +117,23 @@ let
       (if service.type == "custom" then service.entries else byService.${service.serviceId}.entries));
 
   onPath = iif: oif: rule:
-    let sources = endpointMatches "saddr" iif rule.action rule.source;
-        destinations = endpointMatches "daddr" oif rule.action rule.destination;
+    let sources = endpointMatches "saddr" iif rule.action rule.destination rule.source;
+        destinations = endpointMatches "daddr" oif rule.action rule.source rule.destination;
+        family = match: if lib.hasPrefix "ip " match || lib.hasPrefix "meta nfproto ipv4 " match then 4
+          else if lib.hasPrefix "ip6 " match || lib.hasPrefix "meta nfproto ipv6 " match then 6 else 0;
+        compatible = a: b: family a == 0 || family b == 0 || family a == family b;
     in lib.optionals rule.enabled (lib.concatMap (source: lib.concatMap (destination: map (service: {
       inherit (rule) action;
       logId = if rule.log or false then rule.id else null;
       match = lib.concatStringsSep " " (builtins.filter (part: part != "") [ source destination service ]);
-    }) (serviceMatches (oif == "__router") rule.service)) destinations) sources);
+    }) (serviceMatches (oif == "__router") rule.service)) (builtins.filter (compatible source) destinations)) sources);
   paths = lib.listToAttrs (map (iif: lib.nameValuePair iif (lib.listToAttrs (map (oif:
     lib.nameValuePair oif (lib.concatMap (onPath iif oif) rules)
   ) (names ++ [ "wan" "__router" ])))) names);
   count = lib.foldl' (total: matchesOnPath: total + lib.length matchesOnPath) 0
     (lib.concatMap builtins.attrValues (builtins.attrValues paths));
 in
+assert builtins.seq A true;
 assert lib.assertMsg validate "state.json firewall: invalid rule, service, group or endpoint (destination device/group blocks require IPv4-only networks; IPv6 destination identity is not reliable)";
 assert lib.assertMsg (count <= 4096) "state.json firewall: policy expands to more than 4096 packet matches";
 paths

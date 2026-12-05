@@ -92,3 +92,8 @@ Missing keys: `enabled` true, empty block lists. Ports are normalized (a one-por
 - `modules/voyager.nix:65-79`: `services.miniupnpd` (WAN interface, NAT-PMP and UPnP, `secure_mode=yes`, lease file, ACL lines).
 - `modules/heliopause.nix:129-130`: firewall accepts SSDP (UDP 1900), NAT-PMP (5351) and the control port (TCP 5000) from UPnP networks; `:161` accepts forwarded ports opened by UPnP.
 - `modules/options.nix:282`: "UPnP" entry in the status service list.
+
+
+### Restrict incoming sources
+
+In the manual forward editor, choose **Allowed WAN source**: Any WAN source (default), IP addresses or CIDRs (one per line), or a saved Address object. Only approved sources can reach the forwarded IPv4 port. Mixed-family objects use their IPv4 entries; IPv6-only objects are rejected. No IPv6 NAT is created. The public port remains reserved against UPnP/NAT-PMP, and editing an object revokes existing connections from removed sources when applied.

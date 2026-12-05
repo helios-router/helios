@@ -245,6 +245,48 @@ class HeliosCtl(unittest.TestCase):
             "operation": operation, "revision": revision, **fields,
         }), ok=ok)
 
+    def test_address_objects_and_scoped_rules(self):
+        saved = self.firewall_edit("save-address", address={"name": "VPN endpoints", "description": "Rotating",
+            "entries": "203.0.113.10\n203.0.113.10/32\n2001:DB8::1\n198.51.100.7/24"})
+        key = saved["id"]
+        self.assertEqual(saved["policy"]["addresses"][0]["entries"],
+                         ["198.51.100.0/24", "203.0.113.10", "2001:db8::1"])
+        for invalid in ("999.1.1.1", "::1/129", "192.0.2.1/33", "fe80::1%eth0", "192.0.2.1; accept"):
+            self.assertIn("IP address", self.firewall_edit("save-address", ok=False,
+                address={"name": "Invalid", "entries": [invalid]})["error"])
+        rule = {"name": "VPN only", "enabled": True, "action": "allow",
+                "source": {"type": "device", "ids": ["11:22:33:44:55:66"]},
+                "destination": {"type": "addressObject", "ids": [key], "scope": "wan"},
+                "service": {"type": "custom", "entries": [{"proto": "udp", "ports": "51820"}]}}
+        self.assertEqual(self.firewall_edit("save-rule", rule=rule)["policy"]["rules"][0]["destination"], rule["destination"])
+        self.assertIn("VPN only", self.firewall_edit("delete-address", id=key, ok=False)["error"])
+        for bad in ({**rule["destination"], "ids": ["unknown"]}, {**rule["destination"], "scope": "mgmt"}):
+            self.assertFalse(self.firewall_edit("save-rule", rule={**rule, "destination": bad}, ok=False)["ok"])
+        self.firewall_edit("save-rule", rule={**rule, "name": "IP source",
+            "source": {"type": "address", "ids": [], "entries": ["10.20.0.10/32", "2001:db8::/64"], "scope": "trusted"},
+            "destination": {"type": "wan", "ids": []}})
+        self.assertIn("Add address object VPN endpoints", self.helios("pending")["changes"])
+
+    def test_address_object_forward_restriction(self):
+        key = self.firewall_edit("save-address", address={"name": "Approved", "entries": ["192.0.2.0/24", "2001:db8::/64"]})["id"]
+        forward = {"name": "Restricted HTTPS", "device": "11:22:33:44:55:66", "confirmAdmin": True,
+                   "enabled": True, "externalPort": 443,
+                   "source": {"type": "addressObject", "ids": [key]},
+                   "service": {"type": "custom", "entries": [{"proto": "tcp", "ports": "8443"}]}}
+        def save(f, ok=True):
+            return self.helios("port-forward-set", json.dumps({"operation": "save", "forward": f,
+                "revision": self.helios("port-forwards")["revision"]}), ok=ok)
+        self.assertIn("IPv4", save({**forward, "source": {"type": "address", "ids": [], "entries": ["::1"]}}, ok=False)["error"])
+        result = save(forward)["forwards"][0]
+        self.assertEqual(result["mappings"][0]["sourceEntries"], ["192.0.2.0/24"])
+        self.assertIn("Restricted HTTPS", self.firewall_edit("delete-address", id=key, ok=False)["error"])
+        self.assertIn("IPv4", self.firewall_edit("save-address", address={"id": key, "name": "Approved",
+            "entries": ["2001:db8::/64"]}, ok=False)["error"])
+        self.firewall_edit("save-address", address={"id": key, "name": "Approved", "entries": ["192.0.2.2"]})
+        self.assertEqual(self.helios("port-forwards")["forwards"][0]["mappings"][0]["sourceEntries"], ["192.0.2.2"])
+        self.assertNotIn("source", save({**forward, "id": result["id"], "source": None})["forwards"][0])
+        self.firewall_edit("delete-address", id=key)
+
     def test_firewall_rules_cannot_open_the_management_network(self):
         # The admin layer stays outside the rule engine (modules/firewall-policy.nix
         # builds rules from non-mgmt networks only): no rule may name mgmt or its devices

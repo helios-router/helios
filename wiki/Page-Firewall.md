@@ -41,6 +41,14 @@ Assign groups in the device editor, then select a group in a rule's **From** or 
 
 For example, add two tablets to **Kids** and create one rule allowing **Kids** to reach your media server on **Jellyfin / Emby**. After you apply, that rule covers both tablets and any other device you later add to **Kids**.
 
+## Address objects and IP selectors
+
+Use **Address objects → Add** to save a named list of IPv4/IPv6 addresses or CIDRs. Paste one per line; entries are normalized, deduplicated and overlapping ranges combined. Edit, clone or delete objects here. Referenced objects cannot be deleted until their rules and manual forwards are updated (including disabled entries). Changes are staged until Apply.
+
+In From or To, select **IP addresses or CIDRs** for a one-off list or **Saved address object** to reuse a list. Choose its interface scope explicitly: a particular LAN, **Any LAN** (excludes management), or **WAN** for destinations. WAN is not a source for ordinary custom rules; incoming WAN restrictions belong in manual port forwards. Address selectors match packet addresses, not device identity.
+
+For a client-managed VPN kill switch, create an address object with the current approved VPN endpoints. Add an Allow rule from the named device to the object scoped to WAN, specifying the VPN's UDP port. Below it add a Block rule from the same device to WAN, any port. Put both before any broader Allow that would match the device's WAN traffic. An explicit address destination allows a device source's IPv6 traffic by ingress MAC, while the closing WAN block covers both families. LAN paths are unchanged; packets on the same LAN are not filtered. Enable Direct DNS protection separately to stop pre-DNAT DNS redirection. Keep your endpoint list current; an unlisted endpoint will fail closed. This is an IP/port allowlist, not authentication of VPN traffic or a defense against MAC spoofing.
+
 ## UPnP & Port Forwarding
 
 This section has separate cards for saved manual forwards and automatic UPnP leases. Basic shows a compact list. Advanced adds a forward table, lease details, and device and port blocking. From a reserved device's editor, choose **Port forwards** to filter the manual list to that device. [UPnP & Port Forwarding](Page-UPnP)

@@ -106,7 +106,7 @@
   let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
   const firewallCatalog = (() => { const x = new XMLHttpRequest(); x.open("GET", "../firewall-catalog.json", false); x.send(); return JSON.parse(x.responseText); })();
   const selector = (type, id) => ({ type, ids: id ? [id] : [] });
-  let firewallDraft = { services: [], groups: [], portForwards: [], rules: [
+  let firewallDraft = { services: [], groups: [], addresses: [], portForwards: [], rules: [
     { id: "media-access", name: "Allow Jellyfin", action: "allow", enabled: true, log: false,
       source: selector("group", "tv"), destination: selector("device", devices[0].mac), service: { type: "serviceObject", serviceId: "jellyfin" } },
     { id: "iot-egress", name: "Block IoT egress", action: "block", enabled: true, log: false,
@@ -135,7 +135,7 @@
     return null;
   }
   function portForwardsView() {
-    return { ok: true, revision: firewallRevision, services: forwardServices(), devices: forwardDevices(), conflict: forwardConflict(),
+    return { ok: true, revision: firewallRevision, addresses: firewallDraft.addresses, services: forwardServices(), devices: forwardDevices(), conflict: forwardConflict(),
       forwards: firewallDraft.portForwards.map(f => ({ ...f, mappings: forwardMappings(f),
         pending: JSON.stringify(f) !== JSON.stringify(firewallActive.portForwards.find(a => a.id === f.id)) })) };
   }
@@ -154,6 +154,7 @@
       const item = { id, name: name.trim(), device, service, enabled };
       if (externalPort != null) item.externalPort = externalPort;
       if (confirmAdmin) item.confirmAdmin = true;
+      if (forward.source) item.source = structuredClone(forward.source);
       const mappings = forwardMappings(item);
       if (!mappings.length || mappings.some(m => !Number.isInteger(m.devicePort) || m.devicePort < 1 || m.devicePort > 65535))
         return fail("Choose individual device ports from 1 to 65535.");
@@ -180,17 +181,38 @@
     return portForwardsView();
   }
   function firewallView() {
-    return { revision: firewallRevision, groups: firewallGroups(), networks: networks.map(netView),
+    return { revision: firewallRevision, groups: firewallGroups(), addresses: firewallDraft.addresses,
+      appliedAddresses: firewallActive.addresses,
+      addressForwardReferences: Object.fromEntries(firewallDraft.addresses.map(o => [o.id, firewallDraft.portForwards.filter(f => f.source?.ids.includes(o.id)).map(f => f.name)])), networks: networks.map(netView),
       devices: devices.filter(d => d.ip).map(d => ({ mac: d.mac, name: d.name, vlan: d.vlan, groups: d.groups || [] })),
       rules: firewallDraft.rules, services: [...firewallCatalog.services, ...firewallDraft.services],
       appliedRules: firewallActive.rules, appliedServices: [...firewallCatalog.services, ...firewallActive.services] };
   }
-  function editFirewall({ revision, operation, rule, service, group, id, ids }) {
+  function editFirewall({ revision, operation, rule, service, group, address, id, ids }) {
     const fail = error => ({ ok: false, error });
     if (["running", "confirm"].includes(apply.state)) return fail("Finish applying changes before editing the firewall.");
     if (revision !== firewallRevision) return fail("Firewall settings changed. Reopen this page to reload the latest changes.");
-    const { rules, services, groups } = firewallDraft;
+    const { rules, services, groups, addresses } = firewallDraft;
     switch (operation) {
+      case "save-address": {
+        const name = address.name.trim(), entries = [...new Set(address.entries)];
+        if (!name || !entries.length || entries.some(e => !/^[0-9a-fA-F:.]+(?:\/\d{1,3})?$/.test(e)))
+          return fail("Invalid IP address or CIDR");
+        if (addresses.some(o => o.id !== address.id && o.name.toLowerCase() === name.toLowerCase()))
+          return fail("Address object names must be unique");
+        id = address.id || `address-${++firewallNextId}`;
+        const index = addresses.findIndex(o => o.id === id);
+        addresses.splice(index < 0 ? addresses.length : index, index < 0 ? 0 : 1,
+          { id, name, entries, description: address.description || "" });
+        break;
+      }
+      case "delete-address": {
+        const uses = rules.filter(r => [r.source, r.destination].some(e => e.type === "addressObject" && e.ids.includes(id)));
+        const forwards = firewallDraft.portForwards.filter(f => f.source?.type === "addressObject" && f.source.ids.includes(id));
+        if (uses.length || forwards.length) return fail("Remove address object references first: " + [...uses, ...forwards].map(r => r.name).join(", "));
+        firewallDraft.addresses = addresses.filter(o => o.id !== id);
+        break;
+      }
       case "save-rule": {
         const index = rules.findIndex(r => r.id === rule.id);
         if (rule.id && index < 0) return fail("This rule no longer exists.");
@@ -250,7 +272,7 @@
   }
   function firewallChanges() {
     const changes = [];
-    for (const [collection, label] of [["services", "app or port"], ["groups", "firewall group"], ["rules", "firewall rule"], ["portForwards", "port forward"]]) {
+    for (const [collection, label] of [["services", "app or port"], ["groups", "firewall group"], ["addresses", "address object"], ["rules", "firewall rule"], ["portForwards", "port forward"]]) {
       const before = new Map(firewallApplied[collection].map(item => [item.id, item]));
       for (const item of firewallDraft[collection]) {
         const old = before.get(item.id);
