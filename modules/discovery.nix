@@ -188,15 +188,21 @@ let
       # Keep the host cursor outside the container. A failed Podman start leaves
       # the batch available for the next timer run.
       next_cursor=$(mktemp "$STATE_DIR/cursor.XXXXXX")
-      trap 'rm -f "$next_cursor"' EXIT
+      # Outside the worker dir, which the container can write: mounted read-only
+      batch="$STATE_DIR/batch.json"
+      trap 'rm -f "$next_cursor" "$batch"' EXIT
       cp "$cursor" "$next_cursor"
       # Only pass new warning records, with no host journal mount.
       credentials=()
       if [[ -n "''${CREDENTIALS_DIRECTORY:-}" ]]; then
         credentials=(--volume "$CREDENTIALS_DIRECTORY:/credentials:ro" --env CREDENTIALS_DIRECTORY=/credentials)
       fi
-      journalctl -p warning --cursor-file="$next_cursor" -o json --no-pager |
-        podman run --rm --interactive --name helios-logwatch --replace --pull=never \
+      # A file, not a pipe into the container: conmon writes a container's stdin without
+      # blocking and drops what doesn't fit ("Failed to write container stdin")
+      rm -f "$batch"
+      (umask 077; journalctl -p warning --cursor-file="$next_cursor" -o json --no-pager > "$batch")
+      podman run --rm --name helios-logwatch --replace --pull=never \
+          --volume "$batch:/batch.json:ro" --env LOGWATCH_INPUT=/batch.json \
           --network=host --uts=host --cgroups=disabled --read-only --cap-drop=all \
           --security-opt=no-new-privileges \
           --env STATE_DIR=/work --env LLM_URL --env MUTES_FILE=/work/mutes.tsv --env SEVERE_FILE --env WATCH_FILE \
@@ -207,6 +213,7 @@ let
           --volume "$worker:/work" --volume "$SEVERE_FILE:$SEVERE_FILE:ro" \
           --volume "$WATCH_FILE:$WATCH_FILE:ro" "''${credentials[@]}" ${logwatchImage}
       mv "$next_cursor" "$cursor"
+      rm -f "$batch"
     '';
   };
 in

@@ -3,6 +3,7 @@
 #   MAX_LINES MUTE_URL WARMUP WARMUP_WINDOW WARMUP_COUNT WARMUP_RUNS WARMUP_GROWTH
 #   DAY HOUR MOD: the router's local date, hour and minute of the day (the container runs in UTC)
 # LOGWATCH_FILTER (pkgs/logwatch-filter.jq) and LOGWATCH_AWK (pkgs/logwatch.awk): discovery.nix sets them ahead of this text
+# stdin: the journal entries (-o json). LOGWATCH_INPUT: read them from this file instead.
 # Publish token: $CREDENTIALS_DIRECTORY/ntfy-token (systemd LoadCredential)
 # Writes how the run went to $STATE_DIR/last-run.json; `helios-ctl logwatch-report`
 # (ExecStopPost) turns that into the run's verdict on the admin-only Log AI topic.
@@ -23,6 +24,7 @@
 # pattern and hour, when it came back, the addresses in its lines. The daily summary
 # (helios-ctl logwatch-digest) works from that instead of a day of journal.
 
+[[ -n "${LOGWATCH_INPUT:-}" ]] && exec < "$LOGWATCH_INPUT"
 : "${WARMUP:=on}" "${WARMUP_WINDOW:=360}" "${WARMUP_COUNT:=5}" "${WARMUP_RUNS:=3}" "${WARMUP_GROWTH:=3}" "${MUTE_URL:=}"
 : "${SHADOW:=on}" "${MODEL_NAME:=unknown}"
 : "${DAY:=$(date +%F)}" "${HOUR:=$(date +%-H)}" "${MOD:=$(( $(date +%-H) * 60 + $(date +%-M) ))}"
