@@ -162,7 +162,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme
 function spawn(argv, opts, input) {
   const proc = cockpit.spawn(argv, opts);
   if (input !== undefined) proc.input(input);
-  return new Promise((resolve, reject) => proc.then(out => resolve(out), ex => reject(ex)));
+  return new Promise((resolve, reject) => proc.then(out => resolve(out), (ex, output) => reject(Object.assign({}, ex, { message: ex?.message, heliosOutput: output }))));
 }
 
 // Cockpit problems and signals that mean a router service went away under us
@@ -203,8 +203,13 @@ function apiInput(input, ...args) {
     }
     if (ex && (ex.problem === "access-denied" || ex.problem === "not-authorized")) $("#access").hidden = false;
     let msg = ex && (ex.message || ex.problem) || String(ex);
-    try { const j = JSON.parse(msg); if (j.error) msg = j.error; } catch (e) { /* not JSON */ }
-    throw Object.assign(new Error(msg), { problem: ex && ex.problem });
+    let details;
+    for (const candidate of [ex?.heliosOutput, msg]) {
+      try { const j = JSON.parse(candidate); if (j.error) { msg = j.error; details = j; break; } } catch (e) { /* not JSON */ }
+    }
+    if (!details && ex?.exit_status && (!msg || msg === "Unknown error"))
+      msg = `helios-ctl ${args[0]} exited with status ${ex.exit_status}. Check the router journal for details.`;
+    throw Object.assign(new Error(msg), { problem: ex && ex.problem, lease: details?.lease, confirm: details?.confirm });
   });
 }
 function systemctl(verb, unit) {
@@ -768,7 +773,7 @@ function viewDevices(root) {
       const mismatch = d.known && d.lease_vlan && d.lease_vlan !== d.vlan;
       const dnsNetwork = d.vlan || v;
       const tier = effectiveDeviceDnsTier(dns, dnsNetwork, d.dnsTier);
-      const dnsDetails = d.dnsTier ? "Device override" : "Inherited";
+      const dnsDetails = (d.dnsTier ? "Device override" : "Inherited") + (d.directDns === "block" ? " · Direct DNS blocked" : d.directDns === "block-encrypted" ? " · Direct DNS and DoT/DoQ blocked" : "");
       const groups = (d.groups || []).map(id => groupNames.get(id) || id);
       return h("tr", {},
         // Pause/resume: its own narrow column right before the name
@@ -870,6 +875,11 @@ function editDevice(d, all, reload, groups, dns) {
     model.dnsTier = event.target.value || null;
   } }, inheritTier, Object.entries(dns.tiers || {}).map(([id, tier]) => h("option", { value: id }, tier.label)));
   selectedTier.value = d.dnsTier ?? "";
+  const directDns = h("select", { "aria-label": "Direct DNS", onchange: event => { model.directDns = event.target.value; } },
+    h("option", { value: "inherit" }, "Use existing DNS policy"),
+    h("option", { value: "block" }, "Block direct DNS (53)"),
+    h("option", { value: "block-encrypted" }, "Block direct DNS and DoT/DoQ (53 and 853)"));
+  directDns.value = d.directDns || "inherit";
   function updateDnsTier() {
     if (!dns.deviceOverrides) return;
     inheritTier.textContent = `Inherit from network (${deviceDnsTierLabel(dns, effectiveDeviceDnsTier(dns, model.vlan))})`;
@@ -902,6 +912,8 @@ function editDevice(d, all, reload, groups, dns) {
       h("span", { class: "help" }, "Where the device connects (switch port or Wi-Fi network). Its fixed IP is reserved on this VLAN.")),
     dns.deviceOverrides ? h("label", { class: "field" }, h("span", {}, "DNS Profile"), selectedTier,
       h("span", { id: "device-dns-profile-help", class: "help" }, "Sets the resolver and filtering for this device.")) : null,
+    dns.directDns ? h("label", { class: "field" }, h("span", {}, "Direct DNS"), directDns,
+      h("span", { class: "help" }, "For devices with their own VPN. Blocks TCP and UDP before router DNS redirection, on IPv4 and IPv6. Local DNS (including home.arpa) may stop working. VPN transport on a blocked port will also be blocked. Does not block all DNS-over-HTTPS or traffic within the same LAN.")) : null,
     groupBox,
     h("label", { class: "field" }, h("span", {}, "Notes"), h("input", { type: "text", value: model.notes, placeholder: "Optional",
       oninput: ev => { model.notes = ev.target.value; } })),
