@@ -298,6 +298,12 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Photosphere: layout that depended on inline styles (widths, spacing, progress bars)
+  was dropped on the router, because Cockpit's page policy blocks style attributes.
+  The demo has no such policy, so it looked fine there. Styles are now set in a way the
+  policy allows, so text boxes such as Log AI's instructions are full width again, and
+  the browser tests run under Cockpit's policy. The Log AI custom model path now sits
+  below the model cards, at full width.
 - Log AI's daily summary was sent at 4 am: HeliOS never set a time zone, so the router
   ran on UTC and "10:00" and "08:00-22:00" were UTC. The summary is now never sent at
   night in the router's time (one written then goes out with the first check after
