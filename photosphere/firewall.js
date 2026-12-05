@@ -79,6 +79,40 @@ function firewallEntry(entry = { proto: "tcp", ports: "" }, single = false) {
   };
 }
 
+const addressTypes = ["address", "addressObject"];
+const addressLines = value => value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+function addressSummary(selector, objects) {
+  if (!selector) return "Any WAN source";
+  if (selector.type === "addressObject") return objects.find(o => o.id === selector.ids[0])?.name || "Unavailable address object";
+  const entries = selector.entries || [];
+  return entries.slice(0, 3).join(", ") + (entries.length > 3 ? ` +${entries.length - 3} more` : "");
+}
+function addressInputs(label, current, objects, networks, destination, onChange) {
+  const object = firewallSelect([["", "Choose an address object…"], ...objects.map(o => [o.id, o.name])],
+    current?.ids?.[0] || "", onChange);
+  const entries = h("textarea", { rows: 4, placeholder: "One IP address or CIDR per line", oninput: onChange });
+  entries.value = (current?.entries || []).join("\n");
+  const scope = firewallSelect([["", "Choose a scope…"], ["*", "Any LAN"], ...networks.map(n => [n.name, n.label]),
+    ...(destination ? [["wan", "WAN (internet)"]] : [])], current?.scope || "", onChange);
+  const objectField = firewallField(`${label} address object`, object);
+  const entriesField = firewallField(`${label} IP addresses or CIDRs`, entries);
+  const scopeField = firewallField(`${label} address scope`, scope);
+  const field = h("div", { class: "grid" }, objectField, entriesField, scopeField);
+  const draw = (type, scoped = true) => {
+    field.hidden = !addressTypes.includes(type);
+    objectField.hidden = type !== "addressObject";
+    entriesField.hidden = type !== "address";
+    scopeField.hidden = !scoped;
+  };
+  const value = (type, scoped = true) => {
+    if (!addressTypes.includes(type)) return null;
+    const result = type === "addressObject" ? (object.value ? { type, ids: [object.value] } : null)
+      : (addressLines(entries.value).length ? { type, ids: [], entries: addressLines(entries.value) } : null);
+    return result && (!scoped || scope.value) ? { ...result, ...(scoped ? { scope: scope.value } : {}) } : null;
+  };
+  return { field, object, draw, value };
+}
+
 function portForwardConflictDialog(message, lease, reload = rerender) {
   const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
   modal({ title: "UPnP lease holds a public port", body: [h("p", {}, message),
@@ -120,6 +154,11 @@ function viewPortForwards(root, advanced, encodedDevice) {
     const enabled = h("input", { type: "checkbox", checked: forward?.enabled ?? true });
     const confirmed = h("input", { type: "checkbox", checked: forward?.confirmAdmin });
     const adminCheck = h("label", { class: "switch" }, confirmed, "Confirm public access to this device on an admin network");
+    const restriction = firewallSelect([["", "Any WAN source"], ["address", "IP addresses or CIDRs"], ["addressObject", "Saved address object"]], forward?.source?.type || "");
+    const sourceFields = addressInputs("Source", forward?.source, data.addresses || [], [], false);
+    const updateRestriction = () => sourceFields.draw(restriction.value, false);
+    restriction.addEventListener("change", updateRestriction);
+    updateRestriction();
     const entries = [], rows = h("div", { class: "grid" });
     const custom = h("div", { class: "grid" }, rows, h("div", {}, firewallButton("Add port", () => addPort())));
     function addPort(value) {
@@ -149,6 +188,8 @@ function viewPortForwards(root, advanced, encodedDevice) {
       body: h("div", { class: "grid" }, error, firewallField("Name", name), firewallField("Device", device),
         firewallField("App or port", app), custom, firewallField("Public port (optional)", publicPort),
         h("div", { class: "muted small" }, "Leave blank to use the device ports. A custom public port needs a single device port."),
+        firewallField("Allowed WAN source", restriction), sourceFields.field,
+        h("p", { class: "muted small" }, "IPv4 forwarding uses only IPv4 entries from a mixed address object; IPv6-only restrictions are not supported."),
         adminCheck, h("label", { class: "switch" }, enabled, "Enabled")),
       foot: close => [firewallButton("Save port forward", async ev => {
         const button = ev.currentTarget;
@@ -158,8 +199,10 @@ function viewPortForwards(root, advanced, encodedDevice) {
           if (!publicPort.validity.valid) throw new Error("Enter a public port from 1 to 65535.");
           const service = app.value === "custom" ? { type: "custom", entries: entries.map(entry => entry.value()) }
             : { type: "serviceObject", serviceId: app.value };
+          const source = sourceFields.value(restriction.value, false);
+          if (restriction.value && !source) throw new Error("Choose an address object or enter allowed source IP addresses.");
           await change("save", { forward: { ...(forward?.id ? { id: forward.id } : {}), name: name.value, device: device.value,
-            service, enabled: enabled.checked, confirmAdmin: !adminCheck.hidden && confirmed.checked,
+            service, source, enabled: enabled.checked, confirmAdmin: !adminCheck.hidden && confirmed.checked,
             externalPort: publicPort.value === "" ? null : publicPort.valueAsNumber } });
           close();
         } catch (e) {
@@ -179,7 +222,7 @@ function viewPortForwards(root, advanced, encodedDevice) {
     const rows = items.map(f => {
       const target = data.devices.find(d => d.mac === f.device);
       const ports = f.mappings.map(m => `${m.publicPort}/${m.proto}${m.publicPort !== m.devicePort ? ` to ${m.devicePort}` : ""}`).join(", ");
-      const details = h("span", {}, f.enabled ? "Enabled" : "Disabled",
+      const details = h("span", {}, f.enabled ? "Enabled" : "Disabled", f.source ? h("div", { class: "muted small" }, "Source: " + addressSummary(f.source, data.addresses || [])) : null,
         f.pending ? h("span", { class: "muted small" }, " · Pending apply") : null);
       const actions = h("div", { class: "firewall-row-actions" },
         firewallButton("Edit", () => edit(f), { "aria-label": `Edit ${f.name}` }),
@@ -223,22 +266,39 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     return { type: key.slice(0, colon), ids: id ? [id] : [] };
   };
   const endpointLabel = endpoint => {
+    if (addressTypes.includes(endpoint.type))
+      return `${addressSummary(endpoint, data.addresses || [])} (${endpoint.scope === "wan" ? "WAN" : endpoint.scope === "*" ? "Any LAN" : data.networks.find(n => n.name === endpoint.scope)?.label || endpoint.scope})`;
     const labels = new Map([...endpointChoices(), ["wan:", "WAN"], ["router:", "Router"]]);
     return (endpoint.ids.length ? endpoint.ids : [""])
       .map(id => labels.get(`${endpoint.type}:${id}`) || "Unavailable").join(", ");
   };
   function ruleEndpoint(label, current, quick, destination) {
+    const address = addressInputs(label, current, data.addresses || [], data.networks, destination);
     if (quick) {
-      const select = firewallSelect([["", destination ? "Pick a destination…" : "Pick a source…"], ...endpointChoices(), ...(destination ? [["wan:", "WAN"], ["router:", "Router"]] : [])],
+      const select = firewallSelect([["", destination ? "Pick a destination…" : "Pick a source…"], ...endpointChoices(),
+        ["address:", "IP addresses or CIDRs"], ...(data.addresses || []).map(o => [`addressObject:${o.id}`, `Address object: ${o.name}`]),
+        ...(destination ? [["wan:", "WAN"], ["router:", "Router"]] : [])],
         current ? `${current.type}:${current.ids[0] || ""}` : "");
-      return { field: firewallField(label, select), input: select, value: () => select.value ? endpointValue(select.value) : null };
+      const load = () => {
+        const endpoint = endpointValue(select.value);
+        if (endpoint.type === "addressObject") address.object.value = endpoint.ids[0];
+        address.draw(endpoint.type);
+        // The quick picker already chose the saved object.
+        if (endpoint.type === "addressObject") address.object.closest(".firewall-field").hidden = true;
+      };
+      select.addEventListener("change", load);
+      load();
+      return { field: h("div", { class: "grid" }, firewallField(label, select), address.field), input: select,
+        value: () => { const endpoint = endpointValue(select.value); return !select.value ? null :
+          addressTypes.includes(endpoint.type) ? address.value(endpoint.type) : endpoint; } };
     }
-    const kinds = [["", "Pick a selector…"], ["any", "Any LAN"], ["device", "Devices"], ["network", "Networks"], ["group", "Groups"]];
+    const kinds = [["", "Pick a selector…"], ["any", "Any LAN"], ["device", "Devices"], ["network", "Networks"], ["group", "Groups"],
+      ["address", "IP addresses or CIDRs"], ["addressObject", "Saved address object"]];
     if (destination) kinds.push(["wan", "WAN"], ["router", "Router"]);
     const type = firewallSelect(kinds, current?.type || "");
     const ids = h("select", { multiple: true, size: 4 });
     const members = firewallField(`${label} members`, ids);
-    const field = h("div", { class: "firewall-field" }, firewallField(label, type), members);
+    const field = h("div", { class: "firewall-field" }, firewallField(label, type), members, address.field);
     const load = (selected = []) => {
       const prefix = type.value + ":";
       const choices = endpointChoices().filter(([key]) => key.startsWith(prefix) && key !== prefix);
@@ -247,14 +307,14 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
         return h("option", { value, selected: selected.includes(value) }, text);
       }));
       members.hidden = !["device", "network", "group"].includes(type.value);
+      address.draw(type.value);
     };
     type.addEventListener("change", () => load());
     load(current?.ids);
     return { field, input: type, value: () => {
+      if (addressTypes.includes(type.value)) return address.value(type.value);
       const selected = [...ids.selectedOptions].map(option => option.value);
-      return type.value && (members.hidden || selected.length)
-        ? { type: type.value, ids: selected }
-        : null;
+      return type.value && (members.hidden || selected.length) ? { type: type.value, ids: selected } : null;
     } };
   }
   const serviceLabel = service => {
@@ -404,7 +464,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
         preview.replaceChildren(quick ? `Pick who and what. New rules go in as rule ${data.rules.length + 1}; the first matching rule wins.` : "");
         return;
       }
-      const covers = (previous, selected) => (previous.type === selected.type && selected.ids.every(id => previous.ids.includes(id)))
+      const covers = (previous, selected) => addressTypes.includes(previous.type) || addressTypes.includes(selected.type) ? false : (previous.type === selected.type && selected.ids.every(id => previous.ids.includes(id)))
         || (previous.type === "any" && !["wan", "router"].includes(selected.type));
       const earlier = quick && data.rules.find(other => other.enabled &&
         covers(other.source, from) && covers(other.destination, to) &&
@@ -511,7 +571,10 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
   function rulePending(rule, index) {
     const applied = data.appliedRules.find(r => r.id === rule.id);
     const serviceId = rule.service.serviceId;
-    return firewallFingerprint(applied) !== firewallFingerprint(rule) || data.appliedRules.indexOf(applied) !== index ||
+    const changedAddress = [rule.source, rule.destination].some(e => e.type === "addressObject" &&
+      firewallFingerprint((data.addresses || []).find(o => o.id === e.ids[0])) !==
+      firewallFingerprint((data.appliedAddresses || []).find(o => o.id === e.ids[0])));
+    return changedAddress || firewallFingerprint(applied) !== firewallFingerprint(rule) || data.appliedRules.indexOf(applied) !== index ||
       (serviceId && firewallFingerprint(data.services.find(s => s.id === serviceId)) !==
         firewallFingerprint(data.appliedServices.find(s => s.id === serviceId)));
   }
@@ -651,12 +714,55 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       h("p", { class: "muted small" }, "Assign devices to groups in Devices. Use groups in a rule's From or To field."), list);
   }
 
+  function editAddress(object, duplicate = false) {
+    const name = h("input", { type: "text", maxlength: 100, value: object ? object.name + (duplicate ? " (copy)" : "") : "" });
+    const description = h("input", { type: "text", maxlength: 500, value: object?.description || "" });
+    const entries = h("textarea", { rows: 8, placeholder: "One IP address or CIDR per line" });
+    entries.value = (object?.entries || []).join("\n");
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    modal({ title: object && !duplicate ? "Edit address object" : "New address object",
+      body: h("div", { class: "grid" }, error, firewallField("Name", name),
+        firewallField("Description (optional)", description), firewallField("IP addresses or CIDRs", entries),
+        h("p", { class: "muted small" }, "Paste one IPv4 or IPv6 address or CIDR per line. Overlapping ranges and duplicates are combined.")),
+      foot: close => [firewallButton("Save address object", async ev => {
+        const button = ev.currentTarget; button.disabled = true;
+        try {
+          if (!name.value.trim() || !addressLines(entries.value).length) throw new Error("Enter a name and at least one IP address or CIDR.");
+          await change("save-address", { address: { ...(object && !duplicate ? { id: object.id } : {}),
+            name: name.value.trim(), description: description.value.trim(), entries: addressLines(entries.value) } }, "Address object staged");
+          close(); draw();
+        } catch (e) { error.textContent = e.message; error.hidden = false; button.disabled = false; }
+      }, { class: "btn btn-primary" }), firewallButton("Cancel", close)] });
+    name.focus();
+  }
+  function addressList() {
+    const objects = data.addresses || [];
+    return card("Address objects", firewallButton("+ Add", () => editAddress(), { "aria-label": "Add address object" }),
+      h("p", { class: "muted small" }, "Reusable IP addresses and CIDRs, separate from device groups."),
+      objects.length ? h("ul", { class: "list firewall-address-list" }, objects.map(object => {
+        const rules = data.rules.filter(r => [r.source, r.destination].some(e => e.type === "addressObject" && e.ids.includes(object.id))).map(r => r.name);
+        const forwards = data.addressForwardReferences?.[object.id] || [];
+        const refs = [...rules, ...forwards];
+        return h("li", {}, h("div", {}, h("strong", {}, object.name),
+          h("div", { class: "muted small" }, object.description || ""),
+          h("div", { class: "muted small mono" }, `${object.entries.length} entries · ${addressSummary({ type: "address", entries: object.entries }, objects)}`),
+          h("div", { class: "muted small" }, refs.length ? "Used by: " + refs.join(", ") : "Not used")),
+          h("div", { class: "firewall-row-actions" },
+            firewallButton("Edit", () => editAddress(object), { "aria-label": `Edit address ${object.name}` }),
+            firewallButton("Clone", () => editAddress(object, true), { "aria-label": `Clone address ${object.name}` }),
+            firewallButton("Delete", async () => {
+              if (await confirmDialog(`Delete ${object.name}?`, "Remove references from rules and port forwards first.", "Delete address object", true))
+                action("delete-address", { id: object.id }, "Address object removal staged");
+            }, { "aria-label": `Delete address ${object.name}` })));
+      })) : h("div", { class: "empty" }, "No address objects."));
+  }
+
   function draw() {
     if (advanced && focus) root.replaceChildren(deviceSummary(), ruleTable());
     else if (advanced) root.replaceChildren(h("div", { class: "grid firewall-advanced" }, ruleTable(),
-      h("div", { class: "grid" }, serviceList(), groupList())));
+      h("div", { class: "grid" }, serviceList(), groupList(), addressList())));
     else if (focus) root.replaceChildren(quickRule(), deviceSummary());
-    else root.replaceChildren(quickRule(), reachCards());
+    else root.replaceChildren(quickRule(), reachCards(), addressList());
   }
   draw();
 }
