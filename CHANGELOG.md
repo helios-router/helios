@@ -295,6 +295,7 @@ track `main` through the flake, and the commit hash is the version.
 - Photosphere and Solar Wind explain whether a reboot will load a new kernel
   version, a rebuilt kernel, or changed kernel modules. An initrd-only update
   shows an informational notice in Photosphere and sends no Solar Wind push.
+- Log AI rejects malformed schedule days with a validation error.
 - Log AI: a check no longer logs `Failed to write container stdin` warnings or risks
   losing journal warnings on the way into its container. The batch is now handed over
   as a file instead of a pipe.

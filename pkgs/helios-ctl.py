@@ -4682,7 +4682,7 @@ def lw_digest_tally(digests=None):
 
 
 def lw_days_check(what, days):
-    if not isinstance(days, list) or not days or len(set(days)) != len(days) or any(x not in DAYS for x in days):
+    if not isinstance(days, list) or not days or any(day not in DAYS for day in days) or len(set(days)) != len(days):
         fail(f"{what} must be a list of days: mon tue wed thu fri sat sun (at least one)")
 
 

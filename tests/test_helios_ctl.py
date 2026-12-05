@@ -4568,7 +4568,9 @@ class LogAi(unittest.TestCase):
         self.assertEqual((r["settings"]["schedule"]["from"], r["settings"]["schedule"]["days"], r["settings"]["digest"]["days"]), ("08:00", ["sat", "sun"], ["mon"]))
         for bad, msg in (({"schedule": {"from": "8:00"}}, "HH:MM"), ({"schedule": {"days": []}}, "at least one"), ({"schedule": {"days": ["mon", "mon"]}}, "list of days"),
                          ({"schedule": {"from": "09:00", "to": "09:00"}}, "must differ"), ({"schedule": {"at": 1}}, "schedule takes"),
-                         ({"schedule": {"enabled": 1}}, "true or false"), ({"digest": {"days": ["funday"]}}, "digest.days")):
+                         ({"schedule": {"enabled": 1}}, "true or false"), ({"digest": {"days": ["funday"]}}, "digest.days"),
+                         ({"schedule": {"days": [{"day": "mon"}]}}, "schedule.days"),
+                         ({"digest": {"days": [["mon"]]}}, "digest.days")):
             self.assertIn(msg, self.helios("logwatch-set", json.dumps(bad), ok=False)["error"], bad)
         # The ExecCondition: exit codes; and a skip outside the schedule sends no note
         def check(*args):
