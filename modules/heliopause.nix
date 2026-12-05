@@ -185,10 +185,16 @@ let
   # Keep manual NAT distinguishable even after its rule is removed. A label
   # survives the usual forward-chain reset of the connection mark.
   manualLabel = "0x1";
+  sourceRestriction = m: lib.optionalString (m ? sourceEntries)
+    " ct original ip saddr ${set m.sourceEntries}";
   manualFwd = map (m: fwd "wan" m.network
-    "ct label & ${manualLabel} == ${manualLabel} ct status dnat ip daddr ${m.ip} ${m.proto} dport ${toString m.devicePort} ct original proto-dst ${toString m.publicPort}"
+    "ct label & ${manualLabel} == ${manualLabel} ct status dnat ip daddr ${m.ip} ${m.proto} dport ${toString m.devicePort} ct original proto-dst ${toString m.publicPort}${sourceRestriction m}"
     "manual port forward") I.manualMappings;
-  manualNat = lines (map (m: ''iifname "wan" meta nfproto ipv4 fib daddr type local ${m.proto} dport ${toString m.publicPort} ct label set ${manualLabel} dnat ip to ${m.ip}:${toString m.devicePort}'') I.manualMappings);
+  # A restricted reserved port is never handed to another WAN listener or UPnP
+  # when its source fails. Check before DNAT on every original packet.
+  manualGuard = lines (map (m: ''iifname "wan" meta nfproto ipv4 fib daddr type local ${m.proto} dport ${toString m.publicPort} ip saddr != ${set m.sourceEntries} drop'')
+    (builtins.filter (m: m ? sourceEntries) I.manualMappings));
+  manualNat = lines (map (m: ''iifname "wan" meta nfproto ipv4 fib daddr type local ${m.proto} dport ${toString m.publicPort}${sourceRestriction m} ct label set ${manualLabel} dnat ip to ${m.ip}:${toString m.devicePort}'') I.manualMappings);
   reservedForward = "meta nfproto ipv4 meta l4proto { tcp, udp } ct status dnat ct original proto-dst ${set (map toString I.manualPublicPorts)}";
   sw = cfg.solarWind;
   # The trap (set "trapped" below) drops every one of these from a non-admin
@@ -321,6 +327,12 @@ in
           drop
         }
 
+        ${lib.optionalString (manualGuard != "") ''
+        chain manual_source_guard {
+          type filter hook prerouting priority dstnat - 15; policy accept;
+          ${manualGuard}
+        }
+        ''}
         chain direct_dns {
           type filter hook prerouting priority dstnat - 20; policy accept;
           ${directDnsRules}
@@ -442,7 +454,7 @@ in
         }
         ${lib.optionalString (I.manualPublicPorts != [ ]) ''
         chain manual_port_owner {
-          ct label & ${manualLabel} == ${manualLabel} return
+          ${lines (map (m: "ct label & ${manualLabel} == ${manualLabel} meta l4proto ${m.proto} ct original proto-dst ${toString m.publicPort}${sourceRestriction m} return") I.manualMappings)}
           drop
         }
         ''}

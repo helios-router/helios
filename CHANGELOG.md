@@ -8,6 +8,11 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- Firewall: reusable **Address objects** and explicit LAN/WAN IP/CIDR selectors for
+  IPv4 and IPv6, including mixed-family bulk entry. Ordered device-to-WAN rules
+  can allow approved VPN endpoints and block everything else without changing LAN
+  access. Manual IPv4 forwards can restrict their WAN sources using addresses or
+  saved objects; source edits revoke existing connections and preserve port ownership.
 - Log AI's daily summary: a third mark per finding, **Wrong, but led to a fix**, for a
   wrong reading that still pointed at something worth fixing. It's tallied apart, so
   Useful stays a measure of the model being right.

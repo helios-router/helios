@@ -3,6 +3,7 @@
 { lib, state, byName, reservedPorts }:
 
 let
+  A = import ./firewall-addresses.nix { inherit lib state; };
   forwards = state.portForwards or [ ];
   catalog = lib.importJSON ../pkgs/firewall-catalog.json;
   apps = catalog.services ++ ((state.firewall or { }).services or [ ]);
@@ -28,13 +29,15 @@ let
       external = f.externalPort or null;
       confirmAdmin = f.confirmAdmin or false;
       error = "state.json portForwards: invalid forward ${if builtins.isString (f.name or null) then f.name else "(unnamed)"}";
+      restriction = f.source or null;
+      sourceEntries = if restriction == null then null else A.ofFamily 4 (A.entries restriction);
       mappings = lib.unique (lib.concatMap (entry: map (proto: {
         inherit proto;
         network = device.vlan;
         ip = device.ip;
         devicePort = lib.toInt entry.ports;
         publicPort = if external == null then lib.toInt entry.ports else external;
-      }) (if entry.proto == "both" then [ "tcp" "udp" ] else [ entry.proto ])) entries);
+      } // lib.optionalAttrs (restriction != null) { inherit sourceEntries; }) (if entry.proto == "both" then [ "tcp" "udp" ] else [ entry.proto ])) entries);
       valid =
         builtins.isAttrs f && matches "[a-z][a-z0-9-]{0,63}" (f.id or null) && !(lib.elem f.id [ "any" "custom" ])
         && matches ".*[^[:space:]].*" (f.name or null) && builtins.stringLength f.name <= 400
@@ -51,6 +54,8 @@ let
       && builtins.all (entry: builtins.isAttrs entry && lib.elem (entry.proto or null) [ "tcp" "udp" "both" ]
         && internalPort entry) entries) "${error} (use individual TCP/UDP ports)";
     assert lib.assertMsg (external == null || (port external && lib.length (lib.unique (map (e: e.ports) entries)) == 1)) "${error} (a custom public port requires a single device port)";
+    assert lib.assertMsg (restriction == null || (A.validSelector restriction && sourceEntries != []))
+      "${error} (IPv4 forwarding needs a valid IPv4 source restriction)";
     assert lib.assertMsg (builtins.all (m: !(lib.elem m.publicPort reservedPorts)) mappings) "${error} (public port reserved)";
     {
       inherit (f) id name device enabled;
@@ -59,7 +64,8 @@ let
       };
       mappings = lib.sort (a: b: a.devicePort < b.devicePort || (a.devicePort == b.devicePort && a.proto < b.proto)) mappings;
     } // lib.optionalAttrs (external != null) { externalPort = external; }
-      // lib.optionalAttrs confirmAdmin { confirmAdmin = true; };
+      // lib.optionalAttrs confirmAdmin { confirmAdmin = true; }
+      // lib.optionalAttrs (restriction != null) { source = restriction; };
   result = map resolve forwards;
   ports = lib.concatMap (f: lib.optionals f.enabled (lib.unique (map (m: m.publicPort) f.mappings))) result;
 in

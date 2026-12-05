@@ -1036,7 +1036,7 @@ def firewall_data(state):
         fail("firewall mediaMigrated must be a boolean")
     return {"mediaMigrated": migrated, **{
         key: list(firewall_list(policy.get(key, []), f"firewall {key}", limit))
-        for key, limit in (("rules", 128), ("services", 64), ("groups", 64))
+        for key, limit in (("rules", 128), ("services", 64), ("groups", 64), ("addresses", 64))
     }}
 
 
@@ -1078,19 +1078,70 @@ def firewall_entries(entries):
     return clean
 
 
+def firewall_addresses(entries):
+    """Normalize literal addresses and networks, collapsing overlapping ranges per family."""
+    if isinstance(entries, str):
+        entries = [line.strip() for line in entries.splitlines() if line.strip()]
+    networks = {4: [], 6: []}
+    for entry in firewall_list(entries, "IP addresses or CIDRs", 512):
+        if not isinstance(entry, str) or "%" in entry or len(entry) > 64:
+            fail("enter an IP address or CIDR range (IPv4 or IPv6, no scope IDs)")
+        try:
+            literal = entry.strip()
+            if "/" in literal and not re.fullmatch(r"[0-9]{1,3}", literal.rsplit("/", 1)[1]):
+                raise ValueError("CIDR prefix must be numeric")
+            network = ipaddress.ip_network(literal, strict=False)
+        except ValueError:
+            fail(f"invalid IP address or CIDR: {entry!r}")
+        networks[network.version].append(network)
+    result = [str(n.network_address) if n.prefixlen == n.max_prefixlen else str(n)
+              for version in (4, 6) for n in ipaddress.collapse_addresses(networks[version])]
+    if not result:
+        fail("add at least one IP address or CIDR range")
+    return result
+
+
+def address_selector(value, objects):
+    if not isinstance(value, dict):
+        fail("choose an IP address or saved address object")
+    kind = value.get("type")
+    ids = value.get("ids", [])
+    if kind == "address" and ids == []:
+        return {"type": kind, "ids": [], "entries": firewall_addresses(value.get("entries"))}
+    if kind == "addressObject" and isinstance(ids, list) and len(ids) == 1 and isinstance(ids[0], str) and ids[0] in objects:
+        return {"type": kind, "ids": ids}
+    fail("choose an existing address object or enter IP addresses")
+
+
+def address_selector_entries(selector, objects):
+    return selector["entries"] if selector["type"] == "address" else objects[selector["ids"][0]]["entries"]
+
+
 def firewall_object(item, kind):
     if not isinstance(item, dict):
         fail(f"expected a firewall {kind} object")
     result = {"id": firewall_id(item.get("id"), kind), "name": firewall_name(item.get("name"), kind)}
     if kind == "service":
         result["entries"] = firewall_entries(item.get("entries"))
+    if kind == "address":
+        result["entries"] = firewall_addresses(item.get("entries"))
+        description = item.get("description", "")
+        if not isinstance(description, str) or len(description) > 500:
+            fail("address description must be at most 500 characters")
+        result["description"] = description.strip()
     return result
 
 
-def firewall_endpoint(value, side, action, networks, devices, groups):
+def firewall_endpoint(value, side, action, networks, devices, groups, addresses):
     if not isinstance(value, dict):
         fail(f"choose a {side}")
     kind = value.get("type")
+    if kind in ("address", "addressObject"):
+        selector = address_selector(value, addresses)
+        scope = value.get("scope")
+        if not isinstance(scope, str) or scope not in (["*"] + list(networks) + (["wan"] if side == "destination" else [])):
+            fail(f"{side}: choose an address scope (LAN network or destination WAN)")
+        return {**selector, "scope": scope}
     ids = firewall_list(value.get("ids"), f"{side} IDs", 64)
     if not all(isinstance(identifier, str) for identifier in ids):
         fail(f"{side} IDs must be strings")
@@ -1135,9 +1186,9 @@ def firewall_validate(state):
         fail("remove legacy media access fields when migrating firewall rules")
     catalog = firewall_catalog()
     definitions = {}
-    for key, kind in (("services", "service"), ("groups", "group")):
+    for key, kind in (("services", "service"), ("groups", "group"), ("addresses", "address")):
         objects = [firewall_object(item, kind) for item in policy[key]]
-        merged = catalog[key] + objects
+        merged = catalog.get(key, []) + objects
         if len({item["id"] for item in merged}) != len(merged):
             fail(f"firewall {kind} IDs must be unique")
         if len({item["name"].casefold() for item in merged}) != len(merged):
@@ -1170,7 +1221,7 @@ def firewall_validate(state):
             fail("firewall action must be allow or block")
         rule.update(enabled=raw["enabled"], log=raw.get("log", False), action=action)
         for side in ("source", "destination"):
-            rule[side] = firewall_endpoint(raw.get(side), side, action, networks, devices, definitions["groups"])
+            rule[side] = firewall_endpoint(raw.get(side), side, action, networks, devices, definitions["groups"], definitions["addresses"])
         service = raw.get("service")
         if not isinstance(service, dict):
             fail("choose an app or port")
@@ -1206,6 +1257,9 @@ def firewall_view(state):
         "rules": policy["rules"],
         "services": catalog["services"] + policy["services"],
         "groups": catalog["groups"] + policy["groups"],
+        "addresses": policy["addresses"], "appliedAddresses": applied.get("addresses", []),
+        "addressForwardReferences": {o["id"]: [f["name"] for f in port_forward_records(state)
+            if (f.get("source") or {}).get("type") == "addressObject" and o["id"] in f["source"]["ids"]] for o in policy["addresses"]},
         "networks": [network_view(n, state["devices"]) for n in networks.values()],
         "devices": [{"mac": mac, "name": d["name"], "vlan": d["vlan"], "groups": d.get("groups", [])}
                     for mac, d in devices.items()],
@@ -1218,7 +1272,7 @@ def firewall_view(state):
 
 def describe_firewall(old, new):
     before, after = firewall_data(old), firewall_data(new)
-    for key, label in (("services", "app or port"), ("groups", "firewall group"), ("rules", "firewall rule")):
+    for key, label in (("services", "app or port"), ("groups", "firewall group"), ("addresses", "address object"), ("rules", "firewall rule")):
         previous = {item["id"]: item for item in before[key]}
         for item in after[key]:
             earlier = previous.pop(item["id"], None)
@@ -1244,7 +1298,7 @@ def require_unused_firewall_reference(state, kind, identifier):
     def matches(rule):
         if kind == "service":
             return rule["service"].get("serviceId") == identifier
-        return any(selector["type"] == kind and identifier in selector["ids"]
+        return any(selector["type"] == ("addressObject" if kind == "address" else kind) and identifier in selector["ids"]
                    for selector in (rule["source"], rule["destination"]))
 
     names = [rule["name"] for rule in firewall_data(state)["rules"] if matches(rule)]
@@ -1254,6 +1308,11 @@ def require_unused_firewall_reference(state, kind, identifier):
         forwards = [f["name"] for f in port_forward_records(state) if f["service"].get("serviceId") == identifier]
         if forwards:
             fail(f"remove this app or port from its port forwards first: {', '.join(forwards[:5])}")
+    if kind == "address":
+        forwards = [f["name"] for f in port_forward_records(state)
+                    if (f.get("source") or {}).get("type") == "addressObject" and identifier in f["source"]["ids"]]
+        if forwards:
+            fail(f"remove this address object from its port forwards first: {', '.join(forwards[:5])}")
     if kind == "group":
         members = [device["name"] for device in state["devices"] if identifier in device.get("groups", [])]
         if members:
@@ -1275,7 +1334,7 @@ def cmd_firewall_policy_set(a):
             fail("firewall settings changed; reload the policy before editing")
         policy = firewall_data(state)
         actions = {f"{verb}-{kind}": (verb, kind, collection)
-                   for kind, collection in (("rule", "rules"), ("service", "services"), ("group", "groups"))
+                   for kind, collection in (("rule", "rules"), ("service", "services"), ("group", "groups"), ("address", "addresses"))
                    for verb in ("save", "delete")}
         if operation == "reorder-rules":
             ids = firewall_list(request.get("ids"), "rule order", 128)
@@ -1405,6 +1464,7 @@ def port_forwards_validate(state, policy):
     networks, devices = firewall_targets(state)
     raw_devices = {d["mac"].lower(): d for d in state["devices"]}
     services = {s["id"]: s for s in firewall_catalog()["services"] + policy["services"]}
+    addresses = {o["id"]: o for o in policy["addresses"]}
     reserved = port_forward_reserved(state)
     seen, occupied, result = set(), {}, []
     for raw in records:
@@ -1460,6 +1520,14 @@ def port_forwards_validate(state, policy):
 
         pairs = {(proto, int(e["ports"])) for e in entries
                  for proto in (("tcp", "udp") if e["proto"] == "both" else (e["proto"],))}
+        restriction = raw.get("source")
+        source_entries = None
+        if restriction is not None:
+            restriction = address_selector(restriction, addresses)
+            source_entries = [v for v in address_selector_entries(restriction, addresses) if ":" not in v]
+            if not source_entries:
+                fail(f"{name}: IPv4 port forwarding needs at least one IPv4 source address or CIDR")
+            forward["source"] = restriction
         mappings = []
         for proto, port in sorted(pairs, key=lambda pair: (pair[1], pair[0])):
             public = external if external is not None else port
@@ -1471,7 +1539,7 @@ def port_forwards_validate(state, policy):
             if enabled:
                 occupied[public] = key
             mappings.append({"proto": proto, "publicPort": public, "devicePort": port,
-                             "ip": device["ip"], "network": device["vlan"]})
+                             "ip": device["ip"], "network": device["vlan"], **({"sourceEntries": source_entries} if source_entries is not None else {})})
         forward.update(device=mac, enabled=enabled, service=service)
         if external is not None:
             forward["externalPort"] = external
@@ -1502,6 +1570,7 @@ def port_forward_view(state, forwards):
     applied = {entry["id"]: entry for entry in CFG.get("portForwardsApplied", [])}
     return {
         "revision": firewall_revision(state),
+        "addresses": firewall_validate(state)["addresses"],
         "forwards": [{**f, "mappings": mappings, "pending": applied.get(f["id"]) != {**f, "mappings": mappings}}
                      for f, mappings in forwards],
         "devices": [{"mac": mac, "name": d["name"], "ip": d["ip"], "label": networks[d["vlan"]].get("label") or d["vlan"],
