@@ -1,0 +1,35 @@
+{
+  "id": "living-ap",
+  "kind": "ap",
+  "driver": "asuswrt",
+  "label": "Living room AP",
+  "manage": "managed",
+  "uplink": {
+    "mode": "ports"
+  },
+  "ports": [
+    {
+      "port": "wan",
+      "network": "family",
+      "uplink": true
+    },
+    {
+      "port": "lan5-8",
+      "network": "iot",
+      "uplink": true
+    }
+  ],
+  "ssids": [
+    {
+      "slot": "main",
+      "ssid": "Home",
+      "network": "family"
+    },
+    {
+      "slot": "wl0.1",
+      "ssid": "Things",
+      "network": "iot",
+      "hidden": true
+    }
+  ]
+}

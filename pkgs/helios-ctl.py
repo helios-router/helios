@@ -7211,7 +7211,12 @@ def clean_ssids(s, ssids):
             fail(f"SSID {i}: name must be 1-32 characters")
         if x.get("network") not in net_names(s):
             fail(f"SSID {i}: unknown network")
-        res.append({"ssid": x["ssid"], "network": x["network"]})
+        if "hidden" in x and not isinstance(x["hidden"], bool):
+            fail(f"SSID {i}: hidden must be true or false")
+        item = {"ssid": x["ssid"], "network": x["network"]}
+        if "hidden" in x:
+            item["hidden"] = x["hidden"]
+        res.append(item)
     return res
 
 
@@ -7508,7 +7513,7 @@ def checklist(s, dev):
             txt = "unused — disable it or leave it empty"
         lines.append(f"{head}: {txt}" + (f" ({pt['note']})" if pt.get("note") else ""))
     for ss in dev.get("ssids") or []:
-        lines.append(f"SSID “{ss['ssid']}” → VLAN {vlan(ss['network'])}")
+        lines.append(f"SSID “{ss['ssid']}” → VLAN {vlan(ss['network'])}" + (" — hide the SSID" if ss.get("hidden") else ""))
     return lines
 
 
