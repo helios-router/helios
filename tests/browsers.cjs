@@ -940,7 +940,9 @@ async function run(engine, size) {
         fail("DNS & filtering: Default does not link to the shared AdGuard dashboard");
       }
     }
-    await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true });
+    // caret: "initial": Playwright otherwise injects a <style> to hide the caret, which
+    // Cockpit's policy (no style-src) blocks in WebKit as a console error
+    await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true, caret: "initial" });
     res.pages++;
   }
   page.setDefaultTimeout(10000);
