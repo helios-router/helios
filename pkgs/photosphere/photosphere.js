@@ -40,7 +40,7 @@ function h(tag, attrs, ...kids) {
   for (const [k, v] of Object.entries(attrs || {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") el.className = v;
-    else if (k === "style") el.setAttribute("style", v);
+    else if (k === "style") el.style.cssText = v;        // CSSOM: Cockpit's policy (no style-src) drops style attributes
     else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (v === true) el.setAttribute(k, "");
     else el.setAttribute(k, v);
@@ -2533,8 +2533,12 @@ function logwatchCard(r, reload) {
     h("label", { class: "radio-card" + (S.model === "site" ? " on" : "") }, h("input", { type: "radio", name: "lw-model", checked: S.model === "site", onchange: () => { S.model = "site"; drawModels(); } }),
       h("div", {}, h("strong", {}, "From site.nix"), h("span", {}, h("span", { class: "mono" }, (r.site && r.site.model) || "—"), " — a file you put there yourself."))),
     h("label", { class: "radio-card" + (S.model === "custom" ? " on" : "") }, h("input", { type: "radio", name: "lw-model", checked: S.model === "custom", onchange: () => { S.model = "custom"; drawModels(); } }),
-      h("div", {}, h("strong", {}, "Custom file"), h("span", {}, "Any GGUF model on the router."),
-        S.model === "custom" ? h("input", { type: "text", class: "mono", style: "width:100%;margin-top:6px", placeholder: "/var/lib/llm/my-model.gguf", value: S.customPath || "", oninput: ev => { S.customPath = ev.target.value.trim() || null; } }) : null))));
+      h("div", {}, h("strong", {}, "Custom file"), h("span", {}, "Any GGUF model on the router.")))),
+    // The path under the cards, full width (inside the card it was cut off)
+    S.model === "custom" ? h("label", { class: "field" }, h("span", {}, "Custom model file"),
+      h("input", { type: "text", class: "mono", style: "width:100%", placeholder: "/var/lib/llm/my-model.gguf", value: S.customPath || "", spellcheck: "false", autocapitalize: "off",
+        oninput: ev => { S.customPath = ev.target.value.trim() || null; } }),
+      h("span", { class: "help" }, "A .gguf file directly in /var/lib/llm.")) : null);
   drawModels();
   const chosen = r.presets.find(x => x.id === S.model);
   const downloadBox = h("div", { class: "card-actions" },
