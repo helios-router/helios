@@ -65,6 +65,11 @@ let
   bypassDevices = builtins.filter (d: d.tier != "default" && !(lib.elem d.iface filtered)) deviceDns;
   onDevices = rule: lib.optionalString (bypassDevices != [ ])
     "iifname . ether saddr { ${lib.concatMapStringsSep ", " (d: ''"${d.iface}" . ${d.mac}'') bypassDevices} } ${rule}";
+  # Filter every packet before DNAT, not just the first packet of a connection.
+  # Matching ingress MAC also covers SLAAC/privacy addresses and changing prefixes.
+  directDnsRules = lines (map (d:
+    ''iifname "${d.vlan}" ether saddr ${lib.toLower d.mac} ${dnsProto} ${if d.directDns == "block-encrypted" then "{ 53, 853 }" else "53"} ct mark set ${revoked} drop'')
+    (builtins.filter (d: lib.elem (d.directDns or "inherit") [ "block" "block-encrypted" ]) I.devices));
   # Port 53 on the router itself: VLANs with a tier only ever reach their tier's
   # port (prerouting), so a plain port-53 flow there predates a tier change
   plainDns = builtins.filter (n: !(tierNetworks ? ${n})) nonAdmin;
@@ -103,7 +108,7 @@ let
           verdict = if rule.action == "allow" then fwd iif oif rule.match "custom policy"
             else { inherit iif oif; tag = null; line = "${match} drop"; };
       in verdict // { line = lines (lib.optional (logging != "") logging ++ [ verdict.line ]); }
-    ) path) paths)
+    ) path) (builtins.removeAttrs paths [ "__router" ]))
   ) policyPaths);
   # From one interface to anywhere: one rule per known destination, and one for
   # the rest (no ICMP errors for those: their path isn't known)
@@ -114,9 +119,17 @@ let
   # An input rule (to the router itself), one per interface, tagged
   inp = names: match: comment: map (n: rec {
     iif = n;
-    tag = tagOf "input ${n} ${match}";
+    tag = tagOf "input ${n} ${match}${pathSalt n "__router"}";
     line = ''iifname "${n}" ${match} ct mark set ${tag} accept   # ${comment}'';
   }) names;
+  # A router Allow exempts a packet from subsequent custom blocks, but does
+  # not grant access that the existing input rules would otherwise deny.
+  userInput = lines (lib.concatMap (n: lib.concatMap (rule:
+    let match = ''iifname "${n}" ${rule.match}'';
+    in lib.optional (rule.logId != null)
+      ''${match} ct state new limit rate 5/second log prefix "heliopause-rule ${builtins.substring 0 40 rule.logId}: "''
+    ++ [ "${match} ${if rule.action == "allow" then "return" else "drop"}" ])
+    (pathPolicy n "__router")) (builtins.attrNames policyPaths));
   render = rules: lines (map (r: r.line) rules);
   icmpTag = tagOf "input icmp";
   # The router's own connections, by the interface they leave on (for ICMP errors back)
@@ -308,6 +321,13 @@ in
           drop
         }
 
+        chain direct_dns {
+          type filter hook prerouting priority dstnat - 20; policy accept;
+          ${directDnsRules}
+        }
+        chain router_policy {
+          ${userInput}
+        }
         chain input {
           type filter hook input priority filter; policy drop;
           iif lo accept
@@ -337,6 +357,7 @@ in
           ${unknown "jump quarantine_in   # not named yet"}
           ${lines (map (on nonAdmin) trapRules)}
           ${on nonAdmin "tcp dport { ${trapPorts} } drop"}
+          jump router_policy
           ${render deviceIn}
           ${deviceInDrop}
           ${render inputRules}

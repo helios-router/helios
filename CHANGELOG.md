@@ -14,6 +14,13 @@ track `main` through the flake, and the commit hash is the version.
 - The router's **time zone**, in Photosphere → System → Advanced (one tap to use your
   device's) or `helios.timeZone` in site.nix. Until now it was always UTC, and every
   schedule (the reboot window, Log AI's checks and daily summary) ran on UTC.
+- Devices: **Direct DNS** blocking for client-managed VPNs, on IPv4 and IPv6,
+  before DNS redirection; optionally also block TCP/UDP 853. Local DNS names may
+  stop resolving; this does not block all DoH or same-LAN traffic.
+- Firewall: Router destination rules restrict local services without opening
+  protected management ports; source device and group blocks now cover IPv6
+  by ingress MAC. Dual-stack destination-device blocks remain unsupported.
+- Photosphere surfaces backend validation errors instead of a generic process error.
 - Log AI: a **daily summary**. Once a day (10:00 by default) Log AI looks at the whole
   day before for connections a per-warning check can't see: one warning starting right
   after another, a unit failing at the same hour, one address in several units' lines,

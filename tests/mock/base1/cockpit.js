@@ -536,7 +536,7 @@
     const od = Object.fromEntries(committed.map(d => [d.mac, d])), nd = Object.fromEntries(devices.map(d => [d.mac, d]));
     for (const [m, d] of Object.entries(nd)) {
       if (!od[m]) msgs.push(`Add ${d.name} (${d.vlan}, ${d.profile})`);
-      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "dnsTier", "groups", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
+      else if (JSON.stringify(od[m]) !== JSON.stringify(d)) msgs.push(`Edit ${d.name}: ${["name", "vlan", "ip", "profile", "dnsTier", "directDns", "groups", "media", "mediaServers", "mediaServer", "notes"].filter(k => JSON.stringify(od[m][k]) !== JSON.stringify(d[k])).join(", ")}`);
     }
     for (const [m, d] of Object.entries(od)) if (!nd[m]) msgs.push(`Remove ${d.name}`);
     const on = Object.fromEntries(networks0.map(n => [n.name, n])), nn = Object.fromEntries(networks.map(n => [n.name, n]));
@@ -821,7 +821,7 @@
         const qn = networks.filter(n => access(n).quarantine).map(n => n.name), armed = restrictUnnamed && devices.some(d => access(networks.find(n => n.name === d.vlan) || networks[0]).admin);
         return { ok: true, devices: devicesOut().map(d => ({ ...d, restricted: armed && !d.known && qn.includes(d.lease_vlan || d.vlan) })), dirty: changes().length > 0,
           firewallGroups: firewallGroups(),
-          dns: { deviceOverrides: true, tiers: { ...dnsPresets, ...dnsTiers },
+          dns: { deviceOverrides: true, directDns: true, tiers: { ...dnsPresets, ...dnsTiers },
             networkTiers: Object.fromEntries(networks.map(n => [n.name, n.dnsTier || dnsSite[n.name] || "default"])) },
           restrictUnnamed: { enabled: restrictUnnamed, armed, waitingForAdmin: restrictUnnamed && !armed, networks: qn }, profiles: profiles.map(({ name, label, desc }) => ({ name, label, desc })) };
       }
@@ -856,6 +856,8 @@
         const media = !!(d.media ?? ex?.media) && !access(networks.find(n => n.name === d.vlan)).admin;
         const nd = { ...ex, mac: d.mac, name: d.name, vlan: d.vlan, ip, profile: d.profile, blocked: ex ? ex.blocked : false, media, notes: d.notes || "" };
         if (Array.isArray(d.groups)) nd.groups = [...d.groups];
+        if (d.directDns === "inherit") delete nd.directDns;
+        else if (Object.hasOwn(d, "directDns")) nd.directDns = d.directDns;
         if (d.dnsTier === null) delete nd.dnsTier;
         else if (Object.hasOwn(d, "dnsTier")) {
           if (!Object.hasOwn({ ...dnsPresets, ...dnsTiers }, d.dnsTier)) return { ok: false, error: "unknown DNS profile" };
@@ -1367,17 +1369,17 @@
   // from a timer, and an exception in one is NOT a rejection. It escapes to
   // window.onerror, which is what shows Cockpit's red "Oops" on a real router.
   function cockpitPromise(executor) {
-    let state = 0, value, queue = [];
-    const settle = (st, v) => {
+    let state = 0, value, extra, queue = [];
+    const settle = (st, v, output) => {
       if (state) return;
       if (st === 1 && v && typeof v.then === "function") { v.then(x => settle(1, x), e => settle(2, e)); return; }
-      state = st; value = v; setTimeout(drain, 0);
+      state = st; value = v; extra = output; setTimeout(drain, 0);
     };
     const drain = () => { const q = queue; queue = []; q.forEach(run); };
     const run = ([next, ok, bad]) => {
       const fn = state === 1 ? ok : bad;
-      if (typeof fn === "function") next.resolve(fn(value));   // no try: exceptions escape
-      else if (state === 1) next.resolve(value); else next.reject(value);
+      if (typeof fn === "function") next.resolve(fn(value, extra));   // no try: exceptions escape
+      else if (state === 1) next.resolve(value); else next.reject(value, extra);
     };
     const self = {
       then(ok, bad) {
@@ -1390,7 +1392,7 @@
       catch(bad) { return self.then(null, bad); },
       finally(fn) { return self.then(v => { fn(); return v; }, e => { fn(); throw e; }); },
     };
-    executor(v => settle(1, v), e => settle(2, e));
+    executor(v => settle(1, v), (e, output) => settle(2, e, output));
     return self;
   }
 
@@ -1405,7 +1407,9 @@
         const problem = failNext.problem; failNext = null;
         return rej({ problem, exit_status: null, exit_signal: null, message: problem });
       }
-      Promise.resolve(solctl(args.slice(1), stdin)).then(r => res(JSON.stringify(r)));
+      Promise.resolve(solctl(args.slice(1), stdin)).then(r => r.ok === false
+        ? rej({ exit_status: 1, message: "Unknown error" }, JSON.stringify(r))
+        : res(JSON.stringify(r)));
     }, 30));
     p.input = data => { stdin += data; return p; };
     return p;

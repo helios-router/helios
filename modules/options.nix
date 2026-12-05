@@ -359,6 +359,10 @@ in
     documentation.nixos.enable = lib.mkDefault false;
 
     assertions = [
+      { assertion = builtins.all (d: lib.elem (d.directDns or "inherit") [ "inherit" "block" "block-encrypted" ]
+          && ((d.directDns or "inherit") == "inherit" || (builtins.match "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" (d.mac or "") != null
+            && builtins.any (n: n.name == d.vlan && n.role != "mgmt") networks))) devices;
+        message = "state.json devices: Direct DNS blocking requires a valid policy, MAC and non-management LAN"; }
       { assertion = builtins.all knownDnsTier (builtins.attrValues dnsAssignments);
         message = "DNS tier assignments must name Default, a legacy preset or a defined tier"; }
       { assertion = builtins.all (d: (d.dnsTier or null) == null || (knownDnsTier d.dnsTier

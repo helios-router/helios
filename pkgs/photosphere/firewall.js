@@ -223,18 +223,18 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     return { type: key.slice(0, colon), ids: id ? [id] : [] };
   };
   const endpointLabel = endpoint => {
-    const labels = new Map([...endpointChoices(), ["wan:", "WAN"]]);
+    const labels = new Map([...endpointChoices(), ["wan:", "WAN"], ["router:", "Router"]]);
     return (endpoint.ids.length ? endpoint.ids : [""])
       .map(id => labels.get(`${endpoint.type}:${id}`) || "Unavailable").join(", ");
   };
   function ruleEndpoint(label, current, quick, destination) {
     if (quick) {
-      const select = firewallSelect([["", destination ? "Pick a destination…" : "Pick a source…"], ...endpointChoices(), ...(destination ? [["wan:", "WAN"]] : [])],
+      const select = firewallSelect([["", destination ? "Pick a destination…" : "Pick a source…"], ...endpointChoices(), ...(destination ? [["wan:", "WAN"], ["router:", "Router"]] : [])],
         current ? `${current.type}:${current.ids[0] || ""}` : "");
       return { field: firewallField(label, select), input: select, value: () => select.value ? endpointValue(select.value) : null };
     }
     const kinds = [["", "Pick a selector…"], ["any", "Any LAN"], ["device", "Devices"], ["network", "Networks"], ["group", "Groups"]];
-    if (destination) kinds.push(["wan", "WAN"]);
+    if (destination) kinds.push(["wan", "WAN"], ["router", "Router"]);
     const type = firewallSelect(kinds, current?.type || "");
     const ids = h("select", { multiple: true, size: 4 });
     const members = firewallField(`${label} members`, ids);
@@ -405,7 +405,7 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
         return;
       }
       const covers = (previous, selected) => (previous.type === selected.type && selected.ids.every(id => previous.ids.includes(id)))
-        || (previous.type === "any" && selected.type !== "wan");
+        || (previous.type === "any" && !["wan", "router"].includes(selected.type));
       const earlier = quick && data.rules.find(other => other.enabled &&
         covers(other.source, from) && covers(other.destination, to) &&
         (other.service.type === "any" || other.service.serviceId === service.value));
@@ -414,7 +414,9 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       const svc = service.value === "any" || !service.value ? "any port" : service.value === "custom" ? "the port below"
         : (() => { const s = data.services.find(x => x.id === service.value); return s ? `${s.name} (${firewallEntries(s.entries)})` : "that service"; })();
       const a = endpointLabel(from), b = endpointLabel(to);
-      const sentence = decision.value === "allow"
+      const sentence = to.type === "router" && decision.value === "allow"
+        ? `${a} is exempt from later custom router blocks on ${svc}; existing router access protections still apply.`
+        : decision.value === "allow"
         ? `${a} can open connections to ${b} on ${svc}. Replies come back; ${b} can't open connections to ${a} unless another rule allows it.`
         : `${a} can't open connections to ${b} on ${svc}.`;
       const n = data.rules.length + 1;
@@ -445,6 +447,11 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
       if (!from || !to) throw new Error("Choose a source and destination.");
       const type = service.value;
       if (!type) throw new Error("Choose a service.");
+      if (decision.value === "block" && ["device", "group"].includes(to.type)) {
+        const selected = data.devices.filter(d => to.type === "device" ? to.ids.includes(d.mac) : d.groups.some(g => to.ids.includes(g)));
+        if (selected.some(d => data.networks.find(n => n.name === d.vlan)?.ipv6 != null))
+          throw new Error("A destination device or group block requires IPv4-only networks. Use a destination network rule, or a source device rule.");
+      }
       return {
         ...(rule?.id ? { id: rule.id } : {}),
         name: name.value.trim() || direction(from, to).slice(0, 100),

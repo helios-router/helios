@@ -348,7 +348,7 @@ def describe_change(old, new):
             msgs.append(f"Add {d['name']} ({d['vlan']}, {d.get('profile', 'default')})")
         elif od[mac] != d:
             o = od[mac]
-            parts = [k for k in ("name", "vlan", "ip", "profile", "dnsTier", "blocked", "media", "mediaServers", "mediaServer", "notes", "groups") if o.get(k) != d.get(k)]
+            parts = [k for k in ("name", "vlan", "ip", "profile", "dnsTier", "directDns", "blocked", "media", "mediaServers", "mediaServer", "notes", "groups") if o.get(k) != d.get(k)]
             label = o["name"] if o["name"] == d["name"] else f"{o['name']} → {d['name']}"
             msgs.append(f"Edit {label}: {', '.join(parts)}")
     for mac, d in od.items():
@@ -645,6 +645,11 @@ def cmd_device_set(a):
             if address not in subnet or not 1 < int(address) - int(subnet.network_address) < 255:
                 fail("a DNS override needs a valid IPv4 reservation")
             new["dnsTier"] = dns_tier
+        direct_dns = d.get("directDns", (old or {}).get("directDns", "inherit"))
+        if direct_dns not in ("inherit", "block", "block-encrypted"):
+            fail("Direct DNS must be inherit, block, or block-encrypted")
+        if direct_dns != "inherit":
+            new["directDns"] = direct_dns
         # Absent key keeps the old setting (CLI edits); null/false removes it
         ms = parse_media_server(d["mediaServer"]) if "mediaServer" in d else (old or {}).get("mediaServer")
         if ms and firewall_data(s)["mediaMigrated"]:
@@ -1091,18 +1096,18 @@ def firewall_endpoint(value, side, action, networks, devices, groups):
         fail(f"{side} IDs must be strings")
     if kind == "device":
         ids = [mac.lower().replace("-", ":") for mac in ids]
-    if kind == "any" or (kind == "wan" and side == "destination"):
+    if kind == "any" or (kind in ("wan", "router") and side == "destination"):
         if ids:
             fail(f"{side} selector {kind} takes no IDs")
     elif kind in ("device", "network", "group"):
         catalog = {"device": devices, "network": networks, "group": groups}[kind]
         if not ids or any(identifier not in catalog for identifier in ids):
             fail(f"{side} contains an unavailable {kind} or a missing IPv4 reservation")
-        if action == "block" and kind in ("device", "group"):
+        if side == "destination" and action == "block" and kind in ("device", "group"):
             selected = (devices[mac] for mac in ids) if kind == "device" else (
                 d for d in devices.values() if set(d.get("groups", [])) & set(ids))
             if any(networks[d["vlan"]].get("ipv6") is not None for d in selected):
-                fail("device and group blocks require IPv4-only networks; use a network rule for IPv6")
+                fail("destination device and group blocks require IPv4-only networks; use a destination network rule for IPv6 or a source device rule")
     else:
         fail(f"unsupported {side} selector")
     return {"type": kind, "ids": sorted(set(ids))}
@@ -1142,6 +1147,11 @@ def firewall_validate(state):
 
     networks, devices = firewall_targets(state)
     for device in state["devices"]:
+        if device.get("directDns", "inherit") not in ("inherit", "block", "block-encrypted"):
+            fail("Direct DNS must be inherit, block, or block-encrypted")
+        if device.get("directDns", "inherit") != "inherit" and (
+                not MAC_RE.fullmatch(device.get("mac", "").lower()) or device.get("vlan") not in networks):
+            fail("Direct DNS blocking requires a named device on a non-management LAN")
         groups = firewall_list(device.get("groups", []), "device groups", 64)
         if any(not isinstance(group, str) or group not in definitions["groups"] for group in groups):
             fail(f"{device['name']} refers to an unknown firewall group")
@@ -5079,6 +5089,7 @@ def device_dns_settings(state):
     networks = state.get("networks") or CATALOG.get("defaults", [])
     return {
         "deviceOverrides": DNS_CONFIG.get("deviceOverrides", False),
+        "directDns": True,
         "tiers": dns["tiers"],
         "networkTiers": {n["name"]: n.get("dnsTier") or dns["siteNetworkTiers"].get(n["name"], "default")
                          for n in networks},

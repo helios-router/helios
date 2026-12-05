@@ -604,6 +604,13 @@ async function checkFirewall(page, size) {
     const kids = groups.getByRole("checkbox", { name: "Kids", exact: true });
     if (tier === "default") await kids.check();
     else if (!await kids.isChecked()) throw new Error("the device editor did not retain the assigned firewall group");
+    const direct = editor.getByRole("combobox", { name: "Direct DNS", exact: true });
+    if (tier === "default") await direct.selectOption("block-encrypted");
+    else {
+      if (await direct.inputValue() !== "block-encrypted") throw new Error("Direct DNS policy was not retained");
+      await direct.selectOption("inherit");
+    }
+    await editor.getByText(/Local DNS \(including home.arpa\) may stop working/).waitFor();
     await picker.selectOption(tier);
     if (await editor.locator('input[name="profile"]').count()) throw new Error("the device editor still offers a separate filtering profile");
     await editor.getByRole("button", { name: "Save", exact: true }).click();
@@ -695,6 +702,12 @@ async function checkFirewall(page, size) {
   await page.locator(".firewall-preview").getByText(/can open connections to titan/).waitFor();
   await button("Block").click();
   await page.locator(".firewall-preview").getByText(/can't open connections to titan/).waitFor();
+  await page.getByLabel("App or port", { exact: true }).selectOption("any");
+  await button("Add rule").click();
+  await page.getByText(/A destination device or group block requires IPv4-only networks/).waitFor();
+  await page.getByLabel("To", { exact: true }).selectOption("router:");
+  await page.locator(".firewall-preview").getByText(/can't open connections to Router/).waitFor();
+  await page.getByLabel("To", { exact: true }).selectOption("device:11:22:33:44:55:66");
   await button("Allow").click();
   await button("+ Add an app or port").click();
   const serviceDialog = page.getByRole("dialog", { name: "New app or port" });
