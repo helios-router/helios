@@ -64,6 +64,9 @@
     { hash: "91d3b6a0f7c2e458", state: "aurora", severity: "medium", lastSeen: T0 - 9000, summary: "A USB device <b>keeps</b> failing to enumerate.",
       pattern: "kernel: usb #-#: device <b>not</b> accepting address #, error -#" },
   ];
+  // The router's time zone: UTC until set (applies after Apply; the demo shows it at once)
+  let tzSaved = null;
+  const tzOut = () => ({ applied: tzSaved || "UTC", site: null, saved: tzSaved, now: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone: tzSaved || "UTC" }) + " " + (tzSaved ? "" : "UTC") });
   const LWC0 = () => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); };
   const lwMuteCat = () => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-mutes.json", false); x.send(); return JSON.parse(x.responseText); };
   const svcOn = (id, over = svcOver) => (over[id] ?? SVC_DEFAULTS[id]);
@@ -607,7 +610,7 @@
         const list = devicesOut();
         const counts = Object.fromEntries(networks.map(n => [n.name, 0]));
         list.filter(d => d.online).forEach(d => counts[d.lease_vlan]++);
-        return { ok: true, hostname: "helios", domain: "home.arpa", reservedNames: ["helios", "heliosphere"], firewall: { policy: true, demo: true },
+        return { ok: true, hostname: "helios", domain: "home.arpa", timeZone: tzOut(), reservedNames: ["helios", "heliosphere"], firewall: { policy: true, demo: true },
           solarWind: { enabled: true, exposure: "proxy", url: "https://alerts.example.com", configured: true }, uptime: 86400 * 6 + 3600 * 4 + 1260, load: [0.42, 0.37, 0.31], memory: { total: 8.2e9, used: 3.1e9 },
           wan: { ifname: "wan", up: true, ipv4: "98.42.17.201/22", ipv6: "2600:6c50:7f:1a::1/128", gateway: "98.42.16.1" },
           uplink: { state: "up", since: outages[2].up_at, last_outage: outages[2], outages_24h: 1 },
@@ -973,7 +976,7 @@
         return { ok: true, enabled: svcOn("logwatch", svcOver0), settings: st, defaultPrompt: LWC.prompt, site: { backend: "vulkan", model: "/var/lib/llm/model.gguf", remoteUrl: null }, hardware: hw, recommended: "medium",
           presets: Object.entries(LWC.presets).map(([id, v]) => ({ id, ...v, downloaded: lwFiles[v.file] === v.bytes, fits: v.ramMB <= budget })),
           files: { ...lwFiles, ...Object.fromEntries(lwUserModels.map(m => [m.file, m.bytes])) }, download: lwDl, paused: lwPaused, pressure: { cpu: 3.2, memory: 0.4 },
-          userModels, hfToken: lwHfToken, defaultDigestPrompt: LWC.digestPrompt, llamaCpp: "v1.1.1", thinking: preset ? preset.thinking : cur ? cur.thinking : null,
+          userModels, hfToken: lwHfToken, timeZone: tzOut(), defaultDigestPrompt: LWC.digestPrompt, llamaCpp: "v1.1.1", thinking: preset ? preset.thinking : cur ? cur.thinking : null,
           units: { "logwatch.timer": lwPaused ? "inactive" : "active", "llama-cpp.service": "inactive", "helios-ai-guard.timer": "active" }, dirty: changes().length > 0 };
       }
       case "logwatch-set": { const d = JSON.parse(rest[0]);
@@ -1015,6 +1018,9 @@
         if (lwUserModels.some(m => m.file === file)) return { ok: false, error: `${file} is already there: remove it first to download it again` };
         if (d.sha256 && !/^[0-9a-f]{64}$/.test(d.sha256)) return { ok: false, error: "the sha256 must be 64 hex characters" };
         lwDl = { kind: "link", file, bytes, done: 0, state: "running", verified: fromHf || !!d.sha256 }; return { ok: true, started: file }; }
+      case "timezone-set": { const z = rest[0];
+        if (z !== "default" && !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(z)) return { ok: false, error: `'${z}' isn't a time zone name like America/Chicago or Europe/Berlin` };
+        tzSaved = z === "default" ? null : z; return { ok: true, timeZone: tzOut(), dirty: true }; }
       case "logwatch-model-use": { const m = lwUserModels.find(x => x.file === rest[0]); if (!m) return { ok: false, error: `no added model ${rest[0]}` };
         lwState = { ...lwState, model: "custom", customPath: `/var/lib/llm/${m.file}`, customRamMB: m.ramMB }; return { ok: true, dirty: true }; }
       case "logwatch-hf-token": { let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return { ok: false, error: "Expected JSON on stdin" }; }
@@ -1073,8 +1079,9 @@
         const LWC = (() => { const x = new XMLHttpRequest(); x.open("GET", "../logwatch-models.json", false); x.send(); return JSON.parse(x.responseText); })();
         return { ok: true, enabled: lwState.shadow ?? LWC.defaults.shadow, records: 64, patterns: 41, judged: 37, unknown: 4, agree: 31,
           falseAlarms: 4, misses: 2, disagreements: 6, agreement: 0.838, models: ["Qwen3-1.7B-Q8_0.gguf"], since: T0 - 6 * 86400,
-          digest: { "Qwen3-1.7B-Q8_0.gguf": { days: 9, findings: 7, useful: 4 + Object.values(lwFeedback).filter(v => v === "useful").length, wrong: 1 + Object.values(lwFeedback).filter(v => v === "wrong").length },
-            "Example-2B-Q5_K_M.gguf": { days: 3, findings: 4, useful: 3, wrong: 0 } },
+          digest: { "Qwen3-1.7B-Q8_0.gguf": { days: 9, findings: 7, useful: 4 + Object.values(lwFeedback).filter(v => v === "useful").length, wrong: 1 + Object.values(lwFeedback).filter(v => v === "wrong").length,
+            led: 1 + Object.values(lwFeedback).filter(v => v === "led").length },
+            "Example-2B-Q5_K_M.gguf": { days: 3, findings: 4, useful: 3, wrong: 0, led: 0 } },
           examples: { falseAlarms: [{ pattern: "avahi-daemon.service: Invalid response packet from host #.#.#.#.", verdict: "flare", reason: "network <i>errors</i> on the LAN",
             rules: "quiet", mutedBy: "avahi", byYou: false, ts: T0 - 7200 }],
             misses: [{ pattern: "kea-dhcp#-server.service: Failed to start Kea DHCPv# Server.", verdict: "aurora", reason: "a one-off start failure",

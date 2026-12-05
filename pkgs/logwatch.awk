@@ -143,8 +143,9 @@ mode == "track" {
   }
   last[h] = now; pat[h] = p
   if (tag == "X") {
-    # Muted now: a warm-up in progress stops, and nothing escalates
-    if (st[h] == "warm") st[h] = "muted"
+    # Muted now: a warm-up in progress stops, nothing escalates, and the pattern counts
+    # as muted from here on (also one first seen before its mute existed)
+    st[h] = "muted"
     lc[h] = c
     print "known", h, c, p
   } else if (st[h] == "warm") {

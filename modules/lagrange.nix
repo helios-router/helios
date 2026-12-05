@@ -9,6 +9,10 @@ let
   I = cfg.internal;
   lans = I.byName;                 # state.json networks (Photosphere → Networks)
   hasRescue = cfg.interfaces.rescueMac != null;
+  tzWanted = if cfg.timeZone != null then cfg.timeZone else (cfg.state.system.timeZone or null);
+  tzOk = z: builtins.isString z && builtins.match "[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}" z != null
+    && builtins.pathExists "${pkgs.tzdata}/share/zoneinfo/${z}";
+  tz = if tzOk tzWanted then tzWanted else "UTC";
 
   # Router ports (Photosphere → Hardware → This router's ports). With any port
   # mapped as access or trunk, the trunk NIC and those ports join a VLAN-aware
@@ -45,6 +49,10 @@ let
 in
 {
   networking.hostName = cfg.hostName;
+  # The time zone: site.nix helios.timeZone, else Photosphere's (state.json
+  # system.timeZone), else UTC. A name tzdata doesn't know is ignored with a warning.
+  time.timeZone = tz;
+  warnings = lib.optional (tzWanted != null && tz != tzWanted) "helios time zone ${builtins.toJSON tzWanted} isn't a known zone (using UTC)";
   networking.useNetworkd = true;
   networking.useDHCP = false;
   systemd.network.enable = true;

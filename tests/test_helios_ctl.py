@@ -3956,6 +3956,17 @@ class LogwatchScript(unittest.TestCase):
         self.assertEqual(self.push(failed)[0]["title"], "router1: new log warning")
         self.assertEqual(self.seen()[0][3], "warm")
 
+    def test_a_known_pattern_muted_later_counts_as_muted(self):
+        # Seen before its mute existed (the model judged it, state quiet), then muted:
+        # from the next run it's "muted" in seen.tsv, so the daily summary leaves it out
+        self.verdict = {"alert": False, "severity": "low", "summary": "harmless"}
+        line = journal(ADGUARD_ERROR)
+        self.run_logwatch(line)
+        self.assertEqual(self.seen()[0][3], "quiet")
+        self.write_mutes([{"id": "u-ag", "unit": "adguardhome.service", "message": "updating filter"}] + LOGWATCH_MUTES["defaults"])
+        self.run_logwatch(line)
+        self.assertEqual(self.seen()[0][3], "muted")
+
     def test_muted_lines_go_to_the_model_marked_and_never_routed(self):
         fan = journal("fan2 speed very low", unit="kernel")
         self.write_mutes([{"id": "u-fan", "unit": "kernel", "message": "fan# speed [a-z]+ low"}] + LOGWATCH_MUTES["defaults"])
@@ -4193,7 +4204,8 @@ class LogAi(unittest.TestCase):
         conf = load_json(self.conf_path)
         conf["logwatch"] = {"enabled": True, "backend": "vulkan", "site": {"model": "/var/lib/llm/model.gguf"}}
         write_json(self.conf_path, conf)
-        self.env.update(HELIOS_HF_BASE=self.base, HELIOS_MS_BASE=self.base, HELIOS_LW_TEST_LOOPBACK="1",
+        self.env.update(HELIOS_LW_HOUR="14",          # daytime, whatever the clock says (night holds the summary)
+                        HELIOS_HF_BASE=self.base, HELIOS_MS_BASE=self.base, HELIOS_LW_TEST_LOOPBACK="1",
                         HELIOS_LLM_DIR=self.llm_dir, STATE_DIR=self.state_dir, LLM_URL=self.base)
         spec = importlib.util.spec_from_file_location("helios_ctl_logai", CTL)
         self.mod = importlib.util.module_from_spec(spec)
@@ -4486,12 +4498,16 @@ class LogAi(unittest.TestCase):
         self.helios("logwatch-digest-feedback", day, "0", "useful")
         self.assertIn("no such finding", self.helios("logwatch-digest-feedback", day, "4", "wrong", ok=False)["error"])
         t = self.helios("logwatch-shadow-report")["digest"]
-        self.assertEqual(t["Qwen3-1.7B-Q8_0.gguf"], {"days": 1, "findings": 1, "useful": 1, "wrong": 0})
+        self.assertEqual(t["Qwen3-1.7B-Q8_0.gguf"], {"days": 1, "findings": 1, "useful": 1, "wrong": 0, "led": 0})
+        self.helios("logwatch-digest-feedback", day, "0", "led")                       # wrong, but it led to a fix
+        self.assertEqual(self.helios("logwatch-shadow-report")["digest"]["Qwen3-1.7B-Q8_0.gguf"], {"days": 1, "findings": 1, "useful": 0, "wrong": 0, "led": 1})
+        self.helios("logwatch-digest-feedback", day, "0", "useful")
         r = self.helios("logwatch-digests")
         self.assertEqual((r["latest"]["day"], r["latest"]["feedback"]), (day, {"0": "useful"}))
 
     def test_digest_act_now_goes_to_flare_only_by_day(self):
-        self.digest_setup()
+        day = self.digest_setup()
+        self.day_file(day, [{"hash": "c" * 16, "pattern": "sshd.service: Failed password for root from #.#.#.# port #", "count": 40, "state": "flare", "sev": "high"}])
         act = ("", json.dumps({"verdict": "act now", "findings": [{"what": "x", "evidence": ["P1"], "cause": "y", "action": "z", "confidence": "high"}]}), "stop")
         ModelSite.llm = [act]
         NTFY["posts"] = []
@@ -4499,15 +4515,57 @@ class LogAi(unittest.TestCase):
         r = self.helios("logwatch-digest")
         self.assertEqual(r["sent"], ["logwatch", "flare"])
         self.assertEqual(NTFY["posts"][-1]["priority"], "high")
-        # At night (a catch-up after a reboot, or a night-time setting): the Log AI topic only
+        # At night (the router's local time): nothing goes out; the first check after 08:00
+        # sends it, Flare included
         ModelSite.llm = [act]
         NTFY["posts"] = []
-        self.env["HELIOS_LW_HOUR"] = "3"
+        self.env["HELIOS_LW_HOUR"] = "4"
         r = self.helios("logwatch-digest")
-        self.assertEqual(r["sent"], ["logwatch"])
-        self.assertEqual([p["topic"] for p in NTFY["posts"]], ["photon"])
-        self.assertIn("Not sent to Flare: it's outside 08:00-22:00.", NTFY["posts"][-1]["body"])
+        self.assertEqual((r["sent"], r["tried"]), ([], ["held"]))
+        self.assertEqual(NTFY["posts"], [])
+        run = lambda: subprocess.run([sys.executable, CTL, "logwatch-report"], capture_output=True, text=True,
+                                     env=dict(self.env, SERVICE_RESULT="success", EXIT_CODE="exited", EXIT_STATUS="0"))
+        run()                                                                          # still night: held
+        self.assertNotIn("flare", [p["topic"] for p in NTFY["posts"]])
+        self.env["HELIOS_LW_HOUR"] = "8"
+        run()
+        self.assertEqual(sorted(p["topic"] for p in NTFY["posts"] if "act now" in (p["title"] or "")), ["flare", "photon"])
+        NTFY["posts"] = []
+        run()                                                                          # sent once
+        self.assertEqual([p for p in NTFY["posts"] if "act now" in (p["title"] or "")], [])
         self.assertEqual(self.helios("logwatch")["settings"]["digest"]["time"], "10:00")    # a daytime default
+
+    def test_digest_leaves_out_muted_and_its_own_lines_and_checks_act_now(self):
+        day = self.digest_setup()
+        self.day_file(day, [
+            {"hash": "a" * 16, "pattern": "adguardhome-family.service: dnsproxy: reading msg proto=tcp err=connection reset by peer", "count": 300, "state": "muted", "onsets": [60, 70, 400, 410]},
+            {"hash": "b" * 16, "pattern": "llama-cpp.service: slot print_timing: id # | task # |", "count": 90, "state": "new", "onsets": [65, 405]},
+            {"hash": "c" * 16, "pattern": "adguardhome-family.service: dnscrypt: decrypting message: failed", "count": 12, "state": "new", "addrs": ["10.30.0.24"]},
+            {"hash": "d" * 16, "pattern": "kernel: heliopause-knock: IN=family SRC=#.#.#.# DST=#.#.#.# DPT=#", "count": 9, "state": "known", "addrs": ["10.30.0.24", "10.30.0.1"]},
+            {"hash": "e" * 16, "pattern": "systemd-networkd.service: wan: Lost carrier", "count": 2, "state": "new", "addrs": ["10.30.0.1"]},
+            # first seen before its default mute existed: still recorded "new", left out by today's mutes
+            {"hash": "f" * 16, "pattern": 'adguardhome.service: #/#/# #:#:#.# [error] dnsproxy: reading msg proto=tcp err="reading len: read tcp #.#.#.#:#->#.#.#.#:#: read: connection reset by peer"',
+             "count": 35, "state": "new", "addrs": ["127.0.0.1"]},
+            {"hash": "9" * 16, "pattern": "llama-cpp.service: #.#.#.# I srv  server_on_li: listening on http://#.#.#.#:#", "count": 13, "state": "known", "addrs": ["127.0.0.1"]}])
+        self.mod.LW_DAYS = os.path.join(self.state_dir, "worker", "days")
+        rows, _ = self.mod.lw_day_rows(day)
+        mutes = self.mod.lw_effective_mutes({})
+        items, aliases = self.mod.lw_interesting(rows, {}, own={"10.30.0.1", "127.0.0.1"}, mutes=mutes)
+        hashes = {it["hash"] for it in items}
+        self.assertNotIn("f" * 16, hashes)
+        self.assertNotIn("9" * 16, hashes)
+        self.assertNotIn("a" * 16, hashes)                                             # muted: your call already
+        self.assertNotIn("b" * 16, hashes)                                             # Log AI's own lines
+        self.assertEqual(aliases, {})                                                  # DNS + a knock isn't a link; the router's own address never is
+        # act now without anything urgent behind it: kept as worth a look, and said so
+        ModelSite.llm = [("", json.dumps({"verdict": "act now", "findings": [{"what": "DNSCrypt failures", "evidence": ["P1"], "cause": "?", "action": "check", "confidence": "high"}]}), "stop")]
+        NTFY["posts"] = []
+        self.env["HELIOS_LW_HOUR"] = "14"
+        r = self.helios("logwatch-digest")
+        self.assertEqual((r["verdict"], r["sent"]), ("worth a look", ["logwatch"]))   # no Flare
+        self.assertIn("nothing it cited was urgent", NTFY["posts"][-1]["body"])
+        self.assertIn("muted or Log AI's own left out", NTFY["posts"][-1]["body"])
+        self.assertIn("act now only if something is broken right now", ModelSite.requests[-1]["messages"][0]["content"])
 
     def test_digest_runaway_and_bad_answers_fall_back(self):
         day = self.digest_setup()
@@ -4590,6 +4648,23 @@ class LogAi(unittest.TestCase):
         self.assertEqual(check("--digest"), 1)
         write_json(os.path.join(self.state_dir, "worker", "digest-request.json"), {"day": dt.date.today().isoformat()})
         self.assertEqual(check("--digest"), 0)
+
+    def test_time_zone(self):
+        zi = os.path.join(self.tmp, "zoneinfo")
+        os.makedirs(os.path.join(zi, "America"))
+        write_file(os.path.join(zi, "America", "Chicago"), "TZif")
+        self.env["TZDIR"] = zi
+        self.assertEqual(self.helios("status")["timeZone"]["applied"], "UTC")       # nothing set: UTC
+        r = self.helios("timezone-set", "America/Chicago")
+        self.assertEqual((r["timeZone"]["saved"], r["dirty"]), ("America/Chicago", True))
+        self.assertIn("Time zone: America/Chicago", self.helios("pending")["changes"])
+        for bad in ("Mars/Olympus", "../etc/passwd", "America/Chicago;rm", "a b"):
+            self.assertIn("isn't a time zone name", self.helios("timezone-set", bad, ok=False)["error"], bad)
+        self.assertIsNone(self.helios("timezone-set", "default")["timeZone"]["saved"])
+        conf = load_json(self.conf_path)
+        conf["timeZone"] = {"site": "Europe/Berlin", "saved": None, "applied": "Europe/Berlin"}
+        write_json(self.conf_path, conf)
+        self.assertIn("site.nix sets the time zone", self.helios("timezone-set", "America/Chicago", ok=False)["error"])
 
     def test_triage_still_sends_thinking_off(self):
         # logwatch.sh's triage request: enable_thinking false, JSON schema (unchanged by the summary)

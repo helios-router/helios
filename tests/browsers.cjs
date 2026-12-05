@@ -329,6 +329,8 @@ async function checkLogAiDigestAndModels(page) {
   await dg.getByText("The WAN link dropped three times overnight", { exact: false }).waitFor();
   const link = dg.getByRole("link", { name: "P1", exact: true }).first();
   if (await link.getAttribute("href") !== "#mutes/4c1f0e9a7b2d3e51") throw new Error("a finding's pattern doesn't link to the Mutes page");
+  await dg.getByRole("button", { name: "Wrong, but led to a fix", exact: true }).first().click();
+  await dg.locator('button[aria-pressed="true"]').filter({ hasText: "led to a fix" }).waitFor();
   await dg.getByRole("button", { name: "Useful", exact: true }).first().click();
   await dg.locator('button[aria-pressed="true"]').filter({ hasText: "Useful" }).waitFor();
   await dg.getByRole("button", { name: "Run now", exact: true }).click();

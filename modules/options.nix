@@ -153,6 +153,10 @@ in
   options.helios = {
     hostName = mkOption { type = types.str; default = "helios"; description = "Router hostname (also <hostName>.<domain>)."; };
     domain = mkOption { type = types.str; default = "home.arpa"; description = "Local DNS suffix handed out by DHCP. home.arpa is the standard for homes."; };
+    timeZone = mkOption {
+      type = types.nullOr types.str; default = null; example = "America/Chicago";
+      description = "The router's time zone (an IANA name). Schedules (Log AI, its daily summary, the reboot window) use the router's local time. null: Photosphere's setting (System → Advanced), else UTC.";
+    };
 
     gate = {
       enable = mkOption {
@@ -449,6 +453,7 @@ in
     # Everything helios-ctl / Photosphere need to know, generated from the options
     environment.etc."helios/config.json".text = builtins.toJSON {
       inherit (cfg) hostName domain configDir stateFile;
+      timeZone = { site = cfg.timeZone; saved = state.system.timeZone or null; applied = config.time.timeZone; };
       admin = { inherit (cfg.admin) user; sshKeys = builtins.length cfg.admin.sshKeys; totpDir = "/var/lib/helios/totp"; inherit (config.users) mutableUsers; };
       gate = cfg.internal.gate // { rescue = cfg.interfaces.rescueMac != null; };
       inherit (cfg.interfaces) wanVlan;
