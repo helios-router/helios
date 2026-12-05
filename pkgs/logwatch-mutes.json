@@ -64,6 +64,8 @@
       "message": "dnsproxy: (reading|writing) msg.*err=.*(connection reset by peer|broken pipe|i/o timeout|EOF)", "action": "ignore",
       "reason": "A device closed its DNS-over-TCP connection to AdGuard Home; the device's doing, not the router's." },
     { "id": "heliopause-knock", "message": "heliopause-knock: ", "action": "aurora",
-      "reason": "A lone hit on a web port of the trap: a scanner knocking. A sweep or the admin port still alerts." }
+      "reason": "A lone hit on a web port of the trap: a scanner knocking. A sweep or the admin port still alerts." },
+    { "id": "llama-cpp-info", "unit": "llama-cpp[.]service", "message": "^#[.]#[.]#[.]# I ", "action": "ignore",
+      "reason": "llama.cpp's own informational output (model load, slot timings, listening on): Podman files a container's stderr as errors." }
   ]
 }

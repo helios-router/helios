@@ -2562,6 +2562,9 @@ function logwatchCard(r, reload) {
     section("Your models", userModelsList(r, reload), addModelForm(r, reload),
       opt(S, "lanMirrors", "Allow LAN mirrors", "Also accept a link to a server on your own network (plain http allowed there). Off: internet https links only.")),
     section("Daily summary",
+      r.timeZone && r.timeZone.applied === "UTC" && browserTz() && browserTz() !== "UTC"
+        ? h("div", { class: "alert alert-warn small" }, `The router's clock is on UTC, so these times are UTC, not ${browserTz()}. `,
+          h("a", { href: "#advanced", onclick: () => setAdvanced(true) }, "Set its time zone"), " (System → Advanced).") : null,
       opt(S.digest, "enabled", "Send a daily summary", "Once a day, Log AI looks at the whole day before for connections a single check can't see: one warning starting right after another, a unit failing at the same hour, one address in several units' lines. Your regular checks pause while it runs."),
       h("div", { class: "inline-fields" },
         h("label", { class: "field" }, h("span", {}, "At (local time)"), h("input", { type: "time", class: "mono", value: S.digest.time || "10:00", oninput: ev => { S.digest.time = ev.target.value; } }),
@@ -2685,6 +2688,7 @@ function addModelForm(r, reload) {
 }
 // The daily summary (helios-ctl logwatch-digests): the latest in full, the 14 days
 // before, Useful / Wrong per finding (the shadow check keeps the tally), Run now
+const FEEDBACK_MARKS = { useful: "Useful", wrong: "Wrong", led: "Wrong, but led to a fix" };
 const VERDICT_KIND = { quiet: "ok", "worth a look": "warn", "act now": "bad" };
 function digestCard(d, reload) {
   const L = d.latest;
@@ -2698,8 +2702,9 @@ function digestCard(d, reload) {
     h("div", { class: "small muted" }, `Confidence ${f.confidence}. Patterns: `,
       ...f.evidence.flatMap((id, k) => [k ? ", " : "", byId[id] ? h("a", { href: `#mutes/${byId[id].hash}`, title: byId[id].pattern }, id) : id])),
     h("div", { class: "chips" },
-      ["useful", "wrong"].map(m => h("button", { class: "btn btn-link btn-sm" + ((L.feedback || {})[i] === m ? " on" : ""), "aria-pressed": String((L.feedback || {})[i] === m),
-        onclick: () => mark(i, (L.feedback || {})[i] === m ? "clear" : m) }, m === "useful" ? "Useful" : "Wrong")))))) : h("p", { class: "small" }, "No hidden patterns found."))
+      Object.entries(FEEDBACK_MARKS).map(([m, label]) => h("button", { class: "btn btn-link btn-sm" + ((L.feedback || {})[i] === m ? " on" : ""), "aria-pressed": String((L.feedback || {})[i] === m),
+        title: m === "led" ? "The model's reading was wrong, but it pointed at something worth fixing" : null,
+        onclick: () => mark(i, (L.feedback || {})[i] === m ? "clear" : m) }, label)))))) : h("p", { class: "small" }, "No hidden patterns found."))
     : L ? h("p", { class: "small muted" }, `Log AI didn't run: ${(L.meta || {}).error || (L.meta || {}).skipped || "unknown"}.`) : null;
   const items = L ? ((L.deterministic || {}).items || []) : [];
   return card("Daily summary", status,
@@ -2858,8 +2863,8 @@ function shadowCard(s) {
     list("Misses (it said Aurora)", s.examples.misses, () => "It went to Flare and is still unmuted."),
     s.models.length ? h("p", { class: "muted small" }, `Model: ${s.models.join(", ")}.`) : null,
     Object.keys(s.digest || {}).length ? h("div", {}, h("h3", {}, "Daily summary findings you marked"),
-      h("table", { class: "table small" }, h("thead", {}, h("tr", {}, ...["Model", "Days", "Findings", "Useful", "Wrong"].map(c => h("th", {}, c)))),
-        h("tbody", {}, Object.entries(s.digest).map(([m, t]) => h("tr", {}, h("td", { class: "mono" }, m), ...[t.days, t.findings, t.useful, t.wrong].map(v => h("td", {}, String(v)))))))) : null);
+      h("table", { class: "table small" }, h("thead", {}, h("tr", {}, ...["Model", "Days", "Findings", "Useful", "Wrong", "Wrong, led to a fix"].map(c => h("th", {}, c)))),
+        h("tbody", {}, Object.entries(s.digest).map(([m, t]) => h("tr", {}, h("td", { class: "mono" }, m), ...[t.days, t.findings, t.useful, t.wrong, t.led || 0].map(v => h("td", {}, String(v)))))))) : null);
 }
 function viewMutes(root) {
   const host = h("div", { class: "grid" });
@@ -3587,6 +3592,26 @@ function mountPodman(host, reloadServices) {
 
 const loadError = host => e => host.replaceChildren(h("div", { class: "alert alert-bad" }, e.message));
 
+// The router's time zone (helios-ctl timezone-set): every schedule (the reboot window,
+// Log AI's checks and its daily summary) runs on the router's clock, UTC until set
+const browserTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { return null; } };
+function timeZoneCard(tz, reload) {
+  const err = hwErr(), mine = browserTz();
+  const set = z => { err.hidden = true; api("timezone-set", z).then(() => hwSaved(z === "default" ? "Time zone back to the default" : `Time zone set to ${z}`, reload)).catch(e => hwShowErr(err, e)); };
+  const box = h("input", { type: "text", class: "mono", placeholder: "e.g. America/Chicago", "aria-label": "Time zone", spellcheck: "false", autocapitalize: "off", value: tz.saved || "" });
+  return card("Time zone", h("span", { class: "muted small" }, `${tz.applied} · ${tz.now}`),
+    h("p", { class: "muted small", style: "margin-top:0" }, "The router's clock. Every schedule runs on it: the reboot window, Log AI's checks and its daily summary, and its 08:00\u201322:00 \u201cdaytime\u201d for sending you anything."),
+    tz.site ? h("p", { class: "small" }, "Set in site.nix: ", h("span", { class: "mono" }, tz.site), ". Change it there.")
+      : h("div", {},
+        tz.applied === "UTC" && mine && mine !== "UTC" ? h("div", { class: "alert alert-warn small" }, `The router is on UTC, so its times are off from yours (${mine}).`) : null,
+        h("div", { class: "card-actions" },
+          mine && mine !== tz.applied ? h("button", { class: "btn btn-primary btn-sm", onclick: () => set(mine) }, `Use this device's time zone (${mine})`) : null,
+          tz.saved ? h("button", { class: "btn btn-link btn-sm", onclick: () => set("default") }, "Back to UTC") : null),
+        h("details", {}, h("summary", { class: "small" }, "Another time zone"),
+          h("div", { class: "inline-fields" }, box, h("button", { class: "btn btn-secondary btn-sm", onclick: () => set(box.value.trim()) }, "Set")))),
+    err);
+}
+
 function viewUpdates(root) {
   const upd = h("div"), mt = h("div");
   root.append(h("div", { class: "grid" }, upd, mt));
@@ -3642,8 +3667,10 @@ function viewLogAi(root) {
 }
 
 function viewAdvanced(root) {
-  const sys = h("div");
-  root.append(h("div", { class: "alert alert-info small" }, "System details and the tools underneath HeliOS. Hide this page again with the Basic/Advanced switch."), h("div", { class: "grid" }, sys));
+  const sys = h("div"), tzb = h("div");
+  const loadTz = () => api("status").then(st => tzb.replaceChildren(timeZoneCard(st.timeZone || { applied: "UTC", now: "" }, loadTz))).catch(loadError(tzb));
+  loadTz();
+  root.append(h("div", { class: "alert alert-info small" }, "System details and the tools underneath HeliOS. Hide this page again with the Basic/Advanced switch."), h("div", { class: "grid" }, sys, tzb));
   const link = (href, label, ext) => h("a", { href, target: ext ? "_blank" : null, rel: ext ? "noopener noreferrer" : null,
     onclick: ev => { if (!ext && window.cockpit && cockpit.jump) { ev.preventDefault(); cockpit.jump(href.replace(/^\.\./, "")); } } }, label);
   api("status").then(st => {

@@ -8,6 +8,12 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- Log AI's daily summary: a third mark per finding, **Wrong, but led to a fix**, for a
+  wrong reading that still pointed at something worth fixing. It's tallied apart, so
+  Useful stays a measure of the model being right.
+- The router's **time zone**, in Photosphere → System → Advanced (one tap to use your
+  device's) or `helios.timeZone` in site.nix. Until now it was always UTC, and every
+  schedule (the reboot window, Log AI's checks and daily summary) ran on UTC.
 - Log AI: a **daily summary**. Once a day (10:00 by default) Log AI looks at the whole
   day before for connections a per-warning check can't see: one warning starting right
   after another, a unit failing at the same hour, one address in several units' lines,
@@ -292,6 +298,17 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Log AI's daily summary was sent at 4 am: HeliOS never set a time zone, so the router
+  ran on UTC and "10:00" and "08:00-22:00" were UTC. The summary is now never sent at
+  night in the router's time (one written then goes out with the first check after
+  08:00, Flare included), and you can set the time zone (see Added).
+- Log AI's daily summary no longer cries wolf: muted warnings (also ones first seen
+  before their mute existed) and Log AI's own log lines are left out, an address only
+  links two units' lines when one of them is a firewall trap or a sign-in failure and
+  never when it's the router's own, and "act now" (the Flare push) needs a cited line
+  that is urgent, else it's kept as "worth a look". DHCP counts say they include renewals.
+- Log AI: llama.cpp's own informational output no longer counts as warnings (a default
+  mute; Podman files a container's stderr as errors).
 - Photosphere and Solar Wind explain whether a reboot will load a new kernel
   version, a rebuilt kernel, or changed kernel modules. An initrd-only update
   shows an informational notice in Photosphere and sends no Solar Wind push.
