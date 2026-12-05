@@ -289,7 +289,7 @@ in
         time.sleep(2)
         router.succeed("pkill tcpdump; sleep 1")
         captured = router.succeed(f"tcpdump -nr /tmp/{tag}.pcap 2>/dev/null | wc -l").strip()
-        print(router.succeed(f"tcpdump -nr /tmp/{tag}.pcap 2>/dev/null | head -20"))
+        print(router.succeed(f"tcpdump -c 20 -nr /tmp/{tag}.pcap 2>/dev/null"))   # -c, not | head: a pipe cut short fails under pipefail
         leaked = {t: heard(f"{tag}-{t}") for t in ("tcp", "udp", "new-tcp", "new-udp")}
         print(f"{mode}: {captured} packet(s) on the WAN outside the tunnel; heard during the outage: {leaked}; DNS: {dns.strip()[:300]}")
         # (what the tunnel still carried before it stopped isn't a leak: only the WAN address is)
