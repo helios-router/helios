@@ -2905,18 +2905,18 @@ function serviceOffCard(id, title, pitch, reload) {
 /* ----------------------------------------------------------- Reboots */
 const DAY_LABELS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]];
 const fmtWhen = t => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
-function rebootNow(r) {
-  return confirmDialog("Reboot the router now?", `Everything on your network loses internet for a minute or two while it restarts${r && r.needed ? ` into kernel ${r.installed}` : ""}.`, "Reboot now", true)
+function rebootNow() {
+  return confirmDialog("Reboot the router now?", "Everything on your network loses internet for a minute or two while it restarts.", "Reboot now", true)
     .then(ok => ok && api("reboot").then(() => toast("Rebooting — this page reconnects when the router is back")).catch(e => toast(e.message, true)));
 }
 // Overview banner: only when an installed update waits for a reboot
 function rebootBanner(r) {
   if (!r.needed) return "";
-  return h("div", { class: "alert alert-info", style: "display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:16px" },
-    h("div", { style: "flex:1;min-width:16em" }, h("strong", {}, "Reboot to finish an update. "),
-      r.installed && r.running ? `Kernel ${r.installed} is installed; the router still runs ${r.running}. ` : `Updated ${r.reasons.join(", ")} take effect after a reboot. `,
-      r.nextWindow ? `It reboots by itself ${fmtWhen(r.nextWindow)}.` : "Everything else is already updated."),
-    h("button", { class: "btn btn-primary btn-sm", onclick: () => rebootNow(r) }, "Reboot now"),
+  const warn = r.level === "warn";
+  return h("div", { id: "reboot-notice", class: `alert ${warn ? "alert-warn" : "alert-info"}`, style: "display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:16px" },
+    h("div", { style: "flex:1;min-width:16em" }, warn ? h("strong", {}, "Reboot to finish an update. ") : null,
+      r.message, r.nextWindow ? ` It reboots by itself ${fmtWhen(r.nextWindow)}.` : null),
+    h("button", { class: `btn ${warn ? "btn-primary" : "btn-secondary"} btn-sm`, onclick: rebootNow }, "Reboot now"),
     r.nextWindow ? null : h("a", { class: "btn btn-secondary btn-sm", href: "#updates" }, "Schedule…"));
 }
 // System → Updates: Maintenance card (reboot window)
@@ -2925,21 +2925,23 @@ function maintenanceCard(r, reload) {
   const days = h("div", { class: "net-grid" }, ...DAY_LABELS.map(([k, l]) => h("label", { class: "net-chip" + (w.days.includes(k) ? " on" : "") },
     h("input", { type: "checkbox", checked: w.days.includes(k), onchange: ev => { const set = new Set(w.days); ev.target.checked ? set.add(k) : set.delete(k);
       w.days = DAY_LABELS.map(([d]) => d).filter(d => set.has(d)); ev.target.parentElement.classList.toggle("on", ev.target.checked); } }), l)));
-  return card("Maintenance", r.needed ? statusEl("warn", "Reboot needed") : statusEl("ok", "Up to date"),
+  const status = r.level === "info" ? h("span", { class: "muted" }, "Early-boot update pending")
+    : r.needed ? statusEl("warn", "Reboot needed") : statusEl("ok", "Up to date");
+  return card("Maintenance", status,
     h("dl", { class: "kv" }, h("dt", {}, "Running kernel"), h("dd", { class: "mono" }, r.running || "—"),
       h("dt", {}, "Installed kernel"), h("dd", { class: "mono" }, r.installed || "—"),
       h("dt", {}, "Next reboot window"), h("dd", {}, r.nextWindow ? fmtWhen(r.nextWindow) : "None")),
-    h("p", { class: "muted small" }, "Most updates take effect right away. Only a new kernel waits for a reboot. NixOS has no live kernel patching, so a short scheduled reboot is the way to stay current."),
+    r.message ? h("p", { class: "muted small" }, r.message) : null,
     err,
     h("div", { class: "opt" }, h("label", { class: "switch" }, h("input", { type: "checkbox", checked: w.enabled, onchange: ev => { w.enabled = ev.target.checked; } }), h("strong", {}, "Reboot automatically when an update needs it")),
-      h("div", { class: "opt-desc" }, "Only in this window, only if a reboot is needed, never while a change is being applied, and a window missed while the router was off isn't caught up later. You get a notification first.")),
+      h("div", { class: "opt-desc" }, "Reboots only in this window when an update is pending and no change is being applied. A missed window is skipped. Kernel and module updates send a notification first.")),
     h("div", { class: "inline-fields", style: "align-items:flex-end" },
       h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Days"), days),
       h("label", { class: "field" }, h("span", {}, "Time"), h("input", { type: "time", value: w.time, oninput: ev => { w.time = ev.target.value; } }))),
     h("div", { class: "card-actions" },
       h("button", { class: "btn btn-primary btn-sm", onclick: () => { err.hidden = true;
         api("maintenance-set", JSON.stringify({ rebootWindow: w })).then(() => hwSaved("Reboot window saved", reload)).catch(e => hwShowErr(err, e)); } }, "Save"),
-      h("button", { class: "btn btn-secondary btn-sm", onclick: () => rebootNow(r) }, "Reboot now")));
+      h("button", { class: "btn btn-secondary btn-sm", onclick: rebootNow }, "Reboot now")));
 }
 
 const updateVersion = x => x ? `${x.rev.slice(0, 7)}${x.date ? ` (${new Date(x.date * 1000).toLocaleDateString()})` : ""}` : "—";

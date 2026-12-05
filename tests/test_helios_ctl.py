@@ -896,30 +896,72 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual(sorted(r["recovered"]), ["kea-dhcp4-server.service", "nftables.service"])
         self.assertEqual(load_json(state), {})
 
-    def test_reboot_status_window_and_notices(self):
-        def system(name, kernel):
-            d = os.path.join(self.fake, "nix/store", name); os.makedirs(d, exist_ok=True)
-            for part in ("kernel", "kernel-modules", "initrd"):
-                tgt = os.path.join(self.fake, "nix/store", f"x-linux-{kernel}", part); os.makedirs(os.path.dirname(tgt), exist_ok=True)
-                open(tgt, "a").close()
-                if not os.path.lexists(os.path.join(d, part)):
-                    os.symlink(tgt, os.path.join(d, part))
-            return d
-        os.makedirs(os.path.join(self.fake, "run"), exist_ok=True)
-        os.symlink(system("sys-a", "6.12.93"), os.path.join(self.fake, "run/booted-system"))
-        os.symlink(system("sys-a", "6.12.93"), os.path.join(self.fake, "run/current-system"))
+    def boot_generation(self, name, **changes):
+        store = os.path.join(self.fake, "nix/store")
+        generation = os.path.join(store, name)
+        os.makedirs(generation)
+        parts = {"kernel": "old-linux-6.12.93/bzImage", "kernel-modules": "old-linux-6.12.93-modules", "initrd": "old-initrd/initrd"}
+        parts.update(changes)
+        for part, path in parts.items():
+            target = os.path.join(store, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            open(target, "a").close()
+            os.symlink(target, os.path.join(generation, part))
+        return generation
+
+    def test_reboot_status_reasons_and_notices(self):
+        booted = self.boot_generation("booted")
+        os.symlink(booted, os.path.join(self.fake, "run/booted-system"))
+        current = os.path.join(self.fake, "run/current-system")
+        notice = os.path.join(self.data, "reboot-notice.json")
+        rebuild = "The kernel (6.12.93) was rebuilt; a reboot loads the new build."
+        cases = [
+            ({}, None, None, None),
+            ({"kernel": "new-linux-6.12.94/bzImage"}, "kernel", "warn",
+             "Kernel 6.12.94 is installed; the router still runs 6.12.93."),
+            ({"kernel": "new-linux-6.12.93/bzImage"}, "kernel-build", "warn", rebuild),
+            ({"kernel-modules": "new-linux-6.12.93-modules"}, "modules", "warn",
+             rebuild + " The change is in the kernel modules."),
+            ({"initrd": "new-initrd/initrd"}, "initrd", "info",
+             "Early-boot files changed (initrd). Nothing running is out of date; the change takes effect at the next reboot."),
+            ({"kernel": "other-linux-6.12.93/bzImage", "kernel-modules": "new-linux-6.12.93-modules",
+              "initrd": "new-initrd/initrd"}, "kernel-build", "warn",
+             rebuild + " The kernel modules also changed. Early-boot files also changed (initrd)."),
+        ]
+        for i, (changes, reason, level, message) in enumerate(cases):
+            with self.subTest(changes=changes):
+                if os.path.islink(current):
+                    os.unlink(current)
+                os.symlink(self.boot_generation(f"current-{i}", **changes), current)
+                status = self.helios("status")["reboot"]
+                result = self.helios("reboot-status")
+                self.assertEqual({key: result[key] for key in status}, status)
+                self.assertEqual((status["needed"], status["reason"], status["level"], status["message"]),
+                                 (bool(changes), reason, level, message))
+                self.assertEqual({part for part in status["booted"] if status["booted"][part] != status["current"][part]}, set(changes))
+                before = len(NTFY["posts"])
+                self.assertEqual(self.helios("reboot-check"), {"ok": True, **status})
+                if level == "warn":
+                    self.assertEqual(len(NTFY["posts"]), before + 1)
+                    self.assertEqual(NTFY["posts"][-1]["topic"], "aurora")
+                    self.assertTrue(NTFY["posts"][-1]["body"].startswith(message + " "))
+                    self.assertTrue(os.path.exists(notice))
+                elif level == "info":
+                    self.assertEqual(self.helios("reboot-window")["action"], "reboot")
+                    self.helios("reboot")
+                self.helios("reboot-check")
+                self.assertEqual(len(NTFY["posts"]), before + (level == "warn"))
+
+    def test_reboot_window(self):
+        booted = self.boot_generation("booted")
+        current = os.path.join(self.fake, "run/current-system")
+        os.symlink(booted, os.path.join(self.fake, "run/booted-system"))
+        os.symlink(booted, current)
         r = self.helios("reboot-status")
         self.assertEqual((r["needed"], r["running"], r["nextWindow"]), (False, "6.12.93", None))
         self.assertEqual(self.helios("reboot-window")["action"], "none")
-        # A new kernel installed: needed, both versions reported, one notice per kernel
-        os.remove(os.path.join(self.fake, "run/current-system"))
-        os.symlink(system("sys-b", "6.12.95"), os.path.join(self.fake, "run/current-system"))
-        r = self.helios("reboot-status")
-        self.assertEqual((r["needed"], r["running"], r["installed"]), (True, "6.12.93", "6.12.95"))
-        self.assertIn("kernel", r["reasons"])
-        self.assertTrue(self.helios("reboot-check")["needed"])
-        notice = os.path.join(self.data, "reboot-notice.json")
-        self.assertEqual(load_json(notice)["for"], "6.12.95")
+        os.unlink(current)
+        os.symlink(self.boot_generation("current", kernel="new-linux-6.12.94/bzImage"), current)
         # Window settings: validation, ordering of days, next window
         for bad, msg in (({"rebootWindow": {"days": []}}, "days"), ({"rebootWindow": {"time": "25:00"}}, "time"),
                          ({"rebootWindow": {"enabled": "yes"}}, "true or false"), ({"nope": 1}, "expected"),
@@ -4526,7 +4568,9 @@ class LogAi(unittest.TestCase):
         self.assertEqual((r["settings"]["schedule"]["from"], r["settings"]["schedule"]["days"], r["settings"]["digest"]["days"]), ("08:00", ["sat", "sun"], ["mon"]))
         for bad, msg in (({"schedule": {"from": "8:00"}}, "HH:MM"), ({"schedule": {"days": []}}, "at least one"), ({"schedule": {"days": ["mon", "mon"]}}, "list of days"),
                          ({"schedule": {"from": "09:00", "to": "09:00"}}, "must differ"), ({"schedule": {"at": 1}}, "schedule takes"),
-                         ({"schedule": {"enabled": 1}}, "true or false"), ({"digest": {"days": ["funday"]}}, "digest.days")):
+                         ({"schedule": {"enabled": 1}}, "true or false"), ({"digest": {"days": ["funday"]}}, "digest.days"),
+                         ({"schedule": {"days": [{"day": "mon"}]}}, "schedule.days"),
+                         ({"digest": {"days": [["mon"]]}}, "digest.days")):
             self.assertIn(msg, self.helios("logwatch-set", json.dumps(bad), ok=False)["error"], bad)
         # The ExecCondition: exit codes; and a skip outside the schedule sends no note
         def check(*args):
