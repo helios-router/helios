@@ -330,6 +330,31 @@ class HeliosCtl(unittest.TestCase):
         self.helios("confirm")
         self.assertFalse(self.helios("pending")["dirty"])
 
+    def test_dual_stack_source_blocks_and_router_destination(self):
+        rule = {"name": "No direct DNS", "enabled": True, "action": "block",
+                "source": {"type": "device", "ids": ["11:22:33:44:55:66"]},
+                "destination": {"type": "router", "ids": []},
+                "service": {"type": "custom", "entries": [{"proto": "both", "ports": "53"}]}}
+        result = self.firewall_edit("save-rule", rule=rule)
+        self.assertEqual(result["policy"]["rules"][0]["destination"], rule["destination"])
+        self.assertIn("unsupported source", self.firewall_edit("save-rule", ok=False, rule={
+            **rule, "source": rule["destination"]})["error"])
+        self.firewall_edit("save-rule", rule={**rule, "name": "No direct WAN DNS",
+            "destination": {"type": "wan", "ids": []}})
+        device = next(d for d in self.helios("devices")["devices"] if d["mac"] == "11:22:33:44:55:66")
+        self.helios("device-set", json.dumps({**device, "groups": ["kids"]}))
+        self.firewall_edit("save-rule", rule={**rule, "name": "No group DNS",
+            "source": {"type": "group", "ids": ["kids"]}})
+
+    def test_device_direct_dns_staged_and_preserved(self):
+        device = next(d for d in self.helios("devices")["devices"] if d["mac"] == "11:22:33:44:55:66")
+        result = self.helios("device-set", json.dumps({**device, "directDns": "block-encrypted"}))
+        self.assertEqual(result["device"]["directDns"], "block-encrypted")
+        self.assertIn("directDns", " ".join(self.helios("pending")["changes"]))
+        self.assertEqual(self.helios("device-set", json.dumps(device))["device"]["directDns"], "block-encrypted")
+        self.assertIn("Direct DNS", self.helios("device-set", json.dumps({**device, "directDns": "invalid"}), ok=False)["error"])
+        self.assertNotIn("directDns", self.helios("device-set", json.dumps({**device, "directDns": "inherit"}))["device"])
+
     def test_ordered_firewall_policy_is_staged_and_validates_references(self):
         first = self.helios("firewall-policy")
         self.assertIn("jellyfin", [s["id"] for s in first["services"]])

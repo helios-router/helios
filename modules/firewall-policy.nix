@@ -36,7 +36,7 @@ let
   safeReservation = d:
     let prefix = I.byName.${d.vlan}.prefix + ".";
         host = lib.removePrefix prefix d.ip;
-    in builtins.isString d.ip && lib.hasPrefix prefix d.ip
+    in matches "([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}" (d.mac or null) != null && builtins.isString d.ip && lib.hasPrefix prefix d.ip
       && matches "[1-9][0-9]{0,2}" host != null && lib.toInt host < 255;
   matchingDevices = selector: builtins.filter (device:
     if selector.type == "device" then lib.elem (macOf device) selector.ids
@@ -52,11 +52,11 @@ let
         else if kind == "device" then map macOf devices
         else groupIds;
     in
-      if kind == "any" || (destination && kind == "wan") then keys == [ ]
+      if kind == "any" || (destination && lib.elem kind [ "wan" "router" ]) then keys == [ ]
       else lib.elem kind [ "network" "device" "group" ] && keys != [ ]
         && builtins.all (key: lib.elem key referenced) keys
         && (kind == "network" || builtins.all (d: safeReservation d
-          && (action != "block" || I.byName.${d.vlan}.ipv6 == null)) (matchingDevices endpoint)));
+          && (action != "block" || !destination || I.byName.${d.vlan}.ipv6 == null)) (matchingDevices endpoint)));
   safeService = service: builtins.isAttrs service && (
     if (service.type or null) == "any" then true
     else if (service.type or null) == "custom" then safeEntries (service.entries or null)
@@ -79,36 +79,43 @@ let
       && ((d.groups or [ ]) == [ ] || (d.ip or null) != null && lib.elem d.vlan names && safeReservation d)) I.devices
     && builtins.isList rules && lib.length rules <= 128 && builtins.all safeRule rules && unique (ids rules);
 
-  # A null match means the rule has no endpoints on this path. An empty
-  # string matches the whole interface and covers both address families.
-  endpointMatch = direction: iface: endpoint:
-    if endpoint.type == "any" then (if lib.elem iface names then "" else null)
-    else if endpoint.type == "wan" then (if iface == "wan" then "" else null)
-    else if endpoint.type == "network" then (if lib.elem iface endpoint.ids then "" else null)
-    else let addresses = lib.sort builtins.lessThan (lib.unique (map (d: d.ip)
-      (builtins.filter (d: d.vlan == iface) (matchingDevices endpoint))));
-    in if addresses == [ ] then null else "ip ${direction} { ${lib.concatStringsSep ", " addresses} }";
+  # An empty list means no path; an empty string matches both address families.
+  # Device allows retain their existing IPv4 scope; source blocks additionally
+  # match IPv6 by ingress MAC, regardless of SLAAC address or delegated prefix.
+  endpointMatches = direction: iface: action: endpoint:
+    if iface == "__router" then lib.optional (endpoint.type == "router") ""
+    else if endpoint.type == "router" then [ ]
+    else if endpoint.type == "any" then lib.optional (lib.elem iface names) ""
+    else if endpoint.type == "wan" then lib.optional (iface == "wan") ""
+    else if endpoint.type == "network" then lib.optional (lib.elem iface endpoint.ids) ""
+    else let
+      selected = builtins.filter (d: d.vlan == iface) (matchingDevices endpoint);
+      addresses = lib.sort builtins.lessThan (lib.unique (map (d: d.ip) selected));
+      macs = lib.sort builtins.lessThan (lib.unique (map macOf selected));
+    in lib.optional (addresses != [ ]) "ip ${direction} { ${lib.concatStringsSep ", " addresses} }"
+      ++ lib.optional (direction == "saddr" && action == "block" && macs != [ ] && I.byName.${iface}.ipv6 != null)
+        "meta nfproto ipv6 ether saddr { ${lib.concatStringsSep ", " macs} }";
 
-  serviceMatches = service:
+  serviceMatches = router: service:
     if service.type == "any" then [ "" ]
-    else lib.unique (lib.concatMap (entry: map (proto: "${proto} dport ${entry.ports}")
+    else lib.unique (lib.concatMap (entry: map (proto: (if router then "meta l4proto ${proto} ct original proto-dst ${entry.ports}" else "${proto} dport ${entry.ports}"))
       (if entry.proto == "both" then [ "tcp" "udp" ] else [ entry.proto ]))
       (if service.type == "custom" then service.entries else byService.${service.serviceId}.entries));
 
   onPath = iif: oif: rule:
-    let source = endpointMatch "saddr" iif rule.source;
-        destination = endpointMatch "daddr" oif rule.destination;
-    in lib.optionals (rule.enabled && source != null && destination != null) (map (service: {
+    let sources = endpointMatches "saddr" iif rule.action rule.source;
+        destinations = endpointMatches "daddr" oif rule.action rule.destination;
+    in lib.optionals rule.enabled (lib.concatMap (source: lib.concatMap (destination: map (service: {
       inherit (rule) action;
       logId = if rule.log or false then rule.id else null;
       match = lib.concatStringsSep " " (builtins.filter (part: part != "") [ source destination service ]);
-    }) (serviceMatches rule.service));
+    }) (serviceMatches (oif == "__router") rule.service)) destinations) sources);
   paths = lib.listToAttrs (map (iif: lib.nameValuePair iif (lib.listToAttrs (map (oif:
     lib.nameValuePair oif (lib.concatMap (onPath iif oif) rules)
-  ) (names ++ [ "wan" ])))) names);
+  ) (names ++ [ "wan" "__router" ])))) names);
   count = lib.foldl' (total: matchesOnPath: total + lib.length matchesOnPath) 0
     (lib.concatMap builtins.attrValues (builtins.attrValues paths));
 in
-assert lib.assertMsg validate "state.json firewall: invalid rule, service, group or endpoint (device/group blocks require IPv4-only networks)";
+assert lib.assertMsg validate "state.json firewall: invalid rule, service, group or endpoint (destination device/group blocks require IPv4-only networks; IPv6 destination identity is not reliable)";
 assert lib.assertMsg (count <= 4096) "state.json firewall: policy expands to more than 4096 packet matches";
 paths

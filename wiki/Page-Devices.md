@@ -126,3 +126,10 @@ Buttons: **Save device / Save**, **Cancel**, and for named devices **Forget devi
 - Backend: `cmd_devices` (`pkgs/helios-ctl.py:414`), `cmd_device_set` (`:501`), `cmd_device_remove` (`:570`), `cmd_block` (`:779`), `cmd_restrict_unnamed` (`:462`), `restrict_status` (`:451`).
 - State keys in `state.json`: `devices[]` (`mac`, `name`, `vlan`, `ip`, `blocked`, `media`, `mediaServers`, `mediaServer`, `notes`, `dnsTier`) and `restrictUnnamed`.
 - Router side: DHCP reservations and `/etc/hosts` in `modules/galileo.nix`; pause set, media pinholes and restriction chains in `modules/heliopause.nix`.
+
+
+### Direct DNS for client-managed VPNs
+
+Edit a named device and select **Direct DNS**: use existing DNS policy (default), block TCP/UDP 53, or block TCP/UDP 53 and 853 (DNS-over-TLS and DNS-over-QUIC). Apply to activate. The setting is stored as optional `devices[].directDns` (`block` or `block-encrypted`; absent or `inherit` retains existing behaviour). It matches the device's network and MAC on both IPv4 and IPv6 before Magnetosphere redirects DNS queries. It does not need VPN endpoint addresses and does not block WireGuard transport on other ports.
+
+Local DNS, including `home.arpa`, may stop resolving. Ordinary routed LAN services on other ports are unchanged. Same-LAN traffic that never reaches HeliOS is outside its control, and this is not complete DNS-over-HTTPS protection. A VPN that uses UDP 53 or 853 as its **outer** transport is also blocked when that port is selected. The client must enforce its own VPN kill switch and any other DNS protocols it wants to prevent.

@@ -67,6 +67,27 @@ let
       source = { type = "device"; ids = [ "02:00:00:00:00:30" ]; };
       destination = { type = "device"; ids = [ "02:00:00:00:00:40" ]; };
     }) ];
+    policy-device-block = policy template.networks [ (blockRange // {
+      source = { type = "device"; ids = [ "02:00:00:00:00:20" ]; };
+      destination = selector "family";
+    }) ];
+    policy-router-dns = policy template.networks [ (blockRange // {
+      source = { type = "device"; ids = [ "02:00:00:00:00:30" ]; };
+      destination = { type = "router"; ids = [ ]; };
+      service = { type = "custom"; entries = [ { proto = "both"; ports = "53"; } ]; };
+    }) ];
+    policy-group-block = (policy template.networks [ (blockRange // {
+      source = { type = "group"; ids = [ "kids" ]; };
+      destination = selector "family";
+    }) ]) // { devices = map (d: if d.name == "t-laptop" then d // { groups = [ "kids" ]; } else d) devices; };
+    policy-ipv4-device-block = policy template.networks [ (blockRange // {
+      source = { type = "device"; ids = [ "02:00:00:00:00:40" ]; };
+      destination = { type = "wan"; ids = [ ]; };
+    }) ];
+    dns-leak-trusted = site template.networks (map (d: if d.name == "t-laptop" then d // { directDns = "block"; }
+      else d) devices);
+    dns-leak = site familyTier (map (d: if d.name == "f-tablet" then d // { directDns = "block-encrypted"; }
+      else d) devices);
     # family tablet on Kids, trusted laptop (unfiltered admin VLAN) on Family
     dns-device = site template.networks (dnsTier { f-tablet = "kids"; t-laptop = "family"; });
     # family uses Strict; the tablet inherits it, or explicitly picks Default

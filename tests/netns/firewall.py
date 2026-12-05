@@ -513,6 +513,36 @@ def dns(res):
     res["dns: dns-device: trusted laptop still reaches the tier listeners directly (admin)"] = \
         ask("T", "udp", "10.20.0.1", 5356, "td") == "strict"
     stop_traffic()
+    for variant in ("policy-router-dns", "dns-leak"):
+        load(variant)
+        for n, (proto, host, port) in enumerate([("udp", "10.30.0.1", 53),
+                ("tcp", "fd30::1", 53), ("tcp", NET, 53), ("udp", NET6, 53)]):
+            res[f"dns: {variant}: blocks {proto} {host}:{port}"] = ask("F", proto, host, port, f"b{n}") is None
+        res[f"dns: {variant}: other device unaffected"] = ask("I", "udp", "10.40.0.1", 53, "iq") == "default"
+        stop_traffic()
+    load("dns-leak-trusted")
+    for proto in ("tcp", "udp"):
+        for host in (NET, NET6):
+            srv = Peer("isp", "listen", proto, host, 53)
+            Peer("T", "connect", proto, host, 53).say("dns")
+            res[f"dns-leak: routed direct {proto} {host}:53 blocked"] = not srv.got("dns")
+            stop_traffic()
+    srv = Peer("isp", "listen", "tcp", NET, 853)
+    Peer("T", "connect", "tcp", NET, 853).say("dot")
+    res["dns-leak: port 853 remains available in port-53-only mode"] = srv.got("dot")
+    stop_traffic()
+    load("dns-leak")
+    for proto in ("tcp", "udp"):
+        for host in (NET, NET6):
+            srv = Peer("isp", "listen", proto, host, 853)
+            Peer("F", "connect", proto, host, 853).say("dot")
+            res[f"dns-leak: blocks {proto} {host}:853"] = not srv.got("dot")
+            stop_traffic()
+    for host in (NET, NET6):
+        srv = Peer("isp", "listen", "udp", host, 51820)
+        Peer("F", "connect", "udp", host, 51820).say("vpn")
+        res[f"dns-leak: WireGuard transport {host} unaffected"] = srv.got("vpn")
+        stop_traffic()
     # An open DNS flow when the override changes or is cleared: the old tier never answers again
     for old, new in (("base", "dns-device"), ("dns-device", "base"),
                      ("dns-network", "dns-network-default"), ("dns-network-default", "dns-network")):
@@ -618,6 +648,10 @@ def main():
         revoke(res, "higher-priority block shadows allow", "policy-allow-first", "policy-block-first", "F", "I", "10.40.0.100", 7300)
         revoke(res, "policy block takes priority over fallback", "family-reaches-iot", "policy-block-fallback", "F", "I", "10.40.0.100", 7315)
         revoke(res, "network policy covers IPv6", "policy-ipv6-allow", "base", "F", "T", "fd20::100", 7328)
+        revoke(res, "dual-stack source device block IPv4", "base", "policy-device-block", "T", "F", "10.30.0.100", 7308)
+        revoke(res, "dual-stack source device block IPv6", "base", "policy-device-block", "T", "F", "fd30::100", 7308)
+        revoke(res, "dual-stack source group block IPv6", "base", "policy-group-block", "T", "F", "fd30::100", 7308)
+        revoke(res, "IPv4-only source device block", "base", "policy-ipv4-device-block", "I", "isp", NET, 7308)
         revoke(res, "reserved device selectors match IPv4", "policy-device-allow", "base", "F", "I", "10.40.0.100", 7308)
         # Forgetting a device changes no rule, only the set of known devices: the
         # device's next packet is what shows it's no longer allowed
