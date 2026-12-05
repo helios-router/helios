@@ -29,7 +29,7 @@ in {
     ap.wait_for_unit("sshd.service")
     router.wait_for_unit("multi-user.target")
     ap.succeed("echo 3 > /run/ap-mode")
-    router.succeed("ssh-keygen -q -N '' -t ed25519 -f /tmp/client")
+    router.succeed('ssh-keygen -q -N "" -t ed25519 -f /tmp/client')
     public = router.succeed("cat /tmp/client.pub").strip()
     ap.succeed("install -dm700 /root/.ssh && echo " + shlex.quote(public) + " > /root/.ssh/authorized_keys")
     address = router.succeed("getent ahostsv4 ap | awk 'NR==1 {print $1}'").strip()
