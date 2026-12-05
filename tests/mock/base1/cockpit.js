@@ -38,6 +38,9 @@
   let svcOver = {}, svcOver0 = {};
   let restrictUnnamed = false, restrictUnnamed0 = false;
   let maint = { rebootWindow: { enabled: false, days: ["sun"], time: "04:00" } }, maint0 = JSON.parse(JSON.stringify(maint));
+  const defaultReboot = { needed: true, reason: "kernel", level: "warn", running: "6.12.93", installed: "6.12.95",
+    message: "Kernel 6.12.95 is installed; the router still runs 6.12.93. The kernel modules also changed. Early-boot files also changed (initrd)." };
+  let reboot = defaultReboot;
   let account = { totp: false, pending: null };
   let gate = { synced: false, enforced: false, passkeys: [], totp: false };
   let gateName = { applied: { domain: null, dnsProvider: null, acmeEmail: null }, saved: { domain: null, dnsProvider: null, acmeEmail: null } };
@@ -509,6 +512,7 @@
     return [base[0] * w, base[1] * (0.7 + 0.3 * Math.cos(t / 5))];
   }
   window.__solMock = { rates, setHeliosphere: on => { heliosphereOn = on; }, setDnsUpstreamDown: on => { dnsUpstreamDown = on; } };
+  window.__solMock.setRebootStatus = status => { reboot = status || defaultReboot; };
 
   function devicesOut() {
     const t = T();
@@ -1093,7 +1097,7 @@
       case "reboot-status": {
         const w = maint.rebootWindow, next = (() => { if (!w.enabled) return null; const [hh, mm] = w.time.split(":").map(Number), d = new Date();
           for (let i = 0; i < 8; i++) { const x = new Date(d); x.setDate(d.getDate() + i); x.setHours(hh, mm, 0, 0); if (w.days.includes(["sun", "mon", "tue", "wed", "thu", "fri", "sat"][x.getDay()]) && x > d) return Math.floor(x / 1000); } return null; })();
-        return { ok: true, needed: true, reasons: ["kernel", "kernel modules", "boot image"], running: "6.12.93", installed: "6.12.95", maintenance: JSON.parse(JSON.stringify(maint)), nextWindow: next };
+        return { ok: true, ...reboot, maintenance: JSON.parse(JSON.stringify(maint)), nextWindow: next };
       }
       case "maintenance-set": { const d = JSON.parse(rest[0]).rebootWindow || {};
         if (d.days && !d.days.length) return { ok: false, error: "days: one or more of mon, tue, wed, thu, fri, sat, sun" };

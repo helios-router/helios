@@ -2277,13 +2277,19 @@ CURRENT = os.environ.get("HELIOS_CURRENT_SYSTEM", "/run/current-system")
 REBOOT_NOTICE = os.path.join(DATA_DIR, "reboot-notice.json")
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 MAINT_DEFAULTS = {"rebootWindow": {"enabled": False, "days": ["sun"], "time": "04:00"}}
+BOOT_PARTS = {"kernel": "kernel", "kernel-modules": "kernel modules", "initrd": "boot image"}
 
 
-def _target(system, part):
+def _target(path):
     try:
-        return os.path.realpath(os.path.join(p(system), part))
+        return os.path.realpath(path, strict=True)
     except OSError:
         return None
+
+
+def _boot_targets(system):
+    root = _target(p(system))
+    return {part: _target(os.path.join(root, part)) if root else None for part in BOOT_PARTS}
 
 
 def _kernel_version(path):
@@ -2292,13 +2298,34 @@ def _kernel_version(path):
 
 
 def reboot_status():
-    reasons = []
-    for part, label in (("kernel", "kernel"), ("kernel-modules", "kernel modules"), ("initrd", "boot image")):
-        b, c = _target(BOOTED, part), _target(CURRENT, part)
-        if b and c and b != c:
-            reasons.append(label)
-    return {"needed": bool(reasons), "reasons": reasons,
-            "running": _kernel_version(_target(BOOTED, "kernel")), "installed": _kernel_version(_target(CURRENT, "kernel"))}
+    booted, current = _boot_targets(BOOTED), _boot_targets(CURRENT)
+    changed = [part for part in BOOT_PARTS if booted[part] and current[part] and booted[part] != current[part]]
+    running, installed = _kernel_version(booted["kernel"]), _kernel_version(current["kernel"])
+    reason = message = level = None
+    if changed:
+        level = "warn"
+        if "kernel" in changed:
+            if running and installed and running != installed:
+                reason = "kernel"
+                message = f"Kernel {installed} is installed; the router still runs {running}."
+            else:
+                reason = "kernel-build"
+                version = f" ({installed})" if installed and installed == running else ""
+                message = f"The kernel{version} was rebuilt; a reboot loads the new build."
+            if "kernel-modules" in changed:
+                message += " The kernel modules also changed."
+        elif "kernel-modules" in changed:
+            reason = "modules"
+            version = f" ({installed})" if installed else ""
+            message = f"The kernel{version} was rebuilt; a reboot loads the new build. The change is in the kernel modules."
+        else:
+            reason, level = "initrd", "info"
+            message = "Early-boot files changed (initrd). Nothing running is out of date; the change takes effect at the next reboot."
+        if level == "warn" and "initrd" in changed:
+            message += " Early-boot files also changed (initrd)."
+    return {"needed": bool(changed), "reason": reason, "reasons": [BOOT_PARTS[part] for part in changed],
+            "booted": booted, "current": current, "running": running, "installed": installed,
+            "message": message, "level": level}
 
 
 def maint_settings(s):
@@ -2356,10 +2383,13 @@ def cmd_reboot(a):
     """Reboot now (from Photosphere) — refused while a change is being applied/confirmed."""
     if _apply_busy():
         fail("a change is being applied: confirm or roll it back first")
+    rs = reboot_status()
     r = run(["systemctl", "reboot", "--no-block"], timeout=15)
     if r.returncode != 0:
         fail(f"reboot refused: {(r.stderr or '').strip()[:200] or 'systemctl failed'}")
-    notify("aurora", "Rebooting", "The router is restarting now" + (f" to run kernel {reboot_status()['installed']}." if reboot_status()["needed"] else "."))
+    if rs["level"] != "info":
+        message = f" {rs['message']}" if rs["message"] else ""
+        notify("aurora", "Rebooting", "The router is restarting now." + message)
     out({"ok": True})
 
 
@@ -2370,29 +2400,30 @@ def cmd_reboot_window(a):
         out({"ok": True, "action": "none", "reason": "no reboot needed"})
         return
     if _apply_busy():
-        notify("aurora", "Scheduled reboot skipped", "A change was being applied; HeliOS will try at the next window.")
+        if rs["level"] == "warn":
+            notify("aurora", "Scheduled reboot skipped", "A change was being applied; HeliOS will try at the next window.")
         out({"ok": True, "action": "skipped", "reason": "apply in progress"})
         return
-    notify("aurora", "Rebooting for an update", f"Scheduled reboot: kernel {rs['running']} → {rs['installed']}. Back in a minute or two.")
+    if rs["level"] == "warn":
+        notify("aurora", "Rebooting for an update", f"Scheduled reboot. {rs['message']} Back in a minute or two.")
     run(["systemctl", "reboot", "--no-block"], timeout=15)
     out({"ok": True, "action": "reboot"})
 
 
 def cmd_reboot_check(a):
-    """Daily: tell the owner once per new kernel that a reboot is waiting."""
+    """Daily: tell the owner once per pending kernel or module build."""
     rs = reboot_status()
-    if not rs["needed"]:
-        out({"ok": True, "needed": False})
-        return
-    seen = read_json(REBOOT_NOTICE, {}) or {}
-    key = rs["installed"] or ",".join(rs["reasons"])
-    if seen.get("for") != key:
-        m = maint_settings(read_json(STATE, {}) or {})
-        nxt = next_window(m["rebootWindow"])
-        when = f" It will reboot at {dt.datetime.fromtimestamp(nxt).strftime('%a %H:%M')}." if nxt else " Reboot when it suits you (Overview → Reboot now)."
-        notify("aurora", "Reboot needed", f"Kernel {rs['installed']} is installed; the router still runs {rs['running']}.{when}")
-        write_json(REBOOT_NOTICE, {"for": key, "at": now()})
-    out({"ok": True, "needed": True, **rs})
+    if rs["level"] == "warn":
+        builds = [rs["current"][part] for part in ("kernel", "kernel-modules")]
+        key = hashlib.sha256(json.dumps(builds).encode()).hexdigest()
+        seen = read_json(REBOOT_NOTICE, {}) or {}
+        if seen.get("for") != key:
+            m = maint_settings(read_json(STATE, {}) or {})
+            nxt = next_window(m["rebootWindow"])
+            when = f" It will reboot at {dt.datetime.fromtimestamp(nxt).strftime('%a %H:%M')}." if nxt else " Reboot when it suits you (Overview → Reboot now)."
+            notify("aurora", "Reboot needed", rs["message"] + when)
+            write_json(REBOOT_NOTICE, {"for": key, "at": now()})
+    out({"ok": True, **rs})
 
 
 # ------------------------------------------------------------- recovery
@@ -5610,6 +5641,7 @@ def cmd_status(a):
         "domain": CFG.get("domain"),
         "reservedNames": CFG.get("reservedNames", []),
         "firewall": {"policy": CFG.get("firewallPolicy", False)},
+        "reboot": reboot_status(),
         "solarWind": {"enabled": bool(SW.get("enable")), "exposure": SW.get("exposure"), "url": sw_public_url(),
                       "configured": os.path.exists(SW_ENV)},
         "uptime": float(up[0]) if up else None,

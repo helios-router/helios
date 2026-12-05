@@ -241,6 +241,30 @@ async function checkOverviewUpdates(page) {
   await page.reload();
 }
 
+async function checkRebootNotice(page) {
+  await page.goto(url + "#overview");
+  await page.locator("#reboot-notice.alert-warn").getByText(/Kernel 6\.12\.95 is installed/).waitFor();
+
+  const message = "Early-boot files changed (initrd). Nothing running is out of date; the change takes effect at the next reboot.";
+  await page.evaluate(message => window.__solMock.setRebootStatus({
+    needed: true, reason: "initrd", level: "info", running: "6.12.93", installed: "6.12.93", message,
+  }), message);
+  try {
+    await page.goto(url + "#updates");
+    const maintenance = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Maintenance", exact: true }) });
+    await maintenance.getByText("Early-boot update pending", { exact: true }).waitFor();
+    await maintenance.getByText(message, { exact: true }).waitFor();
+    if (await maintenance.locator(".icon.warn").count()) throw new Error("Maintenance warns for an initrd-only update");
+
+    await page.goto(url + "#overview");
+    const info = page.locator("#reboot-notice.alert-info:not(.alert-warn)");
+    await info.getByText(message, { exact: true }).waitFor();
+    if (await info.getByText("Reboot to finish an update.").count()) throw new Error("Overview urges a reboot for an initrd-only update");
+  } finally {
+    await page.evaluate(() => window.__solMock.setRebootStatus(null));
+  }
+}
+
 // Each moved card is on its new page and gone from Advanced
 async function checkMovedCards(page) {
   const places = { updates: ["HeliOS updates", "Maintenance"], account: ["Admin account", "Passkey sign-in"],
@@ -921,6 +945,8 @@ async function run(engine, size) {
     await page.locator("#dns-health").getByText(/connection reset by peer/).waitFor();
     await page.evaluate(() => window.__solMock.setDnsUpstreamDown(false));
   } catch (error) { fail(`DNS upstream warning: ${error.message}`); }
+  await page.goto(url + "#devices");
+  await checkRebootNotice(page).catch(error => fail(`reboot notice: ${error.message}`));
   await checkNotifyTopics(page).catch(error => fail(`notification topics: ${error.message}`));
   await checkNotifyHistory(page).catch(error => fail(`notification history: ${error.message}`));
   await checkMovedCards(page).catch(error => fail(`moved cards: ${error.message}`));
