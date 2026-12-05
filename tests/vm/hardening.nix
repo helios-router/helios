@@ -199,6 +199,25 @@ in
         assert digest["meta"].get("error") == "the model isn't downloaded yet", digest["meta"]
         assert router.succeed("stat -c %a /var/lib/logwatch/worker/digests").strip() == "700"
 
+    with subtest("Log AI: a large batch reaches the container whole"):
+        # No model here, so drop the unit's model checks, and the report that consumes the record
+        dropin = "/run/systemd/system/logwatch.service.d"
+        router.succeed("systemctl stop logwatch.timer")
+        router.succeed(f"mkdir -p {dropin} && printf '[Service]\\nExecCondition=\\nExecStartPre=\\nExecStopPost=\\n' > {dropin}/test.conf")
+        router.succeed("systemctl daemon-reload && rm -f /var/lib/logwatch/journal.cursor")
+        router.succeed("systemctl start logwatch.service")   # the first run only sets the cursor
+        # Far more than a pipe holds
+        router.succeed("for i in $(seq 2000); do echo \"batch test warning $i $(printf 'x%.0s' $(seq 200))\"; done"
+                       " | systemd-cat -t batchtest -p warning && journalctl --sync")
+        since = router.succeed("date +%s").strip()
+        router.succeed("systemctl start logwatch.service")
+        out = router.succeed(f"journalctl --since=@{since} -o cat")
+        assert "Failed to write container stdin" not in out, out
+        record = json.loads(router.succeed("cat /var/lib/logwatch/worker/last-run.json"))
+        assert record["result"] == "unreachable", record
+        router.fail("test -e /var/lib/logwatch/batch.json")
+        router.succeed(f"rm -r {dropin} && systemctl daemon-reload && systemctl start logwatch.timer")
+
     with subtest("Remote access: container up, folders owned by their services"):
         router.wait_for_unit("container@heliosphere.service", timeout=300)
         # networkd leaves the container link alone (systemd's default for it runs a

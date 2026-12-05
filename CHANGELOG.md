@@ -292,6 +292,9 @@ track `main` through the flake, and the commit hash is the version.
   ten web-port connections in a row. Every trapped port is still dropped.
 
 ### Fixed
+- Log AI: a check no longer logs `Failed to write container stdin` warnings or risks
+  losing journal warnings on the way into its container. The batch is now handed over
+  as a file instead of a pipe.
 - Photosphere's Apply and Update dialogs omit the expected Git dirty-tree
   warning while testing changes when only `state.json` or `flake.lock`,
   respectively, has changed. Other warnings and the raw build log are available.

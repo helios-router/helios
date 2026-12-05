@@ -3713,6 +3713,17 @@ class LogwatchScript(unittest.TestCase):
         # Still a verdict for the Log AI topic: nothing unusual
         self.assertEqual(self.last_run(), {"result": "quiet", "critical": 0, "muted": 0, "escalated": 0, "watching": 0, "mutedPatterns": []})
 
+    def test_reads_entries_from_logwatch_input(self):
+        entries = (journal(ADGUARD_ERROR), journal("Failed to start foo.service"))
+        self.run_logwatch(*entries)
+        expected, prompts = self.last_run(), list(self.prompts)
+        os.remove(os.path.join(self.tmp, "seen.tsv"))
+        del self.prompts[:]
+        path = os.path.join(self.tmp, "batch.json")
+        write_file(path, "\n".join(entries) + "\n")
+        self.run_logwatch(LOGWATCH_INPUT=path)   # stdin is empty
+        self.assertEqual((self.last_run(), self.prompts), (expected, prompts))
+
     def test_records_the_run_for_the_verdict(self):
         self.run_logwatch(journal(ADGUARD_ERROR), journal("Failed to start foo.service"))
         rec = self.last_run()
