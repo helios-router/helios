@@ -11,6 +11,7 @@ const fs = require("fs");
 const path = require("path");
 
 const [url, outDir, list = "firefox,webkit"] = process.argv.slice(2);
+const COCKPIT_CSP = "default-src 'self'; connect-src 'self' ws: wss:; form-action 'self'; base-uri 'self'; object-src 'none'; font-src 'self' data:; img-src 'self' data:";
 if (!url || !outDir) { console.error("usage: node tests/browsers.cjs <demo-url> <out-dir> [engines]"); process.exit(2); }
 fs.mkdirSync(outDir, { recursive: true });
 const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1366, height: 900 } };
@@ -303,6 +304,9 @@ async function checkLogAiPrompt(page) {
   if (await turnOn.count()) await turnOn.click();
   const box = view.getByLabel("Instructions for the model", { exact: true });
   await box.waitFor();
+  // Full width under Cockpit's policy (inline style attributes are dropped there)
+  const [bw, sw] = await box.evaluate(e => [e.offsetWidth, e.closest(".card-section").offsetWidth]);
+  if (bw < sw * 0.9) throw new Error(`the instructions box is ${bw}px wide in a ${sw}px section`);
   if (!(await box.inputValue()).startsWith("You triage Linux log warnings")) throw new Error("the default prompt isn't shown");
   const section = view.locator(".card-section").filter({ has: page.getByRole("heading", { name: /^Instructions for the model/ }) });
   await section.getByText("Default", { exact: true }).waitFor();
@@ -880,12 +884,23 @@ async function checkMutes(page) {
 async function run(engine, size) {
   const browser = await pw[engine].launch();
   const ctx = await browser.newContext({ viewport: SIZES[size], deviceScaleFactor: 1 });
+  // Cockpit serves a package page under this policy (no style-src: inline style
+  // attributes are dropped, only CSSOM styles apply). The demo server sends none, so add it.
+  await ctx.route("**/photosphere/index.html*", async route => {
+    const r = await route.fetch();
+    await route.fulfill({ response: r, headers: { ...r.headers(), "content-security-policy": COCKPIT_CSP } });
+  });
   // Advanced mode on, so every tab is reachable
   await ctx.addInitScript(() => { try { localStorage.setItem("photosphere-advanced", "1"); } catch (e) { /* ignore */ } });
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(`pageerror: ${e.message}`));
-  page.on("console", m => { if (m.type() === "error") errors.push(`console: ${m.text()}`); });
+  // WebKit under Cockpit's policy logs "Refused to apply a stylesheet" for a style Playwright
+  // itself injects (once per page). Photosphere adds no stylesheets; its own inline-style
+  // violations would read "Refused to apply inline style", and Firefox and Chromium run
+  // under the same policy and still fail on any of those.
+  const playwrightNoise = t => engine === "webkit" && t.startsWith("Refused to apply a stylesheet because its hash");
+  page.on("console", m => { if (m.type() === "error" && !playwrightNoise(m.text())) errors.push(`console: ${m.text()}`); });
   const res = { engine, size, problems: [], pages: 0 };
   const fail = msg => res.problems.push(msg);
 
@@ -958,7 +973,9 @@ async function run(engine, size) {
         fail("DNS & filtering: Default does not link to the shared AdGuard dashboard");
       }
     }
-    await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true });
+    // caret: "initial": Playwright otherwise injects a <style> to hide the caret, which
+    // Cockpit's policy (no style-src) blocks in WebKit as a console error
+    await page.screenshot({ path: path.join(outDir, `${engine}-${size}-${tab}.png`), fullPage: true, caret: "initial" });
     res.pages++;
   }
   page.setDefaultTimeout(10000);
