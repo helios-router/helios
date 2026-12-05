@@ -564,6 +564,46 @@ def dns(res):
         stop_traffic()
 
 
+def address_policies(res):
+    for host in (NET, NET6):
+        load("vpn-allowlist")
+        srv = Peer("isp", "listen", "udp", host, 51820)
+        cli = Peer("T", "connect", "udp", host, 51820)
+        cli.say("vpn")
+        srv.say("reply")
+        res[f"approved VPN endpoint {host} works"] = srv.got("vpn") and cli.got("reply")
+        load("vpn-removed")
+        srv.say("revoked-reply")
+        cli.say("revoked")
+        res[f"address edit revokes {host} in both directions"] = not srv.got("revoked") and not cli.got("revoked-reply")
+        stop_traffic()
+        for variant, port in (("vpn-block-first", 51820), ("vpn-allowlist", 51821), ("vpn-removed", 51820)):
+            load(variant)
+            srv = Peer("isp", "listen", "udp", host, port)
+            Peer("T", "connect", "udp", host, port).say("blocked")
+            res[f"{variant} denies {host}:{port}"] = not srv.got("blocked")
+            stop_traffic()
+        load("vpn-allowlist")
+        srv = Peer("F", "listen", "tcp", "fd30::100" if ":" in host else "10.30.0.100", 7300)
+        Peer("T", "connect", "tcp", "fd30::100" if ":" in host else "10.30.0.100", 7300).say("lan")
+        res[f"WAN allowlist preserves LAN connectivity ({host})"] = srv.got("lan")
+        stop_traffic()
+    for proto in ("tcp", "udp"):
+        load("forward-restricted")
+        srv = Peer("F", "listen", proto, "10.30.0.100", 17451)
+        cli = Peer("isp", "connect", proto, "192.0.2.254", 17450)
+        cli.say("allowed")
+        srv.say("reply")
+        res[f"approved forward source ({proto})"] = srv.got("allowed") and cli.got("reply")
+        load("forward-source-removed")
+        srv.say("revoked-reply")
+        cli.say("revoked")
+        res[f"forward source edit revokes both directions ({proto})"] = not cli.got("revoked-reply") and not srv.got("revoked")
+        Peer("isp", "connect", proto, "192.0.2.254", 17450).say("new-denied")
+        res[f"unapproved new forward source ({proto})"] = not srv.got("new-denied")
+        stop_traffic()
+
+
 def manual_forwards(res):
     wan = "192.0.2.254"
     load("manual-forward-https")
@@ -661,6 +701,9 @@ def main():
         pause(res, v6=True)
         related(res)
         dns(res)
+        revoke(res, "address source block IPv4", "base", "address-source-block", "T", "F", "10.30.0.100", 7308)
+        revoke(res, "address source block IPv6", "base", "address-source-block", "T", "F", "fd30::100", 7308)
+        address_policies(res)
         manual_forwards(res)
         trap(res)
         for name, ok in res.items():
