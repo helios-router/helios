@@ -439,6 +439,7 @@ in
     # Everything helios-ctl / Photosphere need to know, generated from the options
     environment.etc."helios/config.json".text = builtins.toJSON {
       inherit (cfg) hostName domain configDir stateFile;
+      radius = { enabled = cfg.radius.enable; inherit (cfg.radius) grants qualifiedDataVlans; };
       admin = { inherit (cfg.admin) user; sshKeys = builtins.length cfg.admin.sshKeys; totpDir = "/var/lib/helios/totp"; inherit (config.users) mutableUsers; };
       gate = cfg.internal.gate // { rescue = cfg.interfaces.rescueMac != null; };
       inherit (cfg.interfaces) wanVlan;

@@ -708,6 +708,26 @@ const deviceNameHint = d => {
   const slug = x => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
   return slug(d.hostname) || (d.private ? "" : slug(String(d.vendor || "").split(/[\s,.]+/)[0]));
 };
+function wifiEnrollment(d, reload) {
+  const rows = d.wifiAssignment.identities;
+  const choose = identity => {
+    dialog.close();
+    const cert = h("textarea", { rows: 8, style: "width:100%", placeholder: "-----BEGIN CERTIFICATE-----" });
+    const err = hwErr();
+    modal({ title: "Enroll " + identity.id, body: [
+      h("p", {}, "Paste the public client certificate issued by your dedicated EAP CA. Never enter a private key. This identity must already have an independent site grant."), err, cert
+    ], foot: close => [
+      h("button", { class: "btn btn-primary", onclick: () => apiInput(cert.value, "radius-enroll", identity.id).then(() => { close(); reload(); }).catch(e => hwShowErr(err, e)) }, "Enroll certificate"),
+      h("button", { class: "btn btn-link", onclick: close }, "Cancel")
+    ] });
+  };
+  const dialog = modal({ title: "Wi-Fi identities — " + d.name, body: [
+    h("p", {}, "Network grants are configured independently by the owner. Enrollment does not prove AP forwarding."),
+    ...rows.map(identity => h("div", { class: "hw-dev" }, h("strong", {}, identity.id), " ", h("span", { class: "badge" }, identity.status),
+      identity.status === "not enrolled" ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => choose(identity) }, "Enroll") :
+      identity.status === "enrolled" ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog("Permanently revoke identity?", "The certificate will be rejected on reauthentication. Configuration rollback cannot undo revocation.", "Revoke", true).then(ok => ok && api("radius-revoke", identity.id).then(() => { dialog.close(); reload(); })).catch(e => toast(e.message, true)) }, "Revoke") : null))
+  ], foot: close => [h("button", { class: "btn btn-secondary", onclick: close }, "Close")] });
+}
 function viewDevices(root) {
   const body = h("tbody");
   const chipsBox = h("div", { class: "chips" });
@@ -779,8 +799,12 @@ function viewDevices(root) {
             deviceMaker(d) && (d.known || d.hostname || d.private) ? h("div", { class: "secondary maker" + (d.private ? " muted" : ""), title: d.private
               ? "This device uses a randomised address, so its maker can't be looked up. Phones and laptops do this on Wi-Fi."
               : "Maker, looked up from the MAC address on the router (offline)" }, deviceMaker(d)) : null,
-            h("div", { class: "secondary mono" }, d.mac)))),
-        h("td", { "data-label": "Network" }, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null),
+            h("div", { class: "secondary mono" }, d.mac),
+            ...(d.wirelessAssociations || []).map(a => h("div", { class: "secondary" }, "Wi-Fi: " + a.ap + " / " + (a.ssid || a.interface) + " · " + fmtAgo(a.surveyedAt)) )))),
+        h("td", { "data-label": "Network" }, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null,
+          ...(d.wirelessAssociations || []).map(a => h("div", { class: "muted small" }, "SSID-level only · " + (a.observedBssVlan == null ? "BSS VLAN unknown" : "observed BSS VLAN " + a.observedBssVlan) + " · changing reservation does not move station")),
+          d.wifiAssignment ? h("div", { class: "muted small" }, `Wi-Fi: ${d.wifiAssignment.status} · requested ${d.wifiAssignment.requested} · DHCP observation ${d.wifiAssignment.observed || "unknown"} (not AP verified)`,
+            d.wifiAssignment.fallbackSsids.length ? h("div", {}, "Manual fallback (configured): " + d.wifiAssignment.fallbackSsids.join(", ")) : null) : null),
         h("td", { class: "mono", "data-label": "Address" }, d.current_ip || "—", d.known && d.ip ? h("div", { class: "muted small" }, d.ip === d.current_ip ? "fixed" : `fixed ${d.ip}`) : h("div", { class: "muted small" }, "DHCP")),
         h("td", { "data-label": "DNS" }, deviceDnsTierLabel(dns, tier), h("div", { class: "muted small" }, dnsDetails)),
         h("td", { "data-label": "Groups" }, groups.length
@@ -789,6 +813,7 @@ function viewDevices(root) {
         h("td", { class: "muted small", "data-label": "Seen" }, d.online ? "Now" : d.lease_since ? fmtAgo(d.lease_since) : "—"),
         h("td", { class: "actions" },
           firewallPolicy && d.known && d.ip && netInfo(d.vlan).role !== "mgmt" ? h("a", { class: "btn btn-link btn-sm", href: firewallDeviceLink(d.mac), "aria-label": `Firewall for ${d.name}` }, "Firewall") : null,
+          d.known && d.wifiAssignment ? h("button", { class: "btn btn-link btn-sm", onclick: () => wifiEnrollment(d, load) }, "Wi-Fi identity") : null,
           h("button", { class: "btn btn-secondary btn-sm", onclick: () => editDevice(d, devices, load, firewallGroups, dns) }, d.known ? "Edit" : "Name it")));
     }));
     if (!rows.length) body.replaceChildren(h("tr", {}, h("td", { colspan: 8 }, h("div", { class: "empty" }, "No devices match."))));
@@ -1740,9 +1765,93 @@ function viewHardware(root) {
   const load = () => Promise.all([loadNetworks(), api("hardware")]).then(([, hw]) => { draw(hw); })
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   const draw = hw => {
-    const cards = [suggestionsCard(hw), portsCard(hw), manualCard(hw), upsCard(hw), driversCard(hw, load), securityCard(hw)].filter(Boolean);
+    const cards = [suggestionsCard(hw), portsCard(hw), manualCard(hw), aethonCard(hw), upsCard(hw), driversCard(hw, load), securityCard(hw)].filter(Boolean);
     root.replaceChildren(h("div", { class: "grid" }, ...cards));
   };
+
+  function aethonCard(hw) {
+    const aps = hw.devices.filter(d => d.kind === "ap");
+    const radius = hw.radius || {};
+    const survey = d => api("aethon", "survey", d.id).then(r => {
+      const inv = r.inventory;
+      const desired = deep(d.ssids || []);
+      const names = [...new Set(inv.ssidSlots.filter(slot => slot.ssid).map(slot => slot.ssid))];
+      const selectors = names.map(name => {
+        const select = h("select", {}, h("option", { value: "" }, "Not assigned"),
+          ...NETWORKS.map(n => h("option", { value: n.name }, n.label)));
+        select.value = (desired.find(x => x.ssid === name) || {}).network || "";
+        return { name, select };
+      });
+      const err = hwErr();
+      modal({ title: d.label + " — Aethon inventory", wide: true, body: [
+        h("p", {}, "Read-only AP access. Saving desired SSID mappings does not change AP forwarding. Station VLAN and PPSK forwarding are not qualified."),
+        h("p", {}, [inv.model, inv.revision, inv.firmwareBuild].filter(Boolean).join(" · ")),
+        inv.model === "RT-AX88U" ? h("div", { class: "alert alert-info small" },
+          "AX88U Merlin 388.13: guest SSID tagged forwarding was physically demonstrated; persistence and remote writes are not qualified. Individual station VLAN moves are unsupported.") : null,
+        h("p", {}, "Radios: " + (inv.radios.join(", ") || "unknown")),
+        h("p", {}, "Capabilities: " + (r.advertisedMethods.join(", ") || "no remote assignment methods") + " · controller writes disabled"),
+        h("p", { class: "muted small" }, "Transaction status, rollback countdown and recovery diagnostics are unavailable via the current agent HTTP API."),
+        h("h3", {}, "SSID slots — desired versus observed"),
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["Slot / SSID", "Desired", "Observed bridge / VLAN", "Status"].map(x => h("th", {}, x)))),
+          h("tbody", {}, (r.assignments || []).map(slot => h("tr", {},
+            h("td", {}, [slot.slot, slot.interface, slot.ssid, slot.authentication, slot.enabled === false ? "disabled" : null].filter(Boolean).join(" · ")),
+            h("td", {}, slot.desiredNetwork || "Not assigned"),
+            h("td", {}, [slot.bridge, slot.observedVlan == null ? "VLAN unknown" : "VLAN " + slot.observedVlan, slot.taggedParent].filter(Boolean).join(" · ")),
+            h("td", {}, slot.status === "topology-match" ? "Topology matches (not dataplane verified)" : slot.status)))))),
+        h("h3", {}, "Desired SSID network mappings"),
+        h("p", { class: "muted small" }, "Planning only. All BSSs with the same SSID share one desired network; no AP operations are sent."),
+        ...selectors.map(x => h("label", { class: "field" }, x.name, x.select)), err,
+        h("h3", {}, "Wireless associations"),
+        inv.wirelessClients ? h("div", {},
+          h("p", { class: "muted small" }, inv.wirelessClients.complete ? "Complete association survey at request time." : "Partial association survey; missing clients are not necessarily disconnected."),
+          h("ul", {}, inv.wirelessClients.interfaces.map(i => h("li", {}, i.interface + " · " +
+            (i.associationAvailable ? "Associations available" : "Associations unavailable") + " · AP isolation " +
+            (i.apIsolate === null ? "unknown" : i.apIsolate ? "reported on" : "reported off")))),
+          h("p", { class: "muted small" }, "AP isolation flags do not verify isolation between BSSs, wired peers or APs. Station VLANs remain unknown."),
+          h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Station MAC"), h("th", {}, "Interface"), h("th", {}, "VLAN"))),
+            h("tbody", {}, inv.wirelessClients.clients.map(c => h("tr", {}, h("td", { class: "mono" }, c.mac), h("td", {}, c.interface), h("td", {}, "Unknown"))))))
+        ) : h("p", { class: "muted small" }, "Association discovery unavailable on this agent."),
+        h("h3", {}, "Network topology"),
+        inv.topology ? h("div", {},
+          h("p", { class: "muted small" }, inv.topology.complete ? "Linux topology observed; not verified forwarding." : "Incomplete topology; do not plan changes from this survey."),
+          h("ul", {}, inv.topology.bridges.map(b => h("li", {}, b.name + ": " + b.members.join(", ")))),
+          h("ul", {}, inv.topology.vlans.map(v => h("li", {}, v.name + " · VLAN " + v.vlan + " · parent " + v.parent))),
+          h("p", { class: "muted small" }, "Carrier detected: " + (inv.topology.links.filter(l => l.carrier === true).map(l => l.name).join(", ") || "none reported") + ". Carrier alone does not establish the uplink.")
+        ) : h("p", { class: "muted small" }, "Topology discovery unavailable on this agent.")
+      ], foot: close => [
+        h("button", { class: "btn btn-primary", disabled: !selectors.length, onclick: () => {
+          const ssids = desired.filter(x => !names.includes(x.ssid)).concat(selectors.filter(x => x.select.value).map(x => ({ssid: x.name, network: x.select.value})));
+          api("hardware-set", JSON.stringify({...d, ssids})).then(() => { close(); return hwSaved("Desired SSID mappings saved (AP unchanged)", load); }).catch(e => hwShowErr(err, e));
+        } }, "Save desired mappings"),
+        h("button", { class: "btn btn-secondary", onclick: close }, "Close")
+      ] });
+    }).catch(e => { toast(e.message, true); load(); });
+    const pair = d => formDialog({
+      title: "Pair " + d.label,
+      intro: "Manual development pairing. Obtain the TLS certificate SHA-256 fingerprint directly from the AP, not from the network. This grants inventory access only.",
+      fields: [
+        { key: "address", label: "Management IPv4 address" },
+        { key: "port", label: "HTTPS port", placeholder: "8443" },
+        { key: "pin", label: "Certificate SHA-256 (64 lowercase hex characters)" },
+        { key: "token", label: "AP bearer token", type: "password" }
+      ],
+      okLabel: "Verify and pair",
+      submit: v => apiInput(JSON.stringify({ ...v, port: Number(v.port || 8443) }), "aethon", "pair", d.id).then(load)
+    });
+    return card("Aethon & Wi-Fi authorization", null,
+      h("p", { class: "muted small" }, "RADIUS: " + (!radius.enabled ? "Disabled" : radius.running ? "Running" : "Not running") + ". Dynamic VLAN forwarding requires independent AP qualification."),
+      ...aps.map(d => {
+        const status = (hw.aethon || {})[d.id] || {};
+        const paired = status.paired;
+        return h("div", { class: "hw-dev" }, h("strong", {}, d.label), " ",
+          h("span", { class: "badge" }, paired ? "Paired (read-only)" : "Not paired"),
+          paired ? h("p", { class: "muted small" }, "Survey health: " + (status.health || "unknown") + (status.surveyedAt ? " · " + fmtAgo(status.surveyedAt) : "")) : null,
+          h("div", { class: "card-actions" },
+            h("button", { class: "btn btn-secondary btn-sm", onclick: () => pair(d) }, paired ? "Re-pair" : "Pair"),
+            paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => survey(d) }, "Survey") : null,
+            paired ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog("Forget pairing?", "This deletes the controller token; revoke it locally on the AP too.", "Forget", true).then(ok => ok && api("aethon", "forget", d.id).then(load)).catch(e => toast(e.message, true)) }, "Forget") : null));
+      }));
+  }
 
   /* --- 1. Found on your network */
   function suggestionsCard(hw) {
