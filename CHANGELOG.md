@@ -7,6 +7,12 @@ track `main` through the flake, and the commit hash is the version.
 
 ## [Unreleased]
 
+### Fixed
+- `helios-vulnix.service`: allow access to `/nix/var/nix/daemon-socket` under
+  `ProtectSystem=strict` so `vulnix --system` can query the Nix store, and
+  treat `vulnix` exit code 1 as a failure instead of running `vulnix-report`
+  on an empty report.
+
 ### Added
 - Firewall: reusable **Address objects** and explicit LAN/WAN IP/CIDR selectors for
   IPv4 and IPv6, including mixed-family bulk entry. Ordered device-to-WAN rules
