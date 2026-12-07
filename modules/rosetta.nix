@@ -166,8 +166,9 @@ in
       StateDirectory = "helios-vulnix";
       CacheDirectory = "helios-vulnix";
       # vulnix exits 2 when it finds anything; that's a result, not a failure
-      ExecStart = "${pkgs.bash}/bin/bash -c '${pkgs.vulnix}/bin/vulnix --system --json --cache-dir \"$CACHE_DIRECTORY\" > \"$STATE_DIRECTORY/report.json\"; rc=$?; [ $rc -le 2 ]'";
+      ExecStart = "${pkgs.bash}/bin/bash -c '${pkgs.vulnix}/bin/vulnix --system --json --cache-dir \"$CACHE_DIRECTORY\" > \"$STATE_DIRECTORY/report.json\"; rc=$?; [ $rc -eq 0 ] || [ $rc -eq 2 ]'";
       ExecStartPost = "+${ctl} vulnix-report /var/lib/helios-vulnix/report.json";
+      ReadWritePaths = [ "/nix/var/nix/daemon-socket" ];
       MemoryDenyWriteExecute = false;   # Python
       TimeoutStartSec = "1h";
     };
