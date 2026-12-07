@@ -103,6 +103,7 @@ jobs:
       - run: pip install --require-hashes -r tests/ci/requirements.txt
       - run: python tests/test_helios_ctl.py
       - run: python tests/test_aethon.py
+      - run: python tests/test_aethon_invariants.py
       # Heliopause's conntrack ordering against the real kernel, in throwaway namespaces
       - run: sudo apt-get install -y --no-install-recommends nftables
       - run: sudo HELIOS_NETNS_REQUIRE_FORWARD=1 "$(command -v python)" -I tests/netns/conntrack.py

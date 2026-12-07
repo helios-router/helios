@@ -208,3 +208,25 @@ and the sandbox refuses socket creation. Pure/mocked tests and Python/JS
 syntax checks can run, but real TLS sockets, the existing socket-based
 regression suite and VM integration cannot be validated here. Do not deploy
 the experimental service until those tests pass.
+
+## Repeatable offline verification
+
+From a checkout of the feature branch, without sudo:
+
+```sh
+tests/verify-aethon.sh
+tests/verify-aethon.sh --strict --full --vm
+tests/verify-aethon.sh --browser
+```
+
+The first command checks Python and JavaScript syntax, the focused controller
+and enrollment tests, deterministic randomized authorization cases, conservative
+VLAN observation, the read-only endpoint allowlist, and synthetic demo
+identifiers. Strict mode makes skipped focused tests a failure.
+Full mode runs the existing controller regression suite; VM mode builds the
+isolated NixOS RADIUS/Aethon test without activation. Browser mode needs
+Playwright and installed browsers (see `tests/ci/package.json`); use
+`NODE_PATH` for an alternate dependency directory and optionally
+`AETHON_BROWSER_ENGINES=chromium` for a smaller smoke run. It binds only to an
+ephemeral loopback port and removes its temporary demo and screenshots on exit.
+No mode targets the live router, AP or switch.
