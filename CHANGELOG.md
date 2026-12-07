@@ -14,6 +14,8 @@ track `main` through the flake, and the commit hash is the version.
   on an empty report.
 
 ### Added
+- Log AI default mutes for normal CUPS print-job/driver logs (`cups.service`) and
+  normal `SIGTERM` stops of `llama-cpp.service`.
 - Firewall: reusable **Address objects** and explicit LAN/WAN IP/CIDR selectors for
   IPv4 and IPv6, including mixed-family bulk entry. Ordered device-to-WAN rules
   can allow approved VPN endpoints and block everything else without changing LAN
@@ -176,6 +178,8 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Log AI default mutes for normal CUPS print-job/driver logs (`cups.service`) and
+  normal `SIGTERM` stops of `llama-cpp.service`.
 - Log AI: your own instructions for the model. System → Log AI has an
   "Instructions for the model" box with the default filled in. Edit it and Save
   (20 to 2000 characters), or press **Reset to default** if the model does worse.
