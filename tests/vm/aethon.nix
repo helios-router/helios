@@ -4,6 +4,8 @@ let
 in {
   name = "helios-aethon";
   nodes = {
+    # Provide the template router its expected WAN DHCP lease, entirely in the lab.
+    isp = common.isp;
     router = { pkgs, lib, ... }: {
       imports = [ (common.router self) ];
       environment.systemPackages = [ pkgs.python3 pkgs.openssl pkgs.freeradius ];
@@ -32,8 +34,10 @@ in {
   };
   testScript = ''
     start_all()
-    router.wait_for_unit("multi-user.target")
-    ap.wait_until_succeeds("ip addr show vlan99 | grep 10.99.0.2")
+    isp.wait_for_unit("internet.service")
+    router.wait_for_unit("multi-user.target", timeout=180)
+    ap.wait_until_succeeds("ip -4 addr show vlan99 | grep -F 10.99.0.2", timeout=120)
+    router.wait_until_succeeds("ip -4 addr show mgmt | grep -F 10.99.0.1", timeout=120)
     router.succeed("python3 ${self}/tests/test_aethon.py -v")
     router.succeed("umask 077; cd /var/lib/helios/radius; openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=TestCA -keyout ca.key -out client-ca.pem")
     router.succeed("cd /var/lib/helios/radius; umask 077; openssl req -new -newkey rsa:2048 -nodes -subj /CN=radius.test -keyout server.key -out server.csr; printf 'subjectAltName=DNS:radius.test\nextendedKeyUsage=serverAuth\n' > server.ext; openssl x509 -req -in server.csr -CA client-ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile server.ext -out server.pem")
