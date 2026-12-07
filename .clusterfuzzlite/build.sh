@@ -5,7 +5,7 @@ cd "$SRC/helios"
 
 # helios-ctl is loaded from a file at run time, so PyInstaller can't see what it
 # imports: bundle it and its catalogs as data and name its imports explicitly.
-data=(--add-data "pkgs/helios-ctl.py:helios")
+data=(--add-data "pkgs/helios-ctl.py:helios" --add-data "pkgs/aethon.py:helios" --add-data "pkgs/radius-policy.py:helios")
 for f in pkgs/*.json; do
   data+=(--add-data "$f:helios")
 done

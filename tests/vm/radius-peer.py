@@ -8,7 +8,8 @@ import struct
 import sys
 
 address, secret_file, ca, cert, key, expected = sys.argv[1:]
-secret = open(secret_file, "rb").read().strip()
+with open(secret_file, "rb") as f:
+    secret = f.read().strip()
 
 
 def attr(kind, value):
@@ -94,6 +95,7 @@ for index in range(1, 100):
         try:
             tls.do_handshake()
         except ssl.SSLWantReadError:
+            # Handshake needs more data from the server.
             pass
         except ssl.SSLError:
             assert expected == "reject"

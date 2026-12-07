@@ -7700,11 +7700,11 @@ def cmd_aethon(a):
             try:
                 os.unlink(path)
             except FileNotFoundError:
-                pass
+                pass  # Already absent.
             try:
                 os.unlink(aethon_snapshot_path(a.id))
             except FileNotFoundError:
-                pass
+                pass  # Already absent.
             syslog.syslog(syslog.LOG_INFO, f"Aethon pairing forgotten: {a.id}")
             out({"ok": True})
             return
@@ -7739,7 +7739,7 @@ def cmd_aethon(a):
                 try:
                     os.unlink(aethon_snapshot_path(a.id))
                 except FileNotFoundError:
-                    pass
+                    pass  # Already absent.
                 aethon.private_write(path, config)
             aethon.private_write(aethon_snapshot_path(a.id), {"time": now(), "health": "reachable", "survey": result})
             syslog.syslog(syslog.LOG_INFO, f"Aethon {a.action} succeeded: {a.id}")

@@ -46,11 +46,13 @@ class SimulatedAP(unittest.TestCase):
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+            server = None
             try:
                 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
             except PermissionError:
                 self.skipTest("sandbox blocks socket creation")
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(cert, key)
             server.socket = ctx.wrap_socket(server.socket, server_side=True)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
