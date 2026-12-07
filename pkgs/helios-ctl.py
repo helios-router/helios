@@ -4357,6 +4357,30 @@ def lw_counters_text(c):
     return parts
 
 
+def lw_digest_feedback_notes(limit=8):
+    """Recent admin feedback comments from past digests, newest first."""
+    notes = []
+    for d in lw_digest_list(14):
+        comments = d.get("feedbackComments") if isinstance(d.get("feedbackComments"), dict) else {}
+        fb = d.get("feedback") if isinstance(d.get("feedback"), dict) else {}
+        findings = (d.get("model") or {}).get("findings") if isinstance(d.get("model"), dict) else []
+        if not comments or not isinstance(findings, list):
+            continue
+        for idx_s, comment in comments.items():
+            if not isinstance(comment, str) or not comment.strip():
+                continue
+            try:
+                idx = int(idx_s)
+            except ValueError:
+                continue
+            what = findings[idx].get("what", "") if 0 <= idx < len(findings) and isinstance(findings[idx], dict) else ""
+            mark = fb.get(idx_s, "noted")
+            notes.append(f"- [{d.get('day', '?')}] ({mark}) {_clip(what, 100)}: {_clip(comment.strip(), 180)}")
+            if len(notes) >= limit:
+                return notes
+    return notes
+
+
 def lw_digest_input(day, host, items, aliases, counters, runs):
     lines = [f"Day {day} on {host}: {_plural(runs.get('count') or 0, 'log check')}."]
     lines += ["Counters: " + "; ".join(lw_counters_text(counters))] if lw_counters_text(counters) else ["Counters: nothing notable."]
@@ -4366,6 +4390,10 @@ def lw_digest_input(day, host, items, aliases, counters, runs):
                      f", state {it['state'] or '-'} | {'; '.join(it['why'])}")
     for k, v in aliases.items():
         lines.append(f"{k}: the same address in {', '.join(v['units'])} ({', '.join(v['ids'])})")
+    notes = lw_digest_feedback_notes()
+    if notes:
+        lines.append("Admin feedback on recent findings (use this context; do not repeat wrong diagnoses):")
+        lines.extend(notes)
     text = "\n".join(lines)
     return text if len(text) <= 7000 else text[:6999]
 
@@ -4749,6 +4777,8 @@ def cmd_logwatch_digest(a):
     prev = read_json(os.path.join(LW_DIGESTS, f"{day}.json")) or {}
     if isinstance(prev.get("feedback"), dict) and prev.get("model") == dig["model"]:
         dig["feedback"] = prev["feedback"]
+        if isinstance(prev.get("feedbackComments"), dict):
+            dig["feedbackComments"] = prev["feedbackComments"]
     write_json(os.path.join(LW_DIGESTS, f"{day}.json"), dig)
     lw_digest_prune()
     sent, tried = [], []
