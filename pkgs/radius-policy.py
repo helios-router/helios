@@ -117,6 +117,10 @@ max_request_time = 20
 max_requests = 256
 {chr(10).join(clients)}
 modules {{
+    # Standalone configuration: the standard policy.d reject alias is absent.
+    always reject {{
+        rcode = reject
+    }}
     eap {{
         default_eap_type = tls
         timer_expire = 30
