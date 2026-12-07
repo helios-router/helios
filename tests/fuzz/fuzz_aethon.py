@@ -41,6 +41,7 @@ def TestOneInput(data):
         assert len(paired["pin"]) == 64 and len(paired["token"]) == 64
         assert 1 <= paired["port"] <= 65535
     except (ValueError, TypeError):
+        # Expected for fuzzed invalid inputs.
         pass
 
     try:
@@ -48,6 +49,7 @@ def TestOneInput(data):
         assert clients["api"] == 1
         assert all(c["vlan"] is None for c in clients["clients"])
     except (ValueError, TypeError):
+        # Expected for fuzzed invalid inputs.
         pass
 
     try:
@@ -63,6 +65,7 @@ def TestOneInput(data):
             if not topo["complete"]:
                 assert all(r["observedVlan"] is None for r in rows)
     except (ValueError, TypeError):
+        # Expected for fuzzed invalid inputs.
         pass
 
     if isinstance(obj, dict):
@@ -82,6 +85,7 @@ def TestOneInput(data):
                     assert vlan in qualified
                     assert 1 <= vlan <= 4094
             except (ValueError, TypeError, KeyError, AttributeError):
+                # Expected for fuzzed invalid authorization inputs.
                 pass
 
 
