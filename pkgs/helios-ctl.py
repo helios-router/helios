@@ -4830,13 +4830,25 @@ def cmd_logwatch_digest_feedback(a):
         if not isinstance(findings, list) or not 0 <= a.index < len(findings):
             fail("no such finding")
         fb = d.get("feedback") if isinstance(d.get("feedback"), dict) else {}
+        fb_comments = d.get("feedbackComments") if isinstance(d.get("feedbackComments"), dict) else {}
         if a.mark == "clear":
             fb.pop(str(a.index), None)
+            fb_comments.pop(str(a.index), None)
         else:
             fb[str(a.index)] = a.mark
+            if a.comment is not None:
+                c = a.comment.strip()[:280]
+                if c:
+                    fb_comments[str(a.index)] = c
+                else:
+                    fb_comments.pop(str(a.index), None)
         d["feedback"] = fb
+        if fb_comments:
+            d["feedbackComments"] = fb_comments
+        else:
+            d.pop("feedbackComments", None)
         write_json(path, d)
-    out({"ok": True, "feedback": fb})
+    out({"ok": True, "feedback": fb, "feedbackComments": fb_comments})
 
 
 def lw_digest_tally(digests=None):
@@ -9694,6 +9706,7 @@ def main():
     x.add_argument("day")
     x.add_argument("index", type=int)
     x.add_argument("mark", choices=["useful", "wrong", "led", "clear"], help="led: wrong, but it led to a fix")
+    x.add_argument("comment", nargs="?", default=None, help="optional short note explaining why")
     x.set_defaults(fn=cmd_logwatch_digest_feedback)
     sub.add_parser("logwatch-report").set_defaults(fn=cmd_logwatch_report)
     x = sub.add_parser("logwatch-mutes")

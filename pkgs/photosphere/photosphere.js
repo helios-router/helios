@@ -2711,16 +2711,26 @@ function digestCard(d, reload) {
   const status = d.running ? statusEl("idle", "Running…") : L ? statusEl(VERDICT_KIND[(L.model || {}).verdict] || "idle", (L.model || {}).verdict || "no model verdict") : statusEl("idle", "None yet");
   const byId = {};
   for (const it of ((L || {}).deterministic || {}).items || []) byId[it.id] = it;
-  const mark = (i, m) => api("logwatch-digest-feedback", L.day, String(i), m).then(() => { toast(m === "clear" ? "Cleared" : "Thanks: noted"); reload(); }).catch(e => toast(e.message, true));
-  const findings = L && L.model ? (L.model.findings.length ? h("ol", { class: "digest-findings" }, L.model.findings.map((f, i) => h("li", {},
-    h("strong", {}, f.what), h("div", { class: "small" }, f.cause),
-    f.action && f.action !== "none" ? h("div", { class: "small" }, h("em", {}, "Suggested: "), f.action) : null,
-    h("div", { class: "small muted" }, `Confidence ${f.confidence}. Patterns: `,
-      ...f.evidence.flatMap((id, k) => [k ? ", " : "", byId[id] ? h("a", { href: `#mutes/${byId[id].hash}`, title: byId[id].pattern }, id) : id])),
-    h("div", { class: "chips" },
-      Object.entries(FEEDBACK_MARKS).map(([m, label]) => h("button", { class: "btn btn-link btn-sm" + ((L.feedback || {})[i] === m ? " on" : ""), "aria-pressed": String((L.feedback || {})[i] === m),
-        title: m === "led" ? "The model's reading was wrong, but it pointed at something worth fixing" : null,
-        onclick: () => mark(i, (L.feedback || {})[i] === m ? "clear" : m) }, label)))))) : h("p", { class: "small" }, "No hidden patterns found."))
+  const mark = (i, m, comment) => api("logwatch-digest-feedback", L.day, String(i), m, ...(comment !== undefined ? [comment] : []))
+    .then(() => { toast(m === "clear" ? "Cleared" : "Thanks: noted"); reload(); }).catch(e => toast(e.message, true));
+  const findings = L && L.model ? (L.model.findings.length ? h("ol", { class: "digest-findings" }, L.model.findings.map((f, i) => {
+    const curMark = (L.feedback || {})[i];
+    const curComment = (L.feedbackComments || {})[i] || "";
+    const note = h("input", { type: "text", class: "small", maxlength: 280, placeholder: "Optional note (why useful/wrong)…",
+      value: curComment, "aria-label": `Note for finding ${i + 1}`, style: "margin-top:4px;width:100%;max-width:36rem",
+      onkeydown: ev => { if (ev.key === "Enter" && curMark) { ev.preventDefault(); mark(i, curMark, note.value); } },
+      onblur: () => { if (curMark && note.value.trim() !== curComment) mark(i, curMark, note.value); } });
+    return h("li", {},
+      h("strong", {}, f.what), h("div", { class: "small" }, f.cause),
+      f.action && f.action !== "none" ? h("div", { class: "small" }, h("em", {}, "Suggested: "), f.action) : null,
+      h("div", { class: "small muted" }, `Confidence ${f.confidence}. Patterns: `,
+        ...f.evidence.flatMap((id, k) => [k ? ", " : "", byId[id] ? h("a", { href: `#mutes/${byId[id].hash}`, title: byId[id].pattern }, id) : id])),
+      h("div", { class: "chips" },
+        Object.entries(FEEDBACK_MARKS).map(([m, label]) => h("button", { class: "btn btn-link btn-sm" + (curMark === m ? " on" : ""), "aria-pressed": String(curMark === m),
+          title: m === "led" ? "The model's reading was wrong, but it pointed at something worth fixing" : null,
+          onclick: () => mark(i, curMark === m ? "clear" : m, curMark === m ? undefined : note.value) }, label))),
+      note);
+  })) : h("p", { class: "small" }, "No hidden patterns found."))
     : L ? h("p", { class: "small muted" }, `Log AI didn't run: ${(L.meta || {}).error || (L.meta || {}).skipped || "unknown"}.`) : null;
   const items = L ? ((L.deterministic || {}).items || []) : [];
   return card("Daily summary", status,
