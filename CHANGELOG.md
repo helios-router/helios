@@ -19,6 +19,8 @@ track `main` through the flake, and the commit hash is the version.
   can allow approved VPN endpoints and block everything else without changing LAN
   access. Manual IPv4 forwards can restrict their WAN sources using addresses or
   saved objects; source edits revoke existing connections and preserve port ownership.
+- Log AI's daily summary: an optional short note field per finding to record why a
+  finding was marked Useful, Wrong, or Wrong, but led to a fix.
 - Log AI's daily summary: a third mark per finding, **Wrong, but led to a fix**, for a
   wrong reading that still pointed at something worth fixing. It's tallied apart, so
   Useful stays a measure of the model being right.
