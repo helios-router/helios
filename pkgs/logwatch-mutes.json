@@ -66,6 +66,16 @@
     { "id": "heliopause-knock", "message": "heliopause-knock: ", "action": "aurora",
       "reason": "A lone hit on a web port of the trap: a scanner knocking. A sweep or the admin port still alerts." },
     { "id": "llama-cpp-info", "unit": "llama-cpp[.]service", "message": "^#[.]#[.]#[.]# I ", "action": "ignore",
-      "reason": "llama.cpp's own informational output (model load, slot timings, listening on): Podman files a container's stderr as errors." }
+      "reason": "llama.cpp's own informational output (model load, slot timings, listening on): Podman files a container's stderr as errors." },
+    { "id": "llama-cpp-term", "unit": "init\\.scope|systemd",
+      "message": "llama-cpp\\.service: (Failed with result 'signal'|Control process exited, code=killed, status=#/TERM)", "action": "ignore",
+      "reason": "llama-cpp.service stopped with SIGTERM (normal idle unload or restart)." },
+    { "id": "cups-ipp-ok", "unit": "cups\\.service",
+      "message": "\"POST /printers/.*\" # # (Create-Job|Send-Document|Validate-Job|Get-Printer-Attributes|Get-Jobs) successful-ok", "action": "ignore",
+      "reason": "Normal CUPS IPP print-job HTTP access log." },
+    { "id": "cups-page-log", "unit": "cups\\.service", "message": " total # - #[.]#[.]#[.]# ", "action": "ignore",
+      "reason": "Normal CUPS page_log entry for a completed print job." },
+    { "id": "cups-bidi-debug", "unit": "cups\\.service", "message": "src = bidiCommon\\.c, line = #, err = #", "action": "ignore",
+      "reason": "Normal Canon/bidi print driver debug output." }
   ]
 }
