@@ -39,10 +39,10 @@ in {
     ap.wait_until_succeeds("ip -4 addr show vlan99 | grep -F 10.99.0.2", timeout=120)
     router.wait_until_succeeds("ip -4 addr show mgmt | grep -F 10.99.0.1", timeout=120)
     router.succeed("python3 ${self}/tests/test_aethon.py -v")
-    router.succeed("umask 077; cd /var/lib/helios/radius; openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=TestCA -keyout ca.key -out client-ca.pem")
-    router.succeed("cd /var/lib/helios/radius; umask 077; openssl req -new -newkey rsa:2048 -nodes -subj /CN=radius.test -keyout server.key -out server.csr; printf 'subjectAltName=DNS:radius.test\nextendedKeyUsage=serverAuth\n' > server.ext; openssl x509 -req -in server.csr -CA client-ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile server.ext -out server.pem")
+    router.succeed("umask 077; cd /var/lib/helios/radius; openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=TestCA -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'subjectKeyIdentifier=hash' -keyout ca.key -out client-ca.pem")
+    router.succeed("cd /var/lib/helios/radius; umask 077; openssl req -new -newkey rsa:2048 -nodes -subj /CN=radius.test -keyout server.key -out server.csr; printf 'subjectAltName=DNS:radius.test\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' > server.ext; openssl x509 -req -in server.csr -CA client-ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile server.ext -out server.pem")
     for identity in ["client-one", "client-two", "unknown"]:
-        router.succeed(f"cd /var/lib/helios/radius; umask 077; openssl req -new -newkey rsa:2048 -nodes -subj /CN={identity} -keyout {identity}.key -out {identity}.csr; printf 'extendedKeyUsage=clientAuth\n' > client.ext; openssl x509 -req -in {identity}.csr -CA client-ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile client.ext -out {identity}.pem")
+        router.succeed(f"cd /var/lib/helios/radius; umask 077; openssl req -new -newkey rsa:2048 -nodes -subj /CN={identity} -keyout {identity}.key -out {identity}.csr; printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' > client.ext; openssl x509 -req -in {identity}.csr -CA client-ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile client.ext -out {identity}.pem")
     secret = "a" * 64 # test fixture only
     router.succeed(f"umask 077; echo '{{\"10.99.0.2\":\"{secret}\"}}' > /var/lib/helios/radius/clients.json")
     # Transfer only fixture credentials via the test driver, not the production API.
