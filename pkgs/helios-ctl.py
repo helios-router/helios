@@ -25,6 +25,7 @@ import datetime as dt
 import fcntl
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
@@ -32,6 +33,8 @@ import pwd
 import re
 import secrets
 import select
+import signal
+import syslog
 import shlex
 import shutil
 import socket
@@ -533,7 +536,41 @@ def cmd_devices(a):
         e["vendor"] = None if e["private"] else vendors.get(mac)
     devs = sorted(by_mac.values(), key=lambda e: (e["known"], e.get("name") or e["mac"]))
     ru = restrict_status(s)
+    radius = CFG.get("radius", {})
+    enrolled = {}
+    for identity, grant in radius.get("grants", {}).items():
+        enrolled.setdefault(grant["mac"].lower(), []).append((identity, grant))
+    revoked = read_json(os.path.join(DATA_DIR, "radius", "revoked.json"), [])
+    if not isinstance(revoked, list):
+        revoked = list(radius.get("grants", {}))
+    registry = read_json(os.path.join(DATA_DIR, "radius", "enrolled.json"), {})
+    if not isinstance(registry, dict):
+        registry = {}
+    running = bool(radius.get("enabled") and enrolled and
+                   run(["systemctl", "is-active", "helios-radius"]).returncode == 0)
+    associations = aethon_associations(s)
     for e in devs:
+        if e["mac"].lower() in associations:
+            e["wirelessAssociations"] = associations[e["mac"].lower()]
+        identities = enrolled.get(e["mac"].lower(), [])
+        if identities:
+            requested = e.get("vlan")
+            network = VLANS.get(requested, {})
+            allowed = [identity for identity, grant in identities
+                       if identity in registry and identity not in revoked and grant["networks"].get(requested) == network.get("id")]
+            eligible = (e["known"] and allowed and network.get("id") in radius.get("qualifiedDataVlans", [])
+                        and not network_access(s, requested).get("admin")
+                        and not network_access(s, requested).get("reach"))
+            observed = e.get("lease_vlan")
+            e["wifiAssignment"] = {
+                "requested": requested, "observed": observed,
+                "observationSource": "DHCP lease (not AP verified)" if observed else None,
+                "identities": [{"id": identity, "status": "revoked" if identity in revoked else "enrolled" if identity in registry else "not enrolled"}
+                               for identity, _ in identities],
+                "status": ("failed" if not running else "pending") if radius.get("enabled") and eligible else "unsupported",
+                "fallbackSsids": sorted({ssid["ssid"] for ap in s.get("hardware", [])
+                    if ap.get("kind") == "ap" for ssid in ap.get("ssids", []) if ssid["network"] == requested}),
+            }
         e["restricted"] = bool(ru["armed"] and not e["known"] and (e.get("lease_vlan") or e.get("vlan")) in ru["networks"])
     out({"ok": True, "devices": devs, "dirty": state_dirty(), "vlans": list(VLANS), "restrictUnnamed": ru,
          "firewallGroups": firewall_catalog()["groups"] + firewall_data(s)["groups"],
@@ -7206,11 +7243,15 @@ def clean_ssids(s, ssids):
     if len(ssids) > MAX_SSIDS:
         fail(f"at most {MAX_SSIDS} SSIDs per device")
     res = []
+    seen = set()
     for i, x in enumerate(ssids, 1):
         if not isinstance(x, dict) or not isinstance(x.get("ssid"), str) or not 1 <= len(x["ssid"]) <= 32:
             fail(f"SSID {i}: name must be 1-32 characters")
         if x.get("network") not in net_names(s):
             fail(f"SSID {i}: unknown network")
+        if x["ssid"] in seen:
+            fail(f"SSID {i}: duplicate name")
+        seen.add(x["ssid"])
         if "hidden" in x and not isinstance(x["hidden"], bool):
             fail(f"SSID {i}: hidden must be true or false")
         item = {"ssid": x["ssid"], "network": x["network"]}
@@ -7245,6 +7286,10 @@ def cmd_hardware_set(a):
         old = next((x for x in hw if x["id"] == old_id), None)
         if d.get("from") and old is None:
             fail(f"no hardware {old_id!r}")
+        if old and (old_id != hid or kind != "ap" or old.get("mac") != d.get("mac")) and os.path.isfile(aethon_path(old_id)):
+            fail("forget Aethon pairing before changing this access point identity")
+        if old is None and os.path.isfile(aethon_path(hid)):
+            fail("forget the previous Aethon pairing before reusing this hardware ID")
         if old is None and len(hw) >= MAX_HARDWARE:
             fail(f"at most {MAX_HARDWARE} devices")
         for x in hw:
@@ -7309,6 +7354,8 @@ def cmd_hardware_remove(a):
         hw = s.get("hardware") or []
         if not any(x["id"] == a.id for x in hw):
             fail(f"no hardware {a.id!r}")
+        if os.path.isfile(aethon_path(a.id)):
+            fail("forget Aethon pairing before removing this access point")
         s["hardware"] = [x for x in hw if x["id"] != a.id]
         save_state(s)
     out({"ok": True, "dirty": True})
@@ -7523,6 +7570,188 @@ def public_summary(sm):
     return {k: v for k, v in sm.items() if k != "known"}
 
 
+def cmd_radius_enroll(a):
+    """Register an owner-issued public certificate; private keys stay on stations."""
+    import aethon
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", a.identity):
+        fail("invalid certificate identity")
+    with Lock():
+        require_idle_apply()
+        radius = CFG.get("radius", {})
+        if not radius.get("enabled") or a.identity not in radius.get("grants", {}):
+            fail("enable RADIUS and configure the independent site grant first")
+        folder = os.path.join(DATA_DIR, "radius")
+        path = os.path.join(folder, "enrolled.json")
+        enrolled = read_json(path)
+        revoked = read_json(os.path.join(folder, "revoked.json"))
+        if not isinstance(enrolled, dict) or not isinstance(revoked, list):
+            fail("invalid enrollment registry")
+        if a.identity in revoked or a.identity in enrolled:
+            fail("identity is already enrolled or revoked; use a new identity")
+        pem = sys.stdin.read(32769)
+        if len(pem) > 32768 or not re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*", pem):
+            fail("supply a single public PEM certificate on stdin")
+        with tempfile.TemporaryDirectory() as temp:
+            cert = os.path.join(temp, "client.pem")
+            with open(cert, "w") as f:
+                f.write(pem)
+            checked = run(["openssl", "verify", "-purpose", "sslclient", "-CAfile",
+                           os.path.join(folder, "client-ca.pem"), "-no-CApath", "-no-CAstore", cert])
+            fields = run(["openssl", "x509", "-in", cert, "-noout", "-subject", "-nameopt",
+                          "RFC2253", "-serial"])
+            if checked.returncode or fields.returncode:
+                fail("certificate failed dedicated CA or client authentication validation")
+            lines = fields.stdout.splitlines()
+            if "subject=CN=" + a.identity not in lines:
+                fail("certificate subject must be the exact approved identity CN")
+            serial = next((x[7:].lower() for x in lines if x.startswith("serial=")), "")
+            if not re.fullmatch("[0-9a-f]{2,40}", serial) or serial in enrolled.values():
+                fail("invalid or duplicate certificate serial")
+        run(["systemctl", "stop", "helios-radius"], check=True)
+        aethon.private_write(path, dict(enrolled, **{a.identity: serial}))
+        run(["systemctl", "start", "helios-radius"], check=True)
+    out({"ok": True, "identity": a.identity})
+
+
+def cmd_radius_revoke(a):
+    """Irreversible identity revocation, outside the configuration rollback."""
+    import aethon
+    if not re.fullmatch(r"[a-z0-9-]{1,64}", a.identity):
+        fail("invalid certificate identity")
+    with Lock():
+        require_idle_apply()
+        if a.identity not in CFG.get("radius", {}).get("grants", {}):
+            fail("unknown certificate identity")
+        path = os.path.join(DATA_DIR, "radius", "revoked.json")
+        revoked = read_json(path)
+        if not isinstance(revoked, list) or not all(isinstance(x, str) for x in revoked):
+            fail("invalid revocation list; refusing to replace it")
+        # Stop first: a failure to publish or start leaves authentication down,
+        # never silently using the old grant. Existing associations need reauth.
+        run(["systemctl", "stop", "helios-radius"], check=True)
+        aethon.private_write(path, sorted(set(revoked + [a.identity])))
+        if CFG.get("radius", {}).get("enabled"):
+            run(["systemctl", "start", "helios-radius"], check=True)
+    out({"ok": True})
+
+
+def aethon_path(hid):
+    if not HW_ID_RE.fullmatch(hid):
+        fail("invalid hardware ID")
+    return os.path.join(DATA_DIR, "aethon", hid + ".json")
+
+
+def aethon_snapshot_path(hid):
+    return aethon_path(hid) + ".survey"
+
+
+def aethon_status(s, device):
+    import aethon
+    hid = device["id"]
+    paired = os.path.isfile(aethon_path(hid))
+    result = {"paired": paired, "health": "not surveyed", "writeSupported": False,
+              "transactionStatus": "unavailable", "assignments": []}
+    if not paired:
+        return result
+    snapshot = read_json(aethon_snapshot_path(hid), {}) or {}
+    if not isinstance(snapshot, dict):
+        return result
+    result["surveyedAt"] = snapshot.get("time")
+    result["health"] = snapshot.get("health", "not surveyed")
+    if result["health"] != "reachable":
+        return result
+    if not isinstance(result["surveyedAt"], int) or not 0 <= now() - result["surveyedAt"] <= 300:
+        result["health"] = "stale"
+        return result
+    result.update(snapshot.get("survey", {}))
+    result["writeSupported"] = False
+    result["assignments"] = aethon.ssid_assignments(result["inventory"], device.get("ssids", []),
+                                                     s.get("networks") or CATALOG.get("defaults", []))
+    return result
+
+
+def aethon_associations(s):
+    associations = {}
+    for ap in s.get("hardware") or []:
+        if ap.get("kind") != "ap":
+            continue
+        status = aethon_status(s, ap)
+        if status["health"] != "reachable":
+            continue
+        by_iface = {}
+        for slot in status["assignments"]:
+            by_iface.setdefault(slot.get("interface"), []).append(slot)
+        for client in (status.get("inventory", {}).get("wirelessClients") or {}).get("clients", []):
+            slots = by_iface.get(client["interface"], [])
+            slot = slots[0] if len(slots) == 1 else {}
+            associations.setdefault(client["mac"], []).append({
+                "ap": ap["label"], "apId": ap["id"], "ssid": slot.get("ssid"), "interface": client["interface"],
+                "observedBssVlan": slot.get("observedVlan"), "surveyedAt": status["surveyedAt"],
+                "stationAssignmentSupported": False})
+    return associations
+
+
+def cmd_aethon(a):
+    import aethon
+    path = aethon_path(a.id)
+    with Lock():
+        if a.action == "forget":
+            require_idle_apply()
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            try:
+                os.unlink(aethon_snapshot_path(a.id))
+            except FileNotFoundError:
+                pass
+            syslog.syslog(syslog.LOG_INFO, f"Aethon pairing forgotten: {a.id}")
+            out({"ok": True})
+            return
+        s = load_state()
+        if not any(d["id"] == a.id and d["kind"] == "ap" for d in s.get("hardware", [])):
+            fail("select an existing access point in Hardware")
+        try:
+            if a.action == "pair":
+                require_idle_apply()
+                config = aethon.pairing(json.loads(sys.stdin.read(8193), object_pairs_hook=aethon.unique_object))
+            else:
+                config = aethon.private_read(path)
+            # Restrict management requests to a currently applied management-facing subnet.
+            address = ipaddress.IPv4Address(config["address"])
+            if not any(address in
+                       ipaddress.IPv4Network(n["prefix"] + ".0/24") and
+                       address not in (ipaddress.IPv4Address(n["prefix"] + ".1"),
+                                       ipaddress.IPv4Address(n["prefix"] + ".0"),
+                                       ipaddress.IPv4Address(n["prefix"] + ".255"))
+                       for n in CFG.get("networks", [])):
+                fail("AP must have an address on an applied LAN network")
+            def survey_timeout(signum, frame):
+                raise TimeoutError("Aethon survey deadline exceeded")
+            previous = signal.signal(signal.SIGALRM, survey_timeout)
+            signal.alarm(15)
+            try:
+                result = aethon.survey(config)
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, previous)
+            if a.action == "pair":
+                try:
+                    os.unlink(aethon_snapshot_path(a.id))
+                except FileNotFoundError:
+                    pass
+                aethon.private_write(path, config)
+            aethon.private_write(aethon_snapshot_path(a.id), {"time": now(), "health": "reachable", "survey": result})
+            syslog.syslog(syslog.LOG_INFO, f"Aethon {a.action} succeeded: {a.id}")
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+            syslog.syslog(syslog.LOG_WARNING, f"Aethon {a.action} failed: {a.id}")
+            if a.action == "survey":
+                aethon.private_write(aethon_snapshot_path(a.id), {"time": now(), "health": "unreachable"})
+            fail("Aethon survey failed: check address, certificate pin, token and API version")
+    ap = next(d for d in s["hardware"] if d["id"] == a.id)
+    out({"ok": True, **aethon_status(s, ap)})
+
+
 def cmd_hardware(a):
     s = load_state()
     hw = s.get("hardware") or []
@@ -7537,6 +7766,9 @@ def cmd_hardware(a):
          "catalog": {"kinds": HW_KINDS, "modes": PORT_MODES, "upsVendors": DRIVERS.get("upsVendors", {}),
                      "nutDefaults": DRIVERS.get("nutDefaults", {}), "wanVlan": WAN_VLAN},
          "drivers": drivers, "devices": hw, "detected": det,
+         "aethon": {d["id"]: aethon_status(s, d) for d in hw if d.get("kind") == "ap"},
+         "radius": {"enabled": CFG.get("radius", {}).get("enabled", False),
+                    "running": bool(CFG.get("radius", {}).get("enabled") and run(["systemctl", "is-active", "helios-radius"], check=False).returncode == 0)},
          "suggestions": make_suggestions(s, det, lan_network_gear(s)),
          "ups": {x["id"]: read_ups(x["id"]) for x in hw if x.get("kind") == "ups"},
          "checklists": {x["id"]: checklist(s, x) for x in hw if x.get("driver") == "manual"},
@@ -9525,7 +9757,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"key-upgrades", "logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-schedule", "logwatch-resume", "logwatch-report", "logwatch-model-resolve", "logwatch-model-add", "logwatch-model-fetch-link", "logwatch-hf-token", "logwatch-digest", "logwatch-digests", "logwatch-digest-run", "logwatch-digest-feedback", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
+NO_GIT = {"aethon", "radius-enroll", "radius-revoke", "key-upgrades", "logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-schedule", "logwatch-resume", "logwatch-report", "logwatch-model-resolve", "logwatch-model-add", "logwatch-model-fetch-link", "logwatch-hf-token", "logwatch-digest", "logwatch-digests", "logwatch-digest-run", "logwatch-digest-feedback", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
 
 
 def main():
@@ -9637,6 +9869,16 @@ def main():
     x.add_argument("json", help='{"days": 1-90, "maxPerTopic": 25-5000}')
     x.set_defaults(fn=cmd_notify_retention_set)
     sub.add_parser("detect").set_defaults(fn=cmd_detect)
+    x = sub.add_parser("radius-enroll")
+    x.add_argument("identity")
+    x.set_defaults(fn=cmd_radius_enroll)
+    x = sub.add_parser("radius-revoke")
+    x.add_argument("identity")
+    x.set_defaults(fn=cmd_radius_revoke)
+    x = sub.add_parser("aethon")
+    x.add_argument("action", choices=["pair", "survey", "forget"])
+    x.add_argument("id")
+    x.set_defaults(fn=cmd_aethon)
     sub.add_parser("hardware").set_defaults(fn=cmd_hardware)
     x = sub.add_parser("driver-set")
     x.add_argument("json")

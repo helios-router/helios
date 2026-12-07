@@ -1,34 +1,35 @@
 /* Test double for Cockpit's cockpit.js: answers helios-ctl calls with realistic,
-   stateful demo data so the pages can be rendered and screenshotted offline. */
+   stateful fictional demo data so the pages can be rendered and screenshotted offline.
+   All MACs, credentials and device identities are synthetic; WAN IPs are documentation ranges. */
 (function () {
   const T = () => Date.now() / 1000;
   const now0 = T();
   const devices = [
-    { mac: "11:22:33:44:55:66", name: "titan", vlan: "trusted", ip: "10.20.0.10", profile: "admin", blocked: false, media: false, notes: "Home server", mediaServer: { tcp: [8096, 8920], udp: [], networks: ["family"] } },
-    { mac: "02:00:00:00:20:11", name: "oberon", vlan: "trusted", ip: "10.20.0.11", profile: "admin", blocked: false, media: false, notes: "Music server", mediaServer: { tcp: [4533], udp: [], networks: [] } },
-    { mac: "3c:7c:3f:1a:22:b0", name: "mars", vlan: "trusted", ip: "10.20.0.20", profile: "admin", blocked: false, media: false, notes: "Desktop" },
-    { mac: "f4:6d:3f:82:10:9e", name: "venus", vlan: "trusted", ip: "10.20.0.21", profile: "admin", blocked: false, media: false, notes: "Laptop" },
-    { mac: "a2:5b:11:0c:7e:41", name: "mercury", vlan: "family", ip: "10.30.0.20", profile: "admin", blocked: false, media: false, notes: "Phone" },
-    { mac: "68:ec:c5:31:aa:02", name: "europa", vlan: "family", ip: "10.30.0.21", profile: "adult", blocked: false, media: false, notes: "Family phone" },
-    { mac: "d8:43:ae:5f:90:17", name: "ceres", vlan: "family", ip: "10.30.0.22", profile: "kid", blocked: false, media: false, notes: "Kid's gaming PC" },
-    { mac: "5e:21:9c:44:01:b3", name: "vesta", vlan: "family", ip: "10.30.0.23", profile: "kid", blocked: true, media: false, notes: "Kid's phone" },
-    { mac: "7c:ed:8d:02:6a:c4", name: "ganymede", vlan: "family", ip: "10.30.0.24", profile: "adult", blocked: false, media: false, notes: "Xbox Series X" },
-    { mac: "ac:f1:08:7b:3e:55", name: "pluto", vlan: "iot", ip: "10.40.0.20", profile: "default", blocked: false, media: true, groups: ["tv"], notes: "Living-room TV" },
-    { mac: "e8:9f:6d:20:c1:08", name: "charon", vlan: "iot", ip: "10.40.0.21", profile: "default", blocked: false, media: true, groups: ["tv"], notes: "Streaming stick" },
-    { mac: "50:ec:50:9a:4d:71", name: "haumea", vlan: "iot", ip: "10.40.0.22", profile: "default", blocked: false, media: false, notes: "Robot vacuum" },
-    { mac: "84:f3:eb:11:0f:2c", name: "quaoar", vlan: "iot", ip: "10.40.0.23", profile: "default", blocked: false, media: false, notes: "Smart plug" },
-    { mac: "9c:6b:00:0a:51:e2", name: "jupiter", vlan: "mgmt", ip: "10.99.0.2", profile: "admin", blocked: false, media: false, notes: "Managed switch" },
-    { mac: "04:42:1a:6c:9d:30", name: "io", vlan: "mgmt", ip: "10.99.0.3", profile: "admin", blocked: false, media: false, notes: "Wi-Fi access point" },
+    { mac: "02:de:00:00:00:01", name: "titan", vlan: "trusted", ip: "10.200.0.10", profile: "admin", blocked: false, media: false, notes: "Home server", mediaServer: { tcp: [8096, 8920], udp: [], networks: ["family"] } },
+    { mac: "02:de:00:00:00:02", name: "oberon", vlan: "trusted", ip: "10.200.0.11", profile: "admin", blocked: false, media: false, notes: "Music server", mediaServer: { tcp: [4533], udp: [], networks: [] } },
+    { mac: "02:de:00:00:00:03", name: "mars", vlan: "trusted", ip: "10.200.0.20", profile: "admin", blocked: false, media: false, notes: "Desktop" },
+    { mac: "02:de:00:00:00:04", name: "venus", vlan: "trusted", ip: "10.200.0.21", profile: "admin", blocked: false, media: false, notes: "Laptop" },
+    { mac: "02:de:00:00:00:05", name: "mercury", vlan: "family", ip: "10.201.0.20", profile: "admin", blocked: false, media: false, notes: "Phone" },
+    { mac: "02:de:00:00:00:06", name: "europa", vlan: "family", ip: "10.201.0.21", profile: "adult", blocked: false, media: false, notes: "Family phone" },
+    { mac: "02:de:00:00:00:07", name: "ceres", vlan: "family", ip: "10.201.0.22", profile: "kid", blocked: false, media: false, notes: "Kid's gaming PC" },
+    { mac: "02:de:00:00:00:08", name: "vesta", vlan: "family", ip: "10.201.0.23", profile: "kid", blocked: true, media: false, notes: "Kid's phone" },
+    { mac: "02:de:00:00:00:09", name: "ganymede", vlan: "family", ip: "10.201.0.24", profile: "adult", blocked: false, media: false, notes: "Xbox Series X" },
+    { mac: "02:de:00:00:00:0a", name: "pluto", vlan: "iot", ip: "10.202.0.20", profile: "default", blocked: false, media: true, groups: ["tv"], notes: "Living-room TV" },
+    { mac: "02:de:00:00:00:0b", name: "charon", vlan: "iot", ip: "10.202.0.21", profile: "default", blocked: false, media: true, groups: ["tv"], notes: "Streaming stick" },
+    { mac: "02:de:00:00:00:0c", name: "haumea", vlan: "iot", ip: "10.202.0.22", profile: "default", blocked: false, media: false, notes: "Robot vacuum" },
+    { mac: "02:de:00:00:00:0d", name: "quaoar", vlan: "iot", ip: "10.202.0.23", profile: "default", blocked: false, media: false, notes: "Smart plug" },
+    { mac: "02:de:00:00:00:0e", name: "jupiter", vlan: "mgmt", ip: "10.204.0.2", profile: "admin", blocked: false, media: false, notes: "Managed switch" },
+    { mac: "02:de:00:00:00:0f", name: "io", vlan: "mgmt", ip: "10.204.0.3", profile: "admin", blocked: false, media: false, notes: "Wi-Fi access point" },
   ];
   let committed = JSON.parse(JSON.stringify(devices));
   const unknown = [
-    { mac: "2c:4d:54:e1:77:09", hostname: "Galaxy-Tab-A8", vlan: "family", ip: "10.30.0.117", ipv6: ["fe80::2e4d:54ff:fee1:7709"], vendor: "Samsung Electronics Co.,Ltd" },
-    { mac: "c4:5b:be:4a:21:f0", hostname: "ESP_4A21F0", vlan: "iot", ip: "10.40.0.104", vendor: "Espressif Inc." },
-    { mac: "00:e0:4c:68:12:aa", hostname: "DESKTOP-K3J2QH", vlan: "strict", ip: "10.50.0.100", vendor: "Realtek Semiconductor" },
+    { mac: "02:de:00:00:00:10", hostname: "Demo-Tablet", vlan: "family", ip: "10.201.0.117", ipv6: ["fe80::101"], vendor: "Samsung Electronics Co.,Ltd" },
+    { mac: "02:de:00:00:00:11", hostname: "DEMO_SENSOR_01", vlan: "iot", ip: "10.202.0.104", vendor: "Espressif Inc." },
+    { mac: "02:de:00:00:00:12", hostname: "DEMO-DESKTOP", vlan: "strict", ip: "10.203.0.100", vendor: "Realtek Semiconductor" },
     // No hostname: the maker is the only clue
-    { mac: "44:65:0d:3a:9e:51", hostname: "", vlan: "family", ip: "10.30.0.122", vendor: "Amazon Technologies Inc." },
+    { mac: "02:de:00:00:00:13", hostname: "", vlan: "family", ip: "10.201.0.122", vendor: "Amazon Technologies Inc." },
     // Randomised (private) Wi-Fi address: no maker to look up
-    { mac: "da:3f:91:5c:08:7e", hostname: "", vlan: "family", ip: "10.30.0.121", private: true },
+    { mac: "02:de:00:00:00:14", hostname: "", vlan: "family", ip: "10.201.0.121", private: true },
   ];
   const offline = new Set(["mars", "venus"]);
   const T0 = Date.now() / 1000;
@@ -78,19 +79,19 @@
     hplip: { label: "HP (HPLIP)", desc: "HP inkjets and LaserJets that don't print driverless." }, brlaser: { label: "Brother lasers", desc: "Brother monochrome laser printers (HL-, DCP-, MFC- series)." },
     foo2zjs: { label: "foo2zjs", desc: "ZjStream and similar lasers: older HP LaserJet, Minolta, Samsung, Oki, Xerox." }, splix: { label: "SpliX", desc: "Samsung and Xerox SPL laser printers." },
     "epson-escpr": { label: "Epson ESC/P-R", desc: "Most Epson inkjets." }, "epson-escpr2": { label: "Epson ESC/P-R 2", desc: "Newer Epson inkjets and EcoTank models." } };
-  let printing = { drivers: [], printers: [{ name: "den-inkjet", description: "Den inkjet", location: "Den", deviceUri: "ipp://10.30.0.50/ipp/print", model: "everywhere", default: true }] };
+  let printing = { drivers: [], printers: [{ name: "den-inkjet", description: "Den inkjet", location: "Den", deviceUri: "ipp://10.201.0.50/ipp/print", model: "everywhere", default: true }] };
   let printing0 = JSON.parse(JSON.stringify(printing)), printLive = { "den-inkjet": "printing" }, printJobs = [{ id: "den-inkjet-7", printer: "den-inkjet", user: "europa", size: 1048576, submitted: "today 10:05", status: "Sending data to printer.", alerts: ["job-printing"] }],
     printFailed = [{ id: "den-inkjet-5", printer: "den-inkjet", user: "titan", size: 204800, submitted: "yesterday 18:42", status: "Unable to open print file: Permission denied", alerts: ["aborted-by-system"] }];
-  const PRN_FOUND = [{ uri: "usb://Brother/HL-L2350DW%20series?serial=E78123", kind: "direct", label: "Brother HL-L2350DW series", driverless: false },
-    { uri: "ipp://10.30.0.50/ipp/print", kind: "network", label: "10.30.0.50 ipp print", driverless: true },
+  const PRN_FOUND = [{ uri: "usb://Brother/HL-L2350DW%20series?serial=DEMO-0001", kind: "direct", label: "Brother HL-L2350DW series", driverless: false },
+    { uri: "ipp://10.201.0.50/ipp/print", kind: "network", label: "10.201.0.50 ipp print", driverless: true },
     { uri: "ipps://Canon%20TS5300._ipps._tcp.local/", kind: "network", label: "Canon TS5300._ipps._tcp.local", driverless: true }];
   const PRN_MODELS = [["drv:///brlaser.drv/brl2350.ppd", "Brother HL-L2350DW series, using brlaser v6"], ["gutenprint.5.3://bjc-PIXMA-iP4200/expert", "Canon PIXMA iP4200 - CUPS+Gutenprint v5.3.5"],
     ["drv:///sample.drv/generic.ppd", "Generic PostScript Printer"], ["drv:///sample.drv/laserjet.ppd", "HP LaserJet Series PCL 4/5"]];
   let upnpMaps = [
-    { proto: "UDP", ext_port: 3074, ip: "10.30.0.24", int_port: 3074, expires: T0 + 2900, desc: "Xbox Live" },
-    { proto: "UDP", ext_port: 88, ip: "10.30.0.24", int_port: 88, expires: T0 + 2900, desc: "Xbox Live" },
-    { proto: "TCP", ext_port: 27036, ip: "10.30.0.22", int_port: 27036, expires: null, desc: "Steam" },
-    { proto: "TCP", ext_port: 8443, ip: "10.30.0.117", int_port: 8443, expires: null, desc: "IPCam remote view" }];
+    { proto: "UDP", ext_port: 3074, ip: "10.201.0.24", int_port: 3074, expires: T0 + 2900, desc: "Xbox Live" },
+    { proto: "UDP", ext_port: 88, ip: "10.201.0.24", int_port: 88, expires: T0 + 2900, desc: "Xbox Live" },
+    { proto: "TCP", ext_port: 27036, ip: "10.201.0.22", int_port: 27036, expires: null, desc: "Steam" },
+    { proto: "TCP", ext_port: 8443, ip: "10.201.0.117", int_port: 8443, expires: null, desc: "IPCam remote view" }];
   let qos = { enabled: true, down: "500mbit", up: "50mbit", algorithm: "cake", link: "docsis", overhead: 38, mpu: 84, atm: false,
     fairness: "device", priority: "diffserv3", ackFilter: true, rtt: "internet", wash: true }, upnp = { enabled: true }, qos0 = { ...qos }, upnp0 = { ...upnp };
   let apply = {};
@@ -103,7 +104,7 @@
   let heliosUpdate = { current: { rev: "4f1c2e98b7a6d5c4e3f2a1b0c9d8e7f6a5b4c3d2", date: Math.floor(T0) - 86400 * 20 }, available: null, checked: null, entries: [] };
   // Roles + default networks: the real pkgs/networks.json (demo.sh serves it next to the page)
   const CAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../networks.json", false); x.send(); return JSON.parse(x.responseText); })();
-  let networks = JSON.parse(JSON.stringify(CAT.defaults)), networks0 = JSON.parse(JSON.stringify(networks));
+  let networks = CAT.defaults.map((n, i) => ({ ...n, prefix: "10." + (200 + i) + ".0" })), networks0 = JSON.parse(JSON.stringify(networks));
   const firewallCatalog = (() => { const x = new XMLHttpRequest(); x.open("GET", "../firewall-catalog.json", false); x.send(); return JSON.parse(x.responseText); })();
   const selector = (type, id) => ({ type, ids: id ? [id] : [] });
   let firewallDraft = { services: [], groups: [], addresses: [], portForwards: [], rules: [
@@ -307,7 +308,7 @@
       ...(appliedTiers[networkTiers[n.name]].web ? { web: 3000 + n.vlan } : {})
     }]));
     return { tiers: { ...dnsPresets, ...dnsTiers }, resolvers: dnsResolvers, savedTiers: Object.keys(dnsTiers),
-      appliedTiers, siteNetworkTiers: dnsSite, networkTiers, networkPorts, adminGateway: "10.20.0.1" };
+      appliedTiers, siteNetworkTiers: dnsSite, networkTiers, networkPorts, adminGateway: "10.200.0.1" };
   };
   function saveDemoTier({ id, label, resolver, filtering, create }) {
     if (!/^[a-z][a-z0-9-]{0,23}$/.test(id) || id === "site" || !label || !Object.hasOwn(dnsResolvers, resolver))
@@ -332,6 +333,18 @@
   const DRV = (() => { const x = new XMLHttpRequest(); x.open("GET", "../drivers.json", false); x.send(); return JSON.parse(x.responseText); })();
   const NUT0 = DRV.nutDefaults;
   let drivers = {}, hardware = [], drivers0 = {}, hardware0 = [];
+  const demoPaired = new Set();
+  function demoAethon(d) {
+    const slot = { slot: "wl0.1", interface: "wl0.1", ssid: "Demo IoT", enabled: true, authentication: "psk2" };
+    const network = (d.ssids || []).find(x => x.ssid === slot.ssid)?.network;
+    const vlan = networks.find(n => n.name === network)?.vlan;
+    return { paired: true, health: "reachable", surveyedAt: Math.floor(T()), writeSupported: false,
+      advertisedMethods: [], transactionStatus: "unavailable",
+      assignments: [{...slot, desiredNetwork: network || null, desiredVlan: vlan || null, observedVlan: 40, bridge: "br40", taggedParent: "eth0", status: !network ? "unconfigured" : vlan === 40 ? "topology-match" : "drift"}],
+      inventory: { model: "Demo AP (simulated)", firmwareBuild: "388.13", radios: ["eth6"], ssidSlots: [slot],
+        wirelessClients: { complete: true, interfaces: [{interface: "wl0.1", associationAvailable: true, apIsolate: true}], clients: [] },
+        topology: { complete: true, links: [{name: "eth0", carrier: true}], bridges: [{name: "br40", members: ["eth0.40", "wl0.1"]}], vlans: [{name: "eth0.40", vlan: 40, parent: "eth0"}] } } };
+  }
   const detected = {
     time: Math.floor(now0 - 7200),
     ports: [
@@ -343,8 +356,8 @@
     ],
     usb: [{ id: "051d:0002", vendor: "American Power Conversion", product: "Back-UPS ES 700G", serial: "4B0000X00001", kind: "ups" }],
     lldp: [
-      { localPort: "trunk0", chassis: "switch-1", mgmtIp: "10.99.0.2", sysDescr: "Managed 8-port gigabit switch", port: "Ethernet1/0/8", portDescr: "uplink to router", capabilities: ["Bridge"] },
-      { localPort: "trunk0", chassis: "ap-1", mgmtIp: "10.99.0.3", sysDescr: "Wi-Fi 6 access point", port: "eth0", portDescr: "eth0", capabilities: ["WLAN Access Point"] },
+      { localPort: "trunk0", chassis: "switch-1", mgmtIp: "10.204.0.2", sysDescr: "Managed 8-port gigabit switch", port: "Ethernet1/0/8", portDescr: "uplink to router", capabilities: ["Bridge"] },
+      { localPort: "trunk0", chassis: "ap-1", mgmtIp: "10.204.0.3", sysDescr: "Wi-Fi 6 access point", port: "eth0", portDescr: "eth0", capabilities: ["WLAN Access Point"] },
     ],
   };
   const drvOn = n => (drivers[n] ? drivers[n].enabled : DRV.drivers[n].default) !== false;
@@ -362,7 +375,7 @@
       else if (p.mode === "wan") out.push(`Port ${p.port}: WAN — untagged VLAN 10 (modem)${note}`);
       else out.push(`Port ${p.port}: unused — disable it or leave it empty${note}`);
     }
-    for (const x of d.ssids || []) out.push(`SSID “${x.ssid}” → VLAN ${vl(x.network)}`);
+    for (const x of d.ssids || []) out.push(`SSID “${x.ssid}” → VLAN ${vl(x.network)}${x.hidden ? " — hide the SSID" : ""}`);
     return out;
   }
   function suggestions() {
@@ -382,8 +395,8 @@
     }
     // Found from DHCP leases / neighbours (no LLDP): by hostname, or maker only
     const lan = [
-      { mac: "24:4b:fe:09:da:c0", ip: "10.30.0.20", network: "family", kind: "ap", label: "RT-AX88U-DAC0", why: "10.30.0.20 on Family (named RT-AX88U-DAC0, made by ASUSTek Computer) looks like an access point." },
-      { mac: "74:83:c2:00:00:06", ip: "10.99.0.6", network: "mgmt", kind: null, label: "Ubiquiti 10.99.0.6", why: "10.99.0.6 on Mgmt (made by Ubiquiti Networks) looks like a switch or an access point." }];
+      { mac: "02:de:00:00:00:1a", ip: "10.201.0.20", network: "family", kind: "ap", label: "Demo-AP-01", why: "10.201.0.20 on Family (named Demo-AP-01, made by ASUSTek Computer) looks like an access point." },
+      { mac: "02:de:00:00:00:1b", ip: "10.204.0.6", network: "mgmt", kind: null, label: "Ubiquiti 10.204.0.6", why: "10.204.0.6 on Mgmt (made by Ubiquiti Networks) looks like a switch or an access point." }];
     for (const e of lan) if (!hardware.some(d => d.mac === e.mac))
       out.push({ kind: e.kind || "switch", driver: "manual", guess: !e.kind, network: e.network, reason: e.why,
         device: { id: slug(e.label), kind: e.kind || "switch", driver: "manual", label: e.label, mac: e.mac, notes: `Management address ${e.ip}`,
@@ -432,7 +445,7 @@
   let heliosphereOn = true;
   let dnsUpstreamDown = false;   // browser test: __solMock.setDnsUpstreamDown(true)
   let remote = { ingress: { tailscale: { enabled: true, exitNode: true, hostname: "heliosphere", lan: [] },
-      wireguard: { enabled: true, port: 51820, lan: [], tunnel: "full", keepalive: 25, mtu: null, peers: [{ name: "phone-1", publicKey: "mockPubKeyPhone1AAAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.2", psk: true }, { name: "laptop-1", publicKey: "mockPubKeyLaptop1AAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.61.0.3" }] },
+      wireguard: { enabled: true, port: 51820, lan: [], tunnel: "full", keepalive: 25, mtu: null, peers: [{ name: "phone-1", publicKey: "mockPubKeyPhone1AAAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.206.0.2", psk: true }, { name: "laptop-1", publicKey: "mockPubKeyLaptop1AAAAAAAAAAAAAAAAAAAAAAAA=", ip: "10.206.0.3" }] },
       openvpn: { enabled: true, port: 1194, proto: "udp", clients: [{ name: "tablet-1", serial: "3F9A0C21D4E5B678", revoked: false }], lan: [] },
       proxy: { enabled: false, socksPort: 1080, httpPort: 3128, networks: [], users: [] } },
     egress: { mode: "direct", killswitch: true, proxy: { type: "socks5", host: "proxy.example.net", port: 1080 } } };
@@ -539,13 +552,19 @@
   window.__solMock = { rates, setHeliosphere: on => { heliosphereOn = on; }, setDnsUpstreamDown: on => { dnsUpstreamDown = on; } };
   window.__solMock.setRebootStatus = status => { reboot = status || defaultReboot; };
 
+  // Explicit test fixture; never presented as a real hardware connection.
+  window.__solMock.aethonFixture = () => {
+    const ap = {id: "demo-aethon", kind: "ap", driver: "manual", label: "Demo Aethon", ports: [], ssids: [{ssid: "Demo IoT", network: "iot"}]};
+    hardware.push(ap);
+    demoPaired.add(ap.id);
+  };
   function devicesOut() {
     const t = T();
     const list = devices.map(d => ({ ...d, known: true, online: !offline.has(d.name) && !d.blocked, neigh_state: "REACHABLE",
       lease_ip: d.ip, lease_vlan: d.vlan, hostname: { titan: "nas", mars: "mars", ceres: "DESKTOP-KIDS", pluto: "LGwebOSTV", charon: "Chromecast", haumea: "roborock-vacuum-a75" }[d.name] || "",
-      private: /^.[26ae]/i.test(d.mac), vendor: /^.[26ae]/i.test(d.mac) ? null : { titan: "Synology Incorporated", pluto: "LG Electronics", charon: "Google, Inc.", haumea: "Beijing Roborock Technology Co., Ltd." }[d.name] || null,
+      private: ["mercury", "vesta", "oberon"].includes(d.name), vendor: ["mercury", "vesta", "oberon"].includes(d.name) ? null : { titan: "Synology Incorporated", pluto: "LG Electronics", charon: "Google, Inc.", haumea: "Beijing Roborock Technology Co., Ltd." }[d.name] || null,
       lease_since: t - 3600 * (2 + d.ip.length % 7), current_ip: d.ip,
-      ipv6: { titan: ["2001:db8:20::10", "fe80::1322:33ff:fe44:5566"], europa: ["2001:db8:30::5c1e:2a7f:91b4:3d02", "2001:db8:30::21", "fe80::6aec:c5ff:fe31:aa02"] }[d.name] || [] }));
+      ipv6: { titan: ["2001:db8:20::10", "fe80::102"], europa: ["2001:db8:30::123", "2001:db8:30::21", "fe80::103"] }[d.name] || [] }));
     for (const u of unknown) if (!devices.find(d => d.mac === u.mac))
       list.push({ mac: u.mac, name: "", vlan: u.vlan, ip: null, profile: "default", blocked: false, media: false, notes: "", known: false,
         online: true, lease_ip: u.ip, lease_vlan: u.vlan, hostname: u.hostname, lease_since: t - 900, current_ip: u.ip,
@@ -601,7 +620,8 @@
   }
   const tin = (rate, sent, avg, peak, drops, ecn) => ({ threshold_rate: rate, sent_bytes: sent, sent_packets: Math.round(sent / 900), drops, ecn_mark: ecn, ack_drops: 0, peak_delay_us: peak, avg_delay_us: avg, base_delay_us: 6, sparse_flows: 2, bulk_flows: 1, backlog_bytes: 0 });
 
-  const phone = { user: "phone", password: "xK3vQ9mR2pLw7TnB5cYh8dJz" };
+  // Public, deliberately fake fixture; never use as a real credential.
+  const phone = { user: "demo-phone", password: "DEMO-ONLY-NOT-A-REAL-PASSWORD" };
   // Notification history, newest first: a few flares, enough aurora and photon to page
   let retention = { days: 7, maxPerTopic: 1000 };
   const note = (age, title, message, priority = 3) => ({ time: now0 - age, title, message, priority });
@@ -609,7 +629,7 @@
     Array.from({ length: count }, (_, i) => note(first + i * every, `${title} #${count - i}`, message, priority));
   const notifications = {
     flare: [
-      note(3600 * 3, "helios: critical log events", "kernel: heliopause-trap: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=22", 5),
+      note(3600 * 3, "helios: critical log events", "kernel: heliopause-trap: IN=iot SRC=10.202.0.104 DST=10.202.0.1 PROTO=TCP DPT=22", 5),
       note(86400 * 2, "helios: critical log events", "r8152 2-1:1.0 trunk0: USB disconnect, device number 3", 5),
       note(86400 * 3, "helios: recurring log warning", ["The family DNS filter keeps failing to reach its upstream resolver; lookups from that network may be slow.", "",
         ...[...Array(9)].map((_, i) => `adguardhome-family.service: #/#/# #:#:#.# [error] dnsproxy: upstream https://dns${i}.example.com/dns-query failed to exchange ;example.org. IN A err="i/o timeout"  (${5 + i} times in 3 checks)`),
@@ -617,7 +637,7 @@
     ],
     aurora: [
       note(600, "Test from helios", "This is a test aurora notification from HeliOS."),
-      note(3600 * 2, "helios: notable log events", "kernel: heliopause-knock: IN=iot SRC=10.40.0.104 DST=10.40.0.1 PROTO=TCP DPT=80"),
+      note(3600 * 2, "helios: notable log events", "kernel: heliopause-knock: IN=iot SRC=10.202.0.104 DST=10.202.0.1 PROTO=TCP DPT=80"),
       note(3600 * 6 - 187, "Internet is back", "helios: internet was down for 3m 7s (from 16:11)."),
       note(3600 * 20, "helios: medium log warning", "kea-dhcp4-server reported repeated DHCPDECLINE messages from one IoT device — likely an IP conflict."),
       ...filler(120, 3600 * 21, 3600, "helios: notable log events", "Example log line sent to Aurora by a mute.", 3),
@@ -634,7 +654,7 @@
         list.filter(d => d.online).forEach(d => counts[d.lease_vlan]++);
         return { ok: true, hostname: "helios", domain: "home.arpa", timeZone: tzOut(), reservedNames: ["helios", "heliosphere"], firewall: { policy: true, demo: true },
           solarWind: { enabled: true, exposure: "proxy", url: "https://alerts.example.com", configured: true }, uptime: 86400 * 6 + 3600 * 4 + 1260, load: [0.42, 0.37, 0.31], memory: { total: 8.2e9, used: 3.1e9 },
-          wan: { ifname: "wan", up: true, ipv4: "98.42.17.201/22", ipv6: "2600:6c50:7f:1a::1/128", gateway: "98.42.16.1" },
+          wan: { ifname: "wan", up: true, ipv4: "192.0.2.201/24", ipv6: "2001:db8:ffff::1/128", gateway: "192.0.2.1" },
           uplink: { state: "up", since: outages[2].up_at, last_outage: outages[2], outages_24h: 1 },
           vlans: networks.map(n => ({ name: n.name, id: n.vlan, gateway: `${n.prefix}.1`, clients: counts[n.name] || 0 })),
           devices: { total: list.length, new: list.filter(d => !d.known).length, named: devices.length, blocked: devices.filter(d => d.blocked).length },
@@ -643,7 +663,7 @@
             ["logwatch.timer", "Log watcher"], ["helios-uplink.timer", "Outage monitor"], ["helios-backup.timer", "Config backup"]].map(([u, l]) => ({
             unit: u, label: l, loaded: true, ...(u === "llama-cpp" ? { active: "inactive", sub: "idle between runs", idle: true }   // runs only during each logwatch run
               : { active: "active", sub: u.endsWith(".timer") ? "waiting" : u === "nftables" || u === "helios-sqm" ? "exited" : "running" }) })),
-          qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.101.12.7"], peers_online: 6, peers: 9 },
+          qos, upnp: { ...upnp, mappings: 3 }, tailscale: { enabled: true, state: "Running", tag: "tag:helios", online: true, name: "helios", ips: ["100.64.0.7"], peers_online: 6, peers: 9 },
           pending: changes().length > 0, apply };
       }
       case "firewall-policy": return { ok: true, ...firewallView() };
@@ -696,6 +716,14 @@
         networks = restN; return { ok: true, dirty: true };
       }
       case "detect": detected.time = Math.floor(t); return new Promise(res => setTimeout(() => res({ ok: true, ...detected }), 900));
+      case "aethon": {
+        const [action, id] = rest, ap = hardware.find(d => d.id === id && d.kind === "ap");
+        if (!ap) return {ok: false, error: "Select an AP"};
+        if (action === "forget") { demoPaired.delete(id); return {ok: true}; }
+        if (action === "pair") { demoPaired.add(id); return {ok: true, ...demoAethon(ap)}; }
+        if (action === "survey" && demoPaired.has(id)) return {ok: true, ...demoAethon(ap)};
+        return {ok: false, error: "Demo agent is read-only"};
+      }
       case "hardware": {
         const dr = Object.entries(DRV.drivers).map(([name, c]) => ({ name, label: c.label, desc: c.desc, enabled: !!c.always || drvOn(name), always: !!c.always, builtin: !!c.builtin,
           capabilities: c.capabilities, kinds: c.kinds, settings: name === "nut" ? (({ enabled, ...r }) => ({ ...NUT0, ...r }))(drivers.nut || {}) : {} }));
@@ -705,7 +733,7 @@
             : { status: null, charge: null, runtime: null, load: null, model: null, raw: {} };
           if (d.driver === "manual") checklists[d.id] = checklist(d);
         }
-        return { ok: true, catalog: { upsVendors: DRV.upsVendors, nutDefaults: NUT0 }, drivers: dr, devices: hardware, detected, suggestions: suggestions(), ups, checklists,
+        return { ok: true, catalog: { upsVendors: DRV.upsVendors, nutDefaults: NUT0 }, drivers: dr, devices: hardware, aethon: Object.fromEntries(hardware.filter(d => d.kind === "ap").map(d => [d.id, demoPaired.has(d.id) ? demoAethon(d) : {paired: false}])), radius: {enabled: false, running: false}, detected, suggestions: suggestions(), ups, checklists,
           security: { time: Math.floor(t - 86400 * 3), total: 7, critical: 0, high: 1, medium: 4, low: 2, top: [
             { name: "openssh", version: "9.7p1", cve: "CVE-2024-6387", score: 8.1 }, { name: "curl", version: "8.6.0", cve: "CVE-2024-2398", score: 5.3 },
             { name: "glibc", version: "2.39", cve: "CVE-2024-2961", score: 5.5 }, { name: "libxml2", version: "2.12.5", cve: "CVE-2024-25062", score: 5.5 },
@@ -749,11 +777,11 @@
       case "remote": {
         const i = remote.ingress, t = T();
         return { ok: true, enabled: heliosphereOn && svcOn("remote", svcOver0), publicHost: "vpn.example.net", settings: JSON.parse(JSON.stringify(remote)), dirty: changes().length > 0,
-          status: { tailscale: i.tailscale.enabled ? { online: true, ip: "100.101.12.8", state: "Running", tag: "tag:heliosphere" } : null,
+          status: { tailscale: i.tailscale.enabled ? { online: true, ip: "100.64.0.8", state: "Running", tag: "tag:heliosphere" } : null,
             wireguard: i.wireguard.enabled ? { publicKey: serverKey, peers: i.wireguard.peers.map((p, k) => ({ name: p.name, ip: p.ip, lastHandshake: k ? null : Math.floor(t - 95), rx: k ? null : 41e6, tx: k ? null : 3.2e6 })) } : null,
             openvpn: i.openvpn.enabled ? { clients: i.openvpn.clients.map(c => ({ name: c.name, connected: false })) } : null,
             proxy: i.proxy.enabled ? { running: true } : null,
-            egress: { mode: remote0.egress.mode, configured: remote0.egress.mode === "direct" || (remote0.egress.mode === "proxy" ? true : egressFiles[remote0.egress.mode]), up: true, publicIp: "98.42.17.201" } } };
+            egress: { mode: remote0.egress.mode, configured: remote0.egress.mode === "direct" || (remote0.egress.mode === "proxy" ? true : egressFiles[remote0.egress.mode]), up: true, publicIp: "192.0.2.201" } } };
       }
       case "remote-set": {
         const d = JSON.parse(rest[0]), next = JSON.parse(JSON.stringify(remote));
@@ -766,19 +794,19 @@
         const name = rest[0], wg = remote.ingress.wireguard;
         if (!nameOk(name)) return { ok: false, error: "name must be lowercase letters, digits or dashes (max 32)" };
         if (wg.peers.some(p => p.name === name)) return { ok: false, error: `peer '${name}' already exists` };
-        let n = 2; while (wg.peers.some(p => p.ip === `10.61.0.${n}`)) n++;
+        let n = 2; while (wg.peers.some(p => p.ip === `10.206.0.${n}`)) n++;
         if (n > 254) return { ok: false, error: "no free addresses left" };
-        const ip = `10.61.0.${n}`;
+        const ip = `10.206.0.${n}`;
         wg.peers.push({ name, publicKey: rnd(43) + "=", ip, psk: true });
-        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${ip}/32\nDNS = 10.60.0.1\n\n[Peer]\nPublicKey = ${serverKey}\nPresharedKey = ${rnd(43)}=\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n`.replace(/\\n/g, "\n");
+        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${ip}/32\nDNS = 10.205.0.1\n\n[Peer]\nPublicKey = ${serverKey}\nPresharedKey = ${rnd(43)}=\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n`.replace(/\\n/g, "\n");
         return { ok: true, config, qrSvg: fakeQr(config), dirty: true };
       }
       case "remote-wg-renew": {
         const wg = remote.ingress.wireguard, p_ = wg.peers.find(x => x.name === rest[0]);
         if (!p_) return { ok: false, error: `no WireGuard peer '${rest[0]}'` };
         p_.publicKey = rnd(43) + "="; p_.psk = true;
-        const allowed = wg.tunnel === "split" ? [...wg.lan.map(n => (networks.find(x => x.name === n) || {}).prefix + ".0/24"), "10.60.0.1/32"].join(", ") : "0.0.0.0/0";
-        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${p_.ip}/32\nDNS = 10.60.0.1\n${wg.mtu ? `MTU = ${wg.mtu}\n` : ""}\n[Peer]\nPublicKey = ${serverKey}\nPresharedKey = ${rnd(43)}=\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = ${allowed}\n${wg.keepalive ? `PersistentKeepalive = ${wg.keepalive}\n` : ""}`;
+        const allowed = wg.tunnel === "split" ? [...wg.lan.map(n => (networks.find(x => x.name === n) || {}).prefix + ".0/24"), "10.205.0.1/32"].join(", ") : "0.0.0.0/0";
+        const config = `[Interface]\nPrivateKey = ${rnd(43)}=\nAddress = ${p_.ip}/32\nDNS = 10.205.0.1\n${wg.mtu ? `MTU = ${wg.mtu}\n` : ""}\n[Peer]\nPublicKey = ${serverKey}\nPresharedKey = ${rnd(43)}=\nEndpoint = vpn.example.net:${wg.port}\nAllowedIPs = ${allowed}\n${wg.keepalive ? `PersistentKeepalive = ${wg.keepalive}\n` : ""}`;
         return { ok: true, name: p_.name, ip: p_.ip, config, qrSvg: fakeQr(config), dirty: true };
       }
       case "remote-wg-rotate": case "remote-wg-import": {
@@ -872,7 +900,7 @@
         const d = JSON.parse(rest[0]);
         if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(d.name)) return { ok: false, error: "name must be lowercase letters, digits or dashes (max 32)" };
         let ex = devices.find(x => x.mac === d.mac);
-        const net = { trusted: "10.20.0", family: "10.30.0", iot: "10.40.0", strict: "10.50.0", mgmt: "10.99.0" }[d.vlan];
+        const net = { trusted: "10.200.0", family: "10.201.0", iot: "10.202.0", strict: "10.203.0", mgmt: "10.204.0" }[d.vlan];
         let ip = ex && ex.vlan === d.vlan ? ex.ip : null;
         for (let i = 20; !ip && i < 100; i++) if (!devices.find(x => x.ip === `${net}.${i}`)) ip = `${net}.${i}`;
         const media = !!(d.media ?? ex?.media) && !access(networks.find(n => n.name === d.vlan)).admin;
@@ -1121,7 +1149,7 @@
       case "logwatch-resume": lwPaused = null; return { ok: true };
       case "dns-health": {
         const rows = [["https://unfiltered.adguard-dns.com/dns-query", null], ["https://cloudflare-dns.com/dns-query", null]];
-        if (dnsUpstreamDown) rows[0][1] = "couldn't communicate with upstream: read tcp 10.0.0.2:48212->94.140.14.140:443: read: connection reset by peer";
+        if (dnsUpstreamDown) rows[0][1] = "couldn't communicate with upstream: read tcp 10.0.0.2:48212->203.0.113.53:443: read: connection reset by peer";
         const upstreams = rows.map(([upstream, error]) => ({ upstream, ok: !error, error }));
         return { ok: true, checked: true, mode: "parallel", upstreams, failing: upstreams.filter(u => !u.ok).length, total: upstreams.length };
       }
@@ -1159,7 +1187,7 @@
           }] : [])
         ];
         return { ok: true, available: true, tiers, appliedTiers, resolvers: dnsResolvers, savedTiers: Object.keys(dnsTiers),
-          adminGateway: "10.20.0.1", containers, networks: networks.map(n => ({
+          adminGateway: "10.200.0.1", containers, networks: networks.map(n => ({
           name: n.name, label: n.label, override: n.dnsTier, site: dnsSite[n.name] || "default",
           applied: networks0.find(x => x.name === n.name)?.dnsTier || dnsSite[n.name] || "default"
         })) };
@@ -1319,15 +1347,16 @@
         return { ok: true, user: "admin" }; }
       case "account-2fa-begin":
         if (account.totp && !/^(\d{6}|\d{8})$/.test((stdin || "").trim())) return { ok: false, error: "That code doesn't match. Enter the current code from the app, or a recovery code" };
-        account.pending = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+        // Public demo-only base32 seed; the mock checks format, not real OTPs.
+        account.pending = "DEMODEMODEMODEMODEMODEMODEMODEMO";
         return { ok: true, user: "admin", secret: account.pending, uri: `otpauth://totp/HeliOS%20%28helios%29:admin?secret=${account.pending}`,
           qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><path d="M0 0h7v7H0zM14 0h7v7h-7zM0 14h7v7H0zM9 9h3v3H9z"/></svg>' };
       case "account-2fa-enable": if (!account.pending) return { ok: false, error: "The setup expired: start again" };
         if (!/^\d{6}$/.test((stdin || "").trim())) return { ok: false, error: "Enter the 6-digit code from the app" };
-        account = { totp: true, pending: null }; return { ok: true, user: "admin", recoveryCodes: ["40912377", "18350264", "77201946", "50388412", "93016655"] };
+        account = { totp: true, pending: null }; return { ok: true, user: "admin", recoveryCodes: ["00000001", "00000002", "00000003", "00000004", "00000005"] };
       case "gate": {
         const enabled = svcOn("gate");
-        return { ok: true, enabled, url: "https://helios.home.arpa:9090", fqdn: "helios.home.arpa", rescue: true, legacyTotp: account.totp,
+        return { ok: true, enabled, url: "https://helios-demo.example.invalid:9090", fqdn: "helios-demo.example.invalid", rescue: true, legacyTotp: account.totp,
           enforced: enabled && gate.enforced, synced: enabled && gate.synced, passkeys: enabled ? gate.passkeys : [], totp: enabled && gate.totp,
           error: null, autheliaVersion: "4.39.28", ca: true,
           certificate: gateName.applied.domain
@@ -1365,7 +1394,7 @@
       case "gate-ca": return { ok: true, pem: "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n", filename: "helios-demo-ca.crt" };
       case "gate-totp-begin": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };
         gate.totp = true;
-        return { ok: true, uri: "otpauth://totp/HeliOS:admin?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", secret: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+        return { ok: true, uri: "otpauth://totp/HeliOS:admin?secret=DEMODEMODEMODEMODEMODEMODEMODEMO", secret: "DEMODEMODEMODEMODEMODEMODEMODEMO",
           qrSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21"><path d="M0 0h7v7H0zM14 0h7v7h-7zM0 14h7v7H0zM9 9h3v3H9z"/></svg>' }; }
       case "gate-totp-check": return /^\d{6}$/.test((stdin || "").trim()) ? { ok: true } : { ok: false, error: "That code doesn't match. Check the phone's clock is right and try the next code" };
       case "gate-totp-remove": { const d = JSON.parse(stdin || "{}"); if (!d.current) return { ok: false, error: "The current password is wrong" };

@@ -8,7 +8,18 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
-- Hardware: manual AP checklists support hidden SSIDs. Experimental Asuswrt 388 read-only discovery and offline preview (no live AP changes).
+- Experimental Aethon integration: manually pair an AP using a pinned TLS
+  certificate and private bearer token, inspect read-only inventory in Hardware,
+  including associated clients, reported isolation and bridge/VLAN topology,
+  and distinguish requested SSID mappings, observed tagged BSS topology,
+  drift, cached AP associations and DHCP observations in Devices. Remote AP
+  mutations and transaction controls remain unavailable.
+- Optional EAP-TLS FreeRADIUS authorization with owner-approved identity/VLAN
+  grants, public certificate enrollment and persistent revocation in Devices,
+  and private per-AP credentials. Disabled by
+  default; dynamic VLAN forwarding and PPSK are not yet qualified on Merlin.
+
+- Hardware: manual AP checklists and SSID intent support hidden SSIDs.
 - Firewall: reusable **Address objects** and explicit LAN/WAN IP/CIDR selectors for
   IPv4 and IPv6, including mixed-family bulk entry. Ordered device-to-WAN rules
   can allow approved VPN endpoints and block everything else without changing LAN
@@ -49,6 +60,7 @@ track `main` through the flake, and the commit hash is the version.
   encrypted. The shipped presets and the default are unchanged.
 
 ### Changed
+- Demo credentials and network identifiers use explicitly synthetic placeholders.
 - Log AI: llama.cpp pinned to release v1.1.1 (`pkgs/llama-cpp.json`, with the
   architectures it knows; `tests/update-llama-cpp.sh` bumps it), for newer model
   families such as Qwen3.5. Every triage request still sends `enable_thinking: false`.
