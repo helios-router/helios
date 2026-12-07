@@ -66,8 +66,11 @@ in {
           "revoked:/var/lib/helios/radius/revoked.json"
           "enrolled:/var/lib/helios/radius/enrolled.json"
         ];
-        ExecStartPre = "${pkgs.python3}/bin/python3 ${../pkgs/radius-policy.py} ${settings} %d/clients /run/helios-radius ${pkgs.freeradius}";
-        ExecStart = "${pkgs.freeradius}/bin/radiusd -f -d /run/helios-radius";
+        ExecStartPre = [
+          "${pkgs.python3}/bin/python3 ${../pkgs/radius-policy.py} ${settings} %d/clients /run/helios-radius ${pkgs.freeradius}"
+          "${pkgs.freeradius}/bin/radiusd -C -l stdout -d /run/helios-radius"
+        ];
+        ExecStart = "${pkgs.freeradius}/bin/radiusd -f -l stdout -d /run/helios-radius";
         NoNewPrivileges = true;
         LimitCORE = 0;
         PrivateTmp = true;

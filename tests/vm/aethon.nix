@@ -50,16 +50,28 @@ in {
         data = router.succeed(f"base64 -w0 /var/lib/helios/radius/{filename}")
         ap.succeed(f"umask 077; echo {data} | base64 -d > /tmp/{filename}")
     ap.succeed(f"umask 077; echo {secret} > /tmp/radius-secret")
-    for identity in ["client-one", "client-two"]:
-        router.succeed(f"helios-ctl radius-enroll {identity} < /var/lib/helios/radius/{identity}.pem")
-    router.succeed("systemctl start helios-radius")
-    router.wait_for_unit("helios-radius.service")
+    def radius_ready():
+        try:
+            router.wait_until_succeeds("systemctl is-active --quiet helios-radius && ss -H -lun 'sport = :1812' | grep -F 10.99.0.1", timeout=30)
+        except Exception:
+            print(router.succeed("journalctl -u helios-radius --no-pager -n 80"))
+            raise
+
+    try:
+        for identity in ["client-one", "client-two"]:
+            router.succeed(f"helios-ctl radius-enroll {identity} < /var/lib/helios/radius/{identity}.pem")
+        router.succeed("systemctl start helios-radius")
+        radius_ready()
+    except Exception:
+        print(router.succeed("journalctl -u helios-radius --no-pager -n 80"))
+        raise
     def authenticate(identity, expected):
         ap.succeed(f"python3 ${self}/tests/vm/radius-peer.py 10.99.0.1 /tmp/radius-secret /tmp/client-ca.pem /tmp/{identity}.pem /tmp/{identity}.key {expected}")
     authenticate("client-one", "30")
     authenticate("client-two", "40")
     authenticate("unknown", "reject")
     router.succeed("helios-ctl radius-revoke client-one")
+    radius_ready()
     authenticate("client-one", "reject")
     authenticate("client-two", "40")
   '';
