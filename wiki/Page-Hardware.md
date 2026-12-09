@@ -88,6 +88,10 @@ The editor:
 
 A new access point starts with one trunk uplink port carrying all networks. Switches and access points are stored in `state.json`, so they appear in the pending-changes list, but they change nothing on the router itself: they only generate the checklist.
 
+## Aethon & Wi-Fi authorization
+
+For access points running [Aethon](https://github.com/helios-router/aethon) (alpha; ASUS with Asuswrt-Merlin 388 in AP mode), HeliOS can read the AP's radios, Wi-Fi networks, connected devices and VLANs. **Set up** gives you one command to run on the AP over SSH; paste the fingerprint it prints and choose **Finish pairing**. HeliOS only reads from the AP. See [Access points and Aethon](Access-Points-and-Aethon) for the full walkthrough and troubleshooting.
+
 ## UPS
 
 This card appears when a UPS is set up or the UPS driver ("UPS (Network UPS Tools)") is on.

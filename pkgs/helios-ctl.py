@@ -8011,12 +8011,52 @@ def aethon_snapshot_path(hid):
     return aethon_path(hid) + ".survey"
 
 
+def aethon_pending_path(hid):
+    """Token for a setup command shown in Photosphere but not yet paired."""
+    return aethon_path(hid) + ".pending"
+
+
+AETHON_PENDING_TTL = 24 * 3600
+
+
+def aethon_network(address):
+    """The applied LAN network containing an AP address (HeliOS is its .1)."""
+    address = ipaddress.IPv4Address(address)
+    for n in CFG.get("networks", []):
+        if address in ipaddress.IPv4Network(n["prefix"] + ".0/24") and address not in (
+                ipaddress.IPv4Address(n["prefix"] + ".1"), ipaddress.IPv4Address(n["prefix"] + ".0"),
+                ipaddress.IPv4Address(n["prefix"] + ".255")):
+            return n
+    fail("AP must have an address on an applied LAN network")
+
+
+def aethon_failure(action, config, error):
+    """A specific, secret-free reason for a failed pairing or survey."""
+    where = f"{config.get('address')}:{config.get('port')}" if isinstance(config, dict) else "the AP"
+    if isinstance(error, ValueError) and "pin mismatch" in str(error):
+        return f"The certificate at {where} doesn't match the fingerprint. Copy the fingerprint again from the AP's output."
+    if isinstance(error, ValueError) and "HTTP 401" in str(error):
+        return f"Aethon at {where} rejected the token. Run the current setup command on the AP again."
+    if isinstance(error, (ConnectionRefusedError, TimeoutError, socket.timeout)) or (
+            isinstance(error, OSError) and error.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH)):
+        return (f"Can't reach Aethon at {where}. Check the setup command finished on the AP, "
+                "and that the address and port are right.")
+    return f"Aethon {action} failed: check the address, certificate fingerprint, token and Aethon version."
+
+
 def aethon_status(s, device):
     import aethon
     hid = device["id"]
     paired = os.path.isfile(aethon_path(hid))
     result = {"paired": paired, "health": "not surveyed", "writeSupported": False,
               "transactionStatus": "unavailable", "assignments": []}
+    # A Set up command was issued but its fingerprint has not been entered yet.
+    try:
+        pending = aethon.pending_read(aethon_pending_path(hid))
+    except (OSError, ValueError):
+        pending = None
+    if pending and now() - pending["created"] <= AETHON_PENDING_TTL:
+        result["pending"] = {k: pending[k] for k in ("address", "port", "arch")}
     if not paired:
         return result
     snapshot = read_json(aethon_snapshot_path(hid), {}) or {}
@@ -8067,31 +8107,51 @@ def cmd_aethon(a):
                 os.unlink(path)
             except FileNotFoundError:
                 pass  # Already absent.
-            try:
-                os.unlink(aethon_snapshot_path(a.id))
-            except FileNotFoundError:
-                pass  # Already absent.
+            for leftover in (aethon_snapshot_path(a.id), aethon_pending_path(a.id)):
+                try:
+                    os.unlink(leftover)
+                except FileNotFoundError:
+                    pass  # Already absent.
             syslog.syslog(syslog.LOG_INFO, f"Aethon pairing forgotten: {a.id}")
             out({"ok": True})
             return
         s = load_state()
         if not any(d["id"] == a.id and d["kind"] == "ap" for d in s.get("hardware", [])):
             fail("select an existing access point in Hardware")
+        if a.action == "prepare":
+            # The token is created and kept here; the AP only receives its verifier.
+            require_idle_apply()
+            try:
+                request = aethon.setup_request(json.loads(sys.stdin.read(4097), object_pairs_hook=aethon.unique_object))
+            except (ValueError, TypeError) as e:
+                fail(str(e))
+            network = aethon_network(request["address"])
+            token = secrets.token_hex(32)
+            aethon.private_write(aethon_pending_path(a.id), {**request, "token": token, "created": now()})
+            command = aethon.setup_command(request, hashlib.sha256(token.encode()).hexdigest(), network["prefix"] + ".1")
+            syslog.syslog(syslog.LOG_INFO, f"Aethon setup command issued: {a.id}")
+            out({"ok": True, "command": command, "release": aethon.RELEASE,
+                 "address": request["address"], "port": request["port"]})
+            return
+        config = None
         try:
             if a.action == "pair":
                 require_idle_apply()
-                config = aethon.pairing(json.loads(sys.stdin.read(8193), object_pairs_hook=aethon.unique_object))
+                data = json.loads(sys.stdin.read(8193), object_pairs_hook=aethon.unique_object)
+                if isinstance(data, dict) and set(data) == {"pin"}:
+                    # Finishing a Set up: address, port and token come from the pending command.
+                    try:
+                        pending = aethon.pending_read(aethon_pending_path(a.id))
+                    except FileNotFoundError:
+                        fail("No setup command is waiting for this AP. Choose Set up first.")
+                    if now() - pending["created"] > AETHON_PENDING_TTL:
+                        fail("This setup command has expired. Choose Set up again and run the new command.")
+                    data = {"address": pending["address"], "port": pending["port"], "token": pending["token"], "pin": data["pin"]}
+                config = aethon.pairing(data)
             else:
                 config = aethon.private_read(path)
             # Restrict management requests to a currently applied management-facing subnet.
-            address = ipaddress.IPv4Address(config["address"])
-            if not any(address in
-                       ipaddress.IPv4Network(n["prefix"] + ".0/24") and
-                       address not in (ipaddress.IPv4Address(n["prefix"] + ".1"),
-                                       ipaddress.IPv4Address(n["prefix"] + ".0"),
-                                       ipaddress.IPv4Address(n["prefix"] + ".255"))
-                       for n in CFG.get("networks", [])):
-                fail("AP must have an address on an applied LAN network")
+            aethon_network(config["address"])
             def survey_timeout(signum, frame):
                 raise TimeoutError("Aethon survey deadline exceeded")
             previous = signal.signal(signal.SIGALRM, survey_timeout)
@@ -8107,13 +8167,17 @@ def cmd_aethon(a):
                 except FileNotFoundError:
                     pass  # Already absent.
                 aethon.private_write(path, config)
+                try:
+                    os.unlink(aethon_pending_path(a.id))
+                except FileNotFoundError:
+                    pass  # Manual pairing, or no setup command issued.
             aethon.private_write(aethon_snapshot_path(a.id), {"time": now(), "health": "reachable", "survey": result})
             syslog.syslog(syslog.LOG_INFO, f"Aethon {a.action} succeeded: {a.id}")
-        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+        except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException) as e:
             syslog.syslog(syslog.LOG_WARNING, f"Aethon {a.action} failed: {a.id}")
             if a.action == "survey":
                 aethon.private_write(aethon_snapshot_path(a.id), {"time": now(), "health": "unreachable"})
-            fail("Aethon survey failed: check address, certificate pin, token and API version")
+            fail(aethon_failure(a.action, config, e))
     ap = next(d for d in s["hardware"] if d["id"] == a.id)
     out({"ok": True, **aethon_status(s, ap)})
 
@@ -10330,7 +10394,7 @@ def main():
     x.add_argument("identity")
     x.set_defaults(fn=cmd_radius_revoke)
     x = sub.add_parser("aethon")
-    x.add_argument("action", choices=["pair", "survey", "forget"])
+    x.add_argument("action", choices=["prepare", "pair", "survey", "forget"])
     x.add_argument("id")
     x.set_defaults(fn=cmd_aethon)
     sub.add_parser("hardware").set_defaults(fn=cmd_hardware)

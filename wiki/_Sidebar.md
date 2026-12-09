@@ -13,6 +13,7 @@
 * [Devices](Page-Devices)
 * [Printing](Page-Printing)
 * [Hardware & drivers](Page-Hardware)
+* [Access points (Aethon)](Access-Points-and-Aethon)
 * [Networks](Page-Networks)
 * [DNS & filtering](Page-Filtering)
 * [Internet & QoS](Page-QoS)
