@@ -19,25 +19,44 @@ rollback need a separately qualified protocol/backend. Automatic AP enrollment
 is deferred until the agent implements its side of the enrollment protocol.
 No MerVLAN installation, arbitrary command, NVRAM access, or remote AP writes.
 
-## Development AP pairing
+## AP pairing
 
-1. Create an access point record in Photosphere Hardware. Apply the record
-   normally. Configure the AP independently on a management-facing network.
-2. Generate its unique 256-bit hex bearer credential using Aethon's local
-   keygen. Provision the verifier, TLS key and certificate, permitted controller
-   source and inventory-only grant on the AP. Obtain the SHA-256 fingerprint
-   of the DER leaf certificate through an independent trusted local channel.
-3. In Hardware → Aethon & Wi-Fi authorization, select Pair, enter the IPv4
-   management address, HTTPS port, fingerprint (lowercase hex without colons)
-   and bearer token. The token goes over stdin to helios-ctl, never argv.
-   Verification pins the exact certificate before any Authorization header is
-   transmitted, independently on every request. There are no proxies, redirects
-   or hostname resolution. The exact leaf pin is the trust anchor, not public
-   CA/name or certificate-expiration validation. Re-pair explicitly on renewal.
-4. Survey shows model, firmware, interfaces, SSID slots, associated MACs,
-   AP isolation flags, bridges, VLAN links and carrier as observations,
-   never an instruction or permission. Missing capability keys mean no writes.
-   Forget deletes the controller copy; revoke the verifier locally on the AP.
+Set up (recommended; user guide: wiki "Access points and Aethon"):
+
+1. Create an access point record in Photosphere Hardware and apply it. Give the
+   AP a fixed address on an applied LAN network (ideally management).
+2. Hardware → Aethon & Wi-Fi authorization → Set up, with the AP's address, port
+   (default 9443; Asuswrt serves its web UI on 8443) and CPU. `helios-ctl aethon
+   prepare` creates a 256-bit token, stores it privately as
+   `/var/lib/helios/aethon/ID.json.pending` (24-hour lifetime) and returns one
+   shell line. The line downloads the release pinned in `pkgs/aethon.py`
+   (`RELEASE`, `RELEASE_ASSETS`), refuses it unless the SHA-256 matches, enables
+   Merlin JFFS scripts and runs `aethon setup --verifier V --replace --start
+   --boot /jffs/aethon HELIOS_IP AP_IP:PORT`. HELIOS_IP is HeliOS's `.1` on the
+   AP's network. Only the token's SHA-256 verifier appears in the command.
+3. `aethon setup` generates the TLS key and a self-signed certificate on the AP,
+   installs the agent with a restart loop and a Merlin `services-start` hook,
+   and prints the certificate's SHA-256. The owner pastes it into Photosphere;
+   `helios-ctl aethon pair` with only `pin` takes the address, port and token
+   from the pending file, verifies the pin and survey, and stores the pairing.
+
+To pin a new Aethon release, update `RELEASE` and every `RELEASE_ASSETS` hash
+together from the release's `SHA256SUMS`, after `gh attestation verify` passes
+for each binary.
+
+Manual pairing (Pair manually) still accepts all four values, for an AP set up
+by hand with `aethon setup` (which then prints the token once) or `aethon keygen`.
+The token goes over stdin to helios-ctl, never argv. Verification pins the exact
+certificate before any Authorization header is transmitted, independently on
+every request. There are no proxies, redirects or hostname resolution. The exact
+leaf pin is the trust anchor, not public CA/name or certificate-expiration
+validation. Re-pair explicitly on renewal.
+
+Survey shows model, firmware, interfaces, SSID slots, associated MACs,
+AP isolation flags, bridges, VLAN links and carrier as observations,
+never an instruction or permission. Missing capability keys mean no writes.
+Forget deletes the controller copy and any pending setup; remove `/jffs/aethon`
+and its services-start line on the AP too.
 
 Pairing files are stored atomically with mode 0600 in
 `/var/lib/helios/aethon/` (0700), outside the state repository and Nix store.

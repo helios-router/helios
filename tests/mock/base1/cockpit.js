@@ -334,6 +334,7 @@
   const NUT0 = DRV.nutDefaults;
   let drivers = {}, hardware = [], drivers0 = {}, hardware0 = [];
   const demoPaired = new Set();
+  const demoPending = {};   // Set up issued, fingerprint not yet entered
   function demoAethon(d) {
     const slot = { slot: "wl0.1", interface: "wl0.1", ssid: "Demo IoT", enabled: true, authentication: "psk2" };
     const network = (d.ssids || []).find(x => x.ssid === slot.ssid)?.network;
@@ -557,6 +558,7 @@
     const ap = {id: "demo-aethon", kind: "ap", driver: "manual", label: "Demo Aethon", ports: [], ssids: [{ssid: "Demo IoT", network: "iot"}]};
     hardware.push(ap);
     demoPaired.add(ap.id);
+    hardware.push({id: "demo-aethon-new", kind: "ap", driver: "manual", label: "Demo New AP", ports: [], ssids: []});
   };
   function devicesOut() {
     const t = T();
@@ -719,8 +721,21 @@
       case "aethon": {
         const [action, id] = rest, ap = hardware.find(d => d.id === id && d.kind === "ap");
         if (!ap) return {ok: false, error: "Select an AP"};
-        if (action === "forget") { demoPaired.delete(id); return {ok: true}; }
-        if (action === "pair") { demoPaired.add(id); return {ok: true, ...demoAethon(ap)}; }
+        if (action === "forget") { demoPaired.delete(id); delete demoPending[id]; return {ok: true}; }
+        if (action === "prepare") {
+          let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return {ok: false, error: "Expected JSON on stdin"}; }
+          if (!/^10\.\d+\.\d+\.\d+$/.test(d.address || "")) return {ok: false, error: "AP must have an address on an applied LAN network"};
+          demoPending[id] = {address: d.address, port: d.port, arch: d.arch};
+          // Synthetic command shape only: placeholder hash and verifier, no real release asset.
+          const command = `sh -c 'set -eu; umask 077; f=/tmp/aethon.$$; u=https://github.com/helios-router/aethon/releases/download/v0.0.0-demo/aethon-${d.arch}; curl -fsSL "$u" -o "$f"; printf "%s  %s\\n" ${"0".repeat(64)} "$f" | sha256sum -c - >/dev/null; "$f" setup --verifier ${"0".repeat(64)} --replace --start --boot /jffs/aethon 10.99.0.1 ${d.address}:${d.port}'`;
+          return {ok: true, command, release: "v0.0.0-demo", address: d.address, port: d.port};
+        }
+        if (action === "pair") {
+          let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return {ok: false, error: "Expected JSON on stdin"}; }
+          if (Object.keys(d).join() === "pin" && !demoPending[id]) return {ok: false, error: "No setup command is waiting for this AP. Choose Set up first."};
+          if (!/^[0-9a-f]{64}$/.test(d.pin || "")) return {ok: false, error: "pin must be 64 lowercase hexadecimal characters"};
+          delete demoPending[id]; demoPaired.add(id); return {ok: true, ...demoAethon(ap)};
+        }
         if (action === "survey" && demoPaired.has(id)) return {ok: true, ...demoAethon(ap)};
         return {ok: false, error: "Demo agent is read-only"};
       }
@@ -733,7 +748,7 @@
             : { status: null, charge: null, runtime: null, load: null, model: null, raw: {} };
           if (d.driver === "manual") checklists[d.id] = checklist(d);
         }
-        return { ok: true, catalog: { upsVendors: DRV.upsVendors, nutDefaults: NUT0 }, drivers: dr, devices: hardware, aethon: Object.fromEntries(hardware.filter(d => d.kind === "ap").map(d => [d.id, demoPaired.has(d.id) ? demoAethon(d) : {paired: false}])), radius: {enabled: false, running: false}, detected, suggestions: suggestions(), ups, checklists,
+        return { ok: true, catalog: { upsVendors: DRV.upsVendors, nutDefaults: NUT0 }, drivers: dr, devices: hardware, aethon: Object.fromEntries(hardware.filter(d => d.kind === "ap").map(d => [d.id, demoPaired.has(d.id) ? demoAethon(d) : {paired: false, ...(demoPending[d.id] ? {pending: demoPending[d.id]} : {})}])), radius: {enabled: false, running: false}, detected, suggestions: suggestions(), ups, checklists,
           security: { time: Math.floor(t - 86400 * 3), total: 7, critical: 0, high: 1, medium: 4, low: 2, top: [
             { name: "openssh", version: "9.7p1", cve: "CVE-2024-6387", score: 8.1 }, { name: "curl", version: "8.6.0", cve: "CVE-2024-2398", score: 5.3 },
             { name: "glibc", version: "2.39", cve: "CVE-2024-2961", score: 5.5 }, { name: "libxml2", version: "2.12.5", cve: "CVE-2024-25062", score: 5.5 },

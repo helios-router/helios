@@ -159,6 +159,91 @@ class SimulatedAP(unittest.TestCase):
                 aethon.private_read(path)
 
 
+class SetupCommand(unittest.TestCase):
+    request = {"address": "10.99.0.20", "port": 9443, "arch": "aarch64-unknown-linux-musl"}
+
+    def test_release_pins(self):
+        self.assertRegex(aethon.RELEASE, r"^v\d+\.\d+\.\d+(-[a-z]+\.\d+)?$")
+        for arch, digest in aethon.RELEASE_ASSETS.items():
+            self.assertRegex(arch, r"^[a-z0-9_]+-unknown-linux-musl[a-z]*$")
+            self.assertRegex(digest, "^[0-9a-f]{64}$", arch)
+
+    def test_request_validation(self):
+        self.assertEqual(aethon.setup_request(self.request), self.request)
+        for bad in [dict(self.request, arch="mips-unknown-linux-musl"), dict(self.request, port="9443"),
+                    dict(self.request, address="127.0.0.1"), dict(self.request, extra=1),
+                    {k: v for k, v in self.request.items() if k != "arch"}]:
+            with self.assertRaises(ValueError):
+                aethon.setup_request(bad)
+        with self.assertRaises(ValueError):
+            aethon.setup_command(self.request, "'; reboot; '", "10.99.0.1")
+        with self.assertRaises(ValueError):
+            aethon.setup_command(self.request, "a" * 64, "10.99.0.1; reboot")
+
+    def test_command_verifies_binary_before_running_it(self):
+        """Run the generated line with stub curl/nvram and a stub release binary."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            calls = root / "calls"
+            release = root / "release"
+            release.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\n")
+            stubs = root / "bin"
+            stubs.mkdir()
+            (stubs / "curl").write_text(f'#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp {release} "$2"\n')
+            (stubs / "nvram").write_text(f"#!/bin/sh\necho nvram \"$@\" >> {calls}\n")
+            for stub in stubs.iterdir():
+                stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}")
+            verifier = "c" * 64
+            digest = hashlib.sha256(release.read_bytes()).hexdigest()
+            with patch.dict(aethon.RELEASE_ASSETS, {self.request["arch"]: digest}):
+                command = aethon.setup_command(self.request, verifier, "10.99.0.1")
+            self.assertEqual(command.count("'"), 2)
+            result = subprocess.run(["sh", "-c", command[len("sh -c '"):-1]], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(calls.read_text().splitlines(), [
+                "nvram set jffs2_scripts=1", "nvram commit",
+                f"setup --verifier {verifier} --replace --start --boot /jffs/aethon 10.99.0.1 10.99.0.20:9443"])
+            # A binary that doesn't match the pinned hash is never run.
+            calls.unlink()
+            with patch.dict(aethon.RELEASE_ASSETS, {self.request["arch"]: "0" * 64}):
+                command = aethon.setup_command(self.request, verifier, "10.99.0.1")
+            result = subprocess.run(["sh", "-c", command[len("sh -c '"):-1]], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(calls.exists())
+
+    def test_prepare_keeps_token_and_pairs_by_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "config.json"
+            config.write_text(json.dumps({"configDir": tmp, "networks": [{"name": "mgmt", "prefix": "10.99.0"}]}))
+            (root / "state.json").write_text(json.dumps({"hardware": [{"id": "ap-one", "kind": "ap", "label": "AP"}]}))
+            env = dict(os.environ, HELIOS_CONFIG=str(config), HELIOS_DATA_DIR=tmp)
+            def ctl(action, data):
+                result = subprocess.run([sys.executable, str(ROOT / "pkgs/helios-ctl.py"), "aethon", action, "ap-one"],
+                                        env=env, text=True, input=json.dumps(data), capture_output=True)
+                return json.loads(result.stdout)
+            self.assertIn("No setup command", ctl("pair", {"pin": "a" * 64})["error"])
+            self.assertIn("applied LAN", ctl("prepare", dict(self.request, address="10.50.0.20"))["error"])
+            prepared = ctl("prepare", self.request)
+            self.assertTrue(prepared["ok"], prepared)
+            pending = aethon.pending_read(root / "aethon" / "ap-one.json.pending")
+            verifier = hashlib.sha256(pending["token"].encode()).hexdigest()
+            self.assertNotIn(pending["token"], json.dumps(prepared))
+            self.assertIn(f"--verifier {verifier} ", prepared["command"])
+            self.assertIn(" 10.99.0.1 10.99.0.20:9443'", prepared["command"])
+            hardware = subprocess.run([sys.executable, str(ROOT / "pkgs/helios-ctl.py"), "hardware"],
+                                      env=env, text=True, capture_output=True)
+            self.assertNotIn(pending["token"], hardware.stdout)
+            self.assertEqual(json.loads(hardware.stdout)["aethon"]["ap-one"]["pending"]["address"], "10.99.0.20")
+            # Nothing listens there: the pending token is used, and the error says why it failed.
+            failed = ctl("pair", {"pin": "a" * 64})
+            self.assertIn("Can't reach Aethon at 10.99.0.20:9443", failed["error"])
+            self.assertTrue((root / "aethon" / "ap-one.json.pending").exists())
+            self.assertTrue(ctl("forget", {})["ok"])
+            self.assertFalse((root / "aethon" / "ap-one.json.pending").exists())
+
+
 class Enrollment(unittest.TestCase):
     def test_certificate_registration_and_revocation(self):
         with tempfile.TemporaryDirectory() as tmp:

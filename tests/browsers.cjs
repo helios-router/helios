@@ -508,6 +508,23 @@ async function checkAethon(page) {
   await dialog.getByText("Topology matches (not dataplane verified)").waitFor();
   await dialog.getByText(/Transaction status, rollback countdown/).waitFor();
   await dialog.getByRole("button", {name: "Close", exact: true}).click();
+  // Set up: one command to run on the AP, then only its fingerprint is pasted back
+  const fresh = card.locator(".hw-dev").filter({hasText: "Demo New AP"});
+  await fresh.getByText("Not set up", {exact: true}).waitFor();
+  await fresh.getByRole("button", {name: "Set up", exact: true}).click();
+  const setup = page.getByRole("dialog", {name: "Set up Demo New AP"});
+  if (await setup.getByLabel("Port").inputValue() !== "9443") throw new Error("setup port does not default to 9443");
+  await setup.getByLabel("Access point's IPv4 address").fill("10.99.0.20");
+  await setup.getByRole("button", {name: "Get command", exact: true}).click();
+  const finish = page.getByRole("dialog", {name: "Set up Demo New AP"});
+  const command = await finish.getByRole("textbox", {name: "Setup command"}).inputValue();
+  if (!command.includes(" setup --verifier ") || !command.endsWith("10.99.0.20:9443'")) throw new Error(`unexpected setup command: ${command}`);
+  await finish.getByLabel("Certificate fingerprint").fill("not-a-fingerprint");
+  await finish.getByRole("button", {name: "Finish pairing", exact: true}).click();
+  await finish.getByText(/64 lowercase hexadecimal/).waitFor();
+  await finish.getByLabel("Certificate fingerprint").fill("ab".repeat(32));
+  await finish.getByRole("button", {name: "Finish pairing", exact: true}).click();
+  await fresh.getByText("Paired (read-only)", {exact: true}).waitFor();
 }
 
 async function checkDeviceMakers(page) {   // and their IPv4 + IPv6 addresses
