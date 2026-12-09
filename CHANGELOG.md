@@ -22,15 +22,18 @@ track `main` through the flake, and the commit hash is the version.
   mutations and transaction controls remain unavailable.
 - Optional EAP-TLS FreeRADIUS authorization with owner-approved identity/VLAN
   grants, public certificate enrollment and persistent revocation in Devices,
-  and private per-AP credentials. Disabled by
-  default; dynamic VLAN forwarding and PPSK are not yet qualified on Merlin.
-
+  and private per-AP credentials. Disabled by default; dynamic VLAN forwarding
+  and PPSK are not yet qualified on Merlin.
 - Hardware: manual AP checklists and SSID intent support hidden SSIDs.
+- Log AI default mutes for normal CUPS print-job/driver logs (`cups.service`) and
+  normal `SIGTERM` stops of `llama-cpp.service`.
 - Firewall: reusable **Address objects** and explicit LAN/WAN IP/CIDR selectors for
   IPv4 and IPv6, including mixed-family bulk entry. Ordered device-to-WAN rules
   can allow approved VPN endpoints and block everything else without changing LAN
   access. Manual IPv4 forwards can restrict their WAN sources using addresses or
   saved objects; source edits revoke existing connections and preserve port ownership.
+- Log AI's daily summary: an optional short note field per finding to record why a
+  finding was marked Useful, Wrong, or Wrong, but led to a fix.
 - Log AI's daily summary: a third mark per finding, **Wrong, but led to a fix**, for a
   wrong reading that still pointed at something worth fixing. It's tallied apart, so
   Useful stays a measure of the model being right.
@@ -187,6 +190,8 @@ track `main` through the flake, and the commit hash is the version.
   dependencies are pinned. (#2)
 
 ### Added
+- Log AI default mutes for normal CUPS print-job/driver logs (`cups.service`) and
+  normal `SIGTERM` stops of `llama-cpp.service`.
 - Log AI: your own instructions for the model. System → Log AI has an
   "Instructions for the model" box with the default filled in. Edit it and Save
   (20 to 2000 characters), or press **Reset to default** if the model does worse.
