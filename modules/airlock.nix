@@ -71,5 +71,7 @@ in
   systemd.tmpfiles.rules = [ "d /var/lib/helios/totp 0700 root root -" ];
 
   security.sudo.execWheelOnly = true;
-  nix.settings.allowed-users = [ "@wheel" ];
+  # Only admins may talk to the Nix daemon, plus the weekly vulnerability scan's own
+  # account (rosetta.nix), which reads the system's closure. Never trusted-users.
+  nix.settings.allowed-users = [ "@wheel" "helios-vulnix" ];
 }

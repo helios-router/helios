@@ -157,17 +157,51 @@ in
   # Checks everything in the running system (HeliOS, drivers and nixpkgs)
   # against the NVD. The scan runs sandboxed; the "+" step that summarises it
   # and sends the notification runs as root.
+  #
+  # vulnix asks the Nix daemon about the system's closure, and Airlock limits the
+  # daemon to nix.settings.allowed-users (@wheel). A DynamicUser is refused
+  # ("Connection reset by peer"), so the scan runs as its own static system user,
+  # allowed to talk to the daemon (airlock.nix) and nothing more (not a trusted user).
+  users.users.helios-vulnix = { isSystemUser = true; group = "helios-vulnix"; };
+  users.groups.helios-vulnix = { };
+
   systemd.services.helios-vulnix = {
     description = "HeliOS: weekly vulnerability scan (vulnix)";
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     serviceConfig = sandbox {
       Type = "oneshot";
+      DynamicUser = false;
+      User = "helios-vulnix";
+      Group = "helios-vulnix";
       StateDirectory = "helios-vulnix";
       CacheDirectory = "helios-vulnix";
-      # vulnix exits 2 when it finds anything; that's a result, not a failure
-      ExecStart = "${pkgs.bash}/bin/bash -c '${pkgs.vulnix}/bin/vulnix --system --json --cache-dir \"$CACHE_DIRECTORY\" > \"$STATE_DIRECTORY/report.json\"; rc=$?; [ $rc -eq 0 ] || [ $rc -eq 2 ]'";
-      ExecStartPost = "+${ctl} vulnix-report /var/lib/helios-vulnix/report.json";
+      # Nix and vulnix keep caches under $HOME / XDG_CACHE_HOME: both writable, nothing else
+      Environment = [ "HOME=/var/lib/helios-vulnix" "XDG_CACHE_HOME=/var/cache/helios-vulnix" ];
+      # The scan step always succeeds; it leaves its exit status and stderr next to the
+      # report, and the root step decides (vulnix exits 2 when it finds anything: a result,
+      # not a failure). An empty or broken report is recorded as "couldn't run", never parsed.
+      # A failed NVD download is often one bad moment: up to 3 tries, 2 minutes apart. A
+      # refusal from the Nix daemon is not transient and isn't retried.
+      ExecStart = "${pkgs.writeShellScript "helios-vulnix-scan" ''
+        d="$STATE_DIRECTORY"
+        for try in 1 2 3; do
+          rm -f "$d/report.json" "$d/stderr.log" "$d/rc"
+          ${cfg.vulnixScanner} --system --json --cache-dir "$CACHE_DIRECTORY" \
+            >"$d/report.json" 2>"$d/stderr.log"
+          rc=$?
+          echo "$rc" >"$d/rc"
+          cat "$d/stderr.log" >&2
+          if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || [ "$try" -eq 3 ] \
+             || ${pkgs.gnugrep}/bin/grep -q "remote store" "$d/stderr.log"; then
+            break
+          fi
+          echo "helios-vulnix: scan failed (exit $rc), trying again in 2 minutes" >&2
+          sleep 120
+        done
+        exit 0
+      ''}";
+      ExecStartPost = "+${ctl} vulnix-report /var/lib/helios-vulnix/report.json --rc-file /var/lib/helios-vulnix/rc --stderr-file /var/lib/helios-vulnix/stderr.log";
       ReadWritePaths = [ "/nix/var/nix/daemon-socket" ];
       MemoryDenyWriteExecute = false;   # Python
       TimeoutStartSec = "1h";

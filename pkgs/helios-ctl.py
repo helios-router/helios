@@ -22,6 +22,7 @@ only a confirm makes it the boot default and commits flake.lock.
 import argparse
 import base64
 import datetime as dt
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -38,6 +39,7 @@ import syslog
 import shlex
 import shutil
 import socket
+import stat
 import string
 import struct
 import subprocess
@@ -4170,6 +4172,20 @@ LW_COOC_MINUTES = 20                # "started right after": an onset within thi
 LW_SPIKE = 3                        # a spike: this many times the 7-day median (and at least 5 lines)
 LW_DIGEST_FLARE_HOURS = (8, 22)     # the summary is only sent from 08:00 to 22:00, the router's local time:
                                     # one written at night waits for the first check after 08:00
+LW_DIGEST_WAN_DOWN_MIN = 15         # "act now": the internet was down longer than this in one go
+LW_DIGEST_AUTH_FAILS = 20           # "act now": at least this many sign-in failures in the day
+# HeliOS's own tooling: one of these failing is worth a look at most ("HeliOS's <tool> failed")
+LW_TOOLING_UNITS = {"helios-vulnix": "vulnerability scan", "logwatch": "log check", "helios-logwatch-digest": "daily summary",
+                    "helios-ai-model": "Log AI model download", "helios-ai-guard": "Log AI busy-router guard",
+                    "helios-backup": "config backup", "helios-detect": "hardware detection", "helios-ups-forward": "UPS notifications"}
+LW_HW_RE = re.compile(r"(?i)I/O error|EXT\d+-fs error|BTRFS (error|critical)|XFS \(.*\): (Corruption|metadata I/O error)|\bSMART\b"
+                      r"|Out of memory|oom-kill|Machine Check|\bmce:|Hardware Error|EDAC|No space left on device")
+LW_AUTH_FAIL_RE = re.compile(r"(?i)failed password|authentication fail|invalid user|login fail|unsuccessful login")
+# Security words a finding may only use when a cited input supports them
+LW_SPECULATIVE_RE = re.compile(r"(?i)breach|compromis|intru|attack|hack|malicious|malware|exploit|backdoor|botnet|exfiltrat"
+                               r"|unauthori[sz]ed|security (risk|threat|incident|issue|problem)")
+LW_SECURITY_SUPPORT_RE = re.compile(r"(?i)heliopause-trap:|traps from|failed password|authentication fail|invalid user|attack|intrusion"
+                                    r"|malware|exploit|flood|port ?scan")
 
 
 def lw_day_rows(day):
@@ -4316,23 +4332,33 @@ def _lw_journal(args, timeout=30):
     return r.stdout if r.returncode == 0 else ""
 
 
-def lw_day_counters(day):
-    """What HeliOS knows about the day beyond the patterns, from narrow journal queries."""
+def lw_day_counters(day, label=None):
+    """What HeliOS knows about the day beyond the patterns, from narrow journal queries.
+    label: address -> {where, device, internal, admin, text} (lw_addr_labeler)."""
     since, until = f"{day} 00:00:00", f"{day} 23:59:59"
     c = {}
     traps = {"trap": 0, "knock": 0}
-    srcs, ports = {}, {}
+    srcs, ports, per = {}, {}, {}
     for line in _lw_journal(["-k", "--since", since, "--until", until, "-g", "heliopause-(trap|knock):", "-o", "cat"]).splitlines():
         kind = "trap" if "heliopause-trap:" in line else "knock"
         traps[kind] += 1
         m, d = re.search(r"\bSRC=([0-9a-fA-F.:]+)", line), re.search(r"\bDPT=(\d+)", line)
         if m:
             srcs[m.group(1)] = srcs.get(m.group(1), 0) + 1
+            e = per.setdefault(m.group(1), {"addr": m.group(1), "trap": 0, "knock": 0, "trapPorts": {}, "knockPorts": {}})
+            e[kind] += 1
+            if d:
+                kp = e[kind + "Ports"]
+                kp[d.group(1)] = kp.get(d.group(1), 0) + 1
         if d:
             ports[d.group(1)] = ports.get(d.group(1), 0) + 1
     if traps["trap"] or traps["knock"]:
+        label = label or lw_addr_labeler()
+        sources = sorted(per.values(), key=lambda e: (-e["trap"], -(e["trap"] + e["knock"])))[:10]
+        for e in sources:
+            e.update(label(e["addr"]))
         c["firewall"] = {**traps, "topSources": sorted(srcs.items(), key=lambda x: -x[1])[:3],
-                         "topPorts": sorted(ports.items(), key=lambda x: -x[1])[:3]}
+                         "topPorts": sorted(ports.items(), key=lambda x: -x[1])[:3], "sources": sources}
     net = _lw_journal(["-u", "systemd-networkd", "--since", since, "--until", until, "-o", "cat",
                        "-g", "wan: (DHCPv[46] address|Lost carrier|Gained carrier)"])
     if net:
@@ -4346,6 +4372,14 @@ def lw_day_counters(day):
         fails[u] = fails.get(u, 0) + 1
     if fails:
         c["unitFailures"] = sorted(fails.items(), key=lambda x: -x[1])[:5]
+        c["unitErrors"] = {u: lw_unit_last_error(u, since, until) for u, _ in c["unitFailures"]}
+        tooling = {u: LW_TOOLING_UNITS[u.removesuffix(".service")] for u, _ in c["unitFailures"]
+                   if u.removesuffix(".service") in LW_TOOLING_UNITS}
+        if tooling:
+            c["tooling"] = tooling
+    outs = lw_day_outages(day)
+    if outs:
+        c["outages"] = outs
     leases = _lw_journal(["-u", "kea-dhcp4-server", "--since", since, "--until", until, "-o", "cat", "-g", "DHCP4_LEASE_ALLOC"])
     if leases:
         c["leases"] = len(leases.splitlines())
@@ -4371,6 +4405,143 @@ def lw_day_counters(day):
     return c
 
 
+LW_UNIT_NOISE = re.compile(r"Failed with result|Main process exited|Failed to start|Consumed .* CPU time|Deactivated successfully"
+                           r"|^(Starting|Started|Finished|Stopped|Stopping) |heliopause-(trap|knock):|Scheduled restart job")
+
+
+def lw_unit_last_error(unit, since, until):
+    """The failed unit's own last error line that day (not systemd's "Failed with result")."""
+    if unit == "helios-vulnix.service":
+        sm = read_json(VULNIX_SUMMARY)
+        if isinstance(sm, dict) and sm.get("ok") is False and sm.get("reason"):
+            return _clip(f"the scan couldn't run: {sm['reason']}", 200)
+    lines = [l.strip() for l in _lw_journal(["-u", unit, "--since", since, "--until", until, "-o", "cat", "-n", "40"]).splitlines()]
+    lines = [l for l in lines if l and not LW_UNIT_NOISE.search(l)]
+    pick = next((l for l in reversed(lines) if re.search(r"(?i)error|fail|couldn't|cannot|denied|refused|exception|exit status", l)),
+                lines[-1] if lines else "")
+    m = re.search(r'\{.*"error"\s*:\s*"((?:[^"\\]|\\.)*)"', pick)        # helios-ctl's JSON answer: its error
+    if m:
+        try:
+            pick = json.loads(f'"{m.group(1)}"')
+        except ValueError:
+            pick = m.group(1)
+    return _clip(re.sub(r"\s+", " ", pick), 200)
+
+
+def lw_day_outages(day):
+    """Internet outages that started that day (outage monitor): {count, longestMin}."""
+    try:
+        t0 = dt.datetime.strptime(day, "%Y-%m-%d").timestamp()
+    except ValueError:
+        return None
+    durs = [o.get("duration") or 0 for o in read_outages() if isinstance(o, dict) and t0 <= (o.get("down_at") or 0) < t0 + 86400]
+    up = read_json(UPLINK)
+    if isinstance(up, dict) and up.get("state") == "down" and t0 <= (up.get("since") or 0) < t0 + 86400:
+        durs.append(min(now(), t0 + 86400) - up["since"])         # still down
+    return {"count": len(durs), "longestMin": round(max(durs) / 60)} if durs else None
+
+
+def _lw_name(text, n=32):
+    """A device or host name safe to put in the model's input."""
+    return re.sub(r"[^A-Za-z0-9 ._'-]", "", str(text or ""))[:n].strip()
+
+
+def lw_addr_labeler(s=None):
+    """address -> {where, role, device, internal, admin, text}: the network (state.json) and the
+    device's name, so "10.30.0.24" reads "family: unnamed (10.30.0.24)"."""
+    s = s if isinstance(s, dict) else (read_json(STATE, {}) or {})
+    nets = [n for n in (s.get("networks") or CATALOG.get("defaults", [])) if isinstance(n, dict) and n.get("prefix")]
+    devs = [d for d in s.get("devices") or [] if isinstance(d, dict)]
+    by_ip = {d["ip"]: d for d in devs if d.get("ip")}
+    by_mac = {(d.get("mac") or "").lower(): d for d in devs}
+    leases = {l["ip"]: l for l in parse_leases()}
+
+    def label(ip):
+        n = next((n for n in nets if ip.startswith(n["prefix"] + ".")), None)
+        if n is None:
+            try:
+                a = ipaddress.ip_address(ip)
+            except ValueError:
+                return {"where": "unknown", "role": None, "device": None, "internal": False, "admin": False, "text": ip}
+            if a in ipaddress.ip_network("100.64.0.0/10"):
+                return {"where": "tailnet", "role": "tailnet", "device": None, "internal": True, "admin": True, "text": f"tailnet ({ip})"}
+            if a.is_private or a.is_link_local:
+                return {"where": "LAN", "role": None, "device": None, "internal": True, "admin": False, "text": f"LAN ({ip})"}
+            return {"where": "WAN", "role": "wan", "device": None, "internal": False, "admin": False, "text": f"WAN ({ip})"}
+        lease = leases.get(ip) or {}
+        d = by_ip.get(ip) or by_mac.get(lease.get("mac") or "")
+        name = _lw_name(d.get("name")) if d else ""
+        host = _lw_name(lease.get("hostname"))
+        who = name or ("unnamed" + (f" '{host}'" if host else ""))
+        return {"where": n["name"], "role": n.get("role"), "device": name or None, "internal": True,
+                "admin": bool(resolve_access(n).get("admin")), "text": f"{n['name']}: {who} ({ip})"}
+    return label
+
+
+LW_KNOCK_NOTE = "usually phones, TVs and IoT devices probing their gateway: captive-portal checks, casting, UPnP"
+
+
+def lw_firewall_text(fw):
+    """The firewall counters, every source labelled by network and device."""
+    srcs = fw.get("sources")
+    head = f"firewall: {fw['trap']} admin-port traps, {fw['knock']} web knocks"
+    if srcs is None:                                            # an older record: addresses only
+        top = ", ".join(f"{ip} x{n}" for ip, n in fw.get("topSources") or [])
+        ports = ", ".join(f"{pt} x{n}" for pt, n in fw.get("topPorts") or [])
+        return head + (f"; sources {top}" if top else "") + (f"; ports {ports}" if ports else "")
+    ports = lambda e: "/".join(sorted(e.get("trapPorts") or {}, key=int)) or "?"
+    parts = [head]
+    traps = [e for e in srcs if e.get("trap")]
+    if traps:
+        parts.append("traps from " + ", ".join(f"{e['text']}{'' if e.get('internal') else ' [outside your networks]'} x{e['trap']} on port {ports(e)}"
+                                              for e in traps))
+    knocks = [e for e in srcs if e.get("knock")]
+    if knocks:
+        txt = ", ".join(f"{e['text']} x{e['knock']}" for e in knocks)
+        kp = sorted({p for e in knocks for p in (e.get("knockPorts") or {})}, key=int)
+        if all(e.get("internal") for e in knocks):
+            parts.append(f"knocks on port {'/'.join(kp) or '?'} all internal, from {txt}; {LW_KNOCK_NOTE}")
+        else:
+            parts.append(f"knocks on port {'/'.join(kp) or '?'} from {txt}")
+    return "; ".join(parts)
+
+
+def lw_unit_fact(u, n, c):
+    err = (c.get("unitErrors") or {}).get(u)
+    tool = (c.get("tooling") or {}).get(u)
+    if tool:
+        return (f"unit failure: {u} x{n}, HeliOS's own {tool} (tooling, not a router service)"
+                + (f"; last error: {err}" if err else ""))
+    return f"unit failure: {u} x{n}" + (f"; last error: {err}" if err else "")
+
+
+def lw_counter_facts(c):
+    """The counters as citable facts: [(id, text)], F1.. for counters and U1.. per failed unit."""
+    facts, f = [], 0
+
+    def add(text):
+        nonlocal f
+        f += 1
+        facts.append((f"F{f}", text))
+    if c.get("boots"):
+        add(_plural(c["boots"], "reboot"))
+    if c.get("systemChanges"):
+        add(f"{_plural(c['systemChanges'], 'system change')} (Apply or update)")
+    if c.get("firewall"):
+        add(lw_firewall_text(c["firewall"]))
+    if c.get("wan"):
+        add(f"WAN: {_plural(c['wan']['addresses'], 'address lease')}, link down {c['wan']['linkDown']}x")
+    if c.get("uplinkDown"):
+        add(f"internet check failed {c['uplinkDown']}x")
+    if c.get("outages"):
+        add(f"internet outages: {c['outages']['count']}, longest {c['outages']['longestMin']} min")
+    if c.get("leases"):
+        add(f"{_plural(c['leases'], 'DHCP lease event')} (renewals included)")
+    for i, (u, n) in enumerate(c.get("unitFailures") or []):
+        facts.append((f"U{i + 1}", lw_unit_fact(u, n, c)))
+    return facts
+
+
 def lw_counters_text(c):
     parts = []
     if c.get("boots"):
@@ -4379,16 +4550,17 @@ def lw_counters_text(c):
         parts.append(f"{_plural(c['systemChanges'], 'system change')} (Apply or update)")
     fw = c.get("firewall")
     if fw:
-        top = ", ".join(f"{ip} x{n}" for ip, n in fw.get("topSources") or [])
-        ports = ", ".join(f"{pt} x{n}" for pt, n in fw.get("topPorts") or [])
-        parts.append(f"firewall: {fw['trap']} admin-port traps, {fw['knock']} web knocks" + (f"; sources {top}" if top else "")
-                     + (f"; ports {ports}" if ports else ""))
+        parts.append(lw_firewall_text(fw))
     if c.get("wan"):
         parts.append(f"WAN: {_plural(c['wan']['addresses'], 'address lease')}, link down {c['wan']['linkDown']}x")
     if c.get("uplinkDown"):
         parts.append(f"internet check failed {c['uplinkDown']}x")
+    if c.get("outages"):
+        parts.append(f"internet down {c['outages']['count']}x, longest {c['outages']['longestMin']} min")
     if c.get("unitFailures"):
-        parts.append("unit failures: " + ", ".join(f"{u} x{n}" for u, n in c["unitFailures"]))
+        tooling = c.get("tooling") or {}
+        parts.append("unit failures: " + ", ".join(f"{u} x{n}" + (f" (HeliOS's {tooling[u]})" if u in tooling else "")
+                                                   for u, n in c["unitFailures"]))
     if c.get("leases"):
         parts.append(f"{_plural(c['leases'], 'DHCP lease event')} (renewals included)")
     return parts
@@ -4420,7 +4592,9 @@ def lw_digest_feedback_notes(limit=8):
 
 def lw_digest_input(day, host, items, aliases, counters, runs):
     lines = [f"Day {day} on {host}: {_plural(runs.get('count') or 0, 'log check')}."]
-    lines += ["Counters: " + "; ".join(lw_counters_text(counters))] if lw_counters_text(counters) else ["Counters: nothing notable."]
+    facts = lw_counter_facts(counters)
+    lines.append("Facts (cite by id):" if facts else "Facts: nothing notable.")
+    lines += [f"{i} {t}" for i, t in facts]
     lines.append("Patterns (numbers replaced by #):" if items else "Patterns: none worth a closer look.")
     for it in items:
         lines.append(f"{it['id']} {_clip(it['pattern'], 220)} | {it['count']} lines in {it['runs']} checks, busiest hours {','.join(it['hours']) or '-'}"
@@ -4440,32 +4614,69 @@ LW_DIGEST_SCHEMA = {"type": "object", "properties": {
     "verdict": {"type": "string", "enum": list(LW_DIGEST_VERDICTS)},
     "findings": {"type": "array", "maxItems": 5, "items": {"type": "object", "properties": {
         "what": {"type": "string", "maxLength": 200}, "evidence": {"type": "array", "maxItems": 6, "items": {"type": "string", "maxLength": 8}},
+        "fact": {"type": "string", "maxLength": 240},
         "cause": {"type": "string", "maxLength": 240}, "action": {"type": "string", "maxLength": 200},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]}},
-        "required": ["what", "evidence", "cause", "action", "confidence"]}}},
+        "required": ["what", "evidence", "fact", "cause", "action", "confidence"]}}},
     "required": ["verdict", "findings"]}
 
 
-def lw_digest_validate(answer, ids):
+def _lw_norm(text):
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9#./:_@-]+", " ", str(text or "").lower())).strip()
+
+
+def lw_quote_ok(fact, texts):
+    """Does the finding's quoted fact come from the inputs it cites? A substring of one of
+    them, or (paraphrased) nearly all of its words and numbers found in them."""
+    q = _lw_norm(fact)
+    if len(q) < 6:
+        return False
+    src = " ".join(_lw_norm(t) for t in texts)
+    if q in src:
+        return True
+    words = [w for w in q.split() if len(w) >= 3 or any(ch.isdigit() for ch in w)]
+    have = set(src.split())
+    hits = [w for w in words if w in have or w.strip(".:") in have]
+    return len(words) >= 2 and len(hits) >= 0.75 * len(words)
+
+
+def lw_digest_validate(answer, ids, dropped=None):
     """The model's answer, checked: verdict from the list, at most 5 findings, each citing
     at least one id from the input (unknown ids dropped; a finding left with none is
-    dropped). Returns the clean digest or None."""
+    dropped). ids: {id: that input's text} enforces the evidence rule as well: the finding's
+    fact must quote what it cites, and security words (breach, attack...) need a cited input
+    that supports them. dropped: a list that collects why findings were dropped.
+    Returns the clean digest or None."""
     if not isinstance(answer, dict) or answer.get("verdict") not in LW_DIGEST_VERDICTS:
         return None
+    texts = ids if isinstance(ids, dict) else None
+    dropped = dropped if dropped is not None else []
     found = []
     for f in answer.get("findings") if isinstance(answer.get("findings"), list) else []:
         if not isinstance(f, dict):
             continue
+        what = _clip(f.get("what") or "", 200)
         ev = f.get("evidence") if isinstance(f.get("evidence"), list) else []
         cited = []
         for e in ev:
-            for x in re.findall(r"P\d{1,3}", e if isinstance(e, str) else ""):
+            for x in re.findall(r"[PFU]\d{1,3}", e if isinstance(e, str) else ""):
                 if x in ids and x not in cited:
                     cited.append(x)
         if not cited:
+            dropped.append({"what": what, "why": "cites no input id"})
             continue
+        fact = _clip(f.get("fact") or "", 240)
+        if texts is not None:
+            src = [texts[x] for x in cited]
+            if not lw_quote_ok(fact, src):
+                dropped.append({"what": what, "why": "no quoted fact from the inputs it cites"})
+                continue
+            said = " ".join(str(f.get(k) or "") for k in ("what", "cause", "action"))
+            if LW_SPECULATIVE_RE.search(said) and not any(LW_SECURITY_SUPPORT_RE.search(t) for t in src):
+                dropped.append({"what": what, "why": "security claim no cited input supports"})
+                continue
         conf = f.get("confidence") if f.get("confidence") in ("low", "medium", "high") else "low"
-        found.append({"what": _clip(f.get("what") or "", 200), "evidence": cited[:6], "cause": _clip(f.get("cause") or "", 240),
+        found.append({"what": what, "evidence": cited[:6], "fact": fact, "cause": _clip(f.get("cause") or "", 240),
                       "action": _clip(f.get("action") or "", 200) or "none", "confidence": conf})
         if len(found) == 5:
             break
@@ -4586,11 +4797,31 @@ def lw_digest_ask(st, text, ids):
                          " Warnings the admin muted, and Log AI's own log lines, are already left out."
                          " Say act now only if something is broken right now or the router is under attack, and cite those lines;"
                          " a harmless, self-limiting or one-off problem is worth a look at most."
+                         " HeliOS's own tooling failing (vulnerability scan, log check, daily summary, backups) is worth a look at most:"
+                         " say \"HeliOS's <tool> failed: <reason>\" with the reason from its fact."
+                         " Every finding cites the input ids it rests on (P3 for a pattern, F1 for a fact, U1 for a unit failure) and"
+                         " quotes the concrete fact from those lines in fact (counts, unit names, the log text); findings without both"
+                         " are thrown away. Never speculate about security (breach, attack, intrusion, compromise) unless a cited line"
+                         " shows it: an admin-port trap, failed sign-ins. Web knocks from your own networks are normal device behaviour."
+                         " Be specific and actionable, e.g. \"Name the 3 unnamed family devices probing port 80\" or"
+                         " \"Vulnerability scan is broken: Nix daemon refuses its user\". If nothing stands out, give no findings and"
+                         " verdict quiet: no notable findings is an honest, good answer."
                          " Answer with one JSON object: verdict (quiet, worth a look or act now), findings (at most 5, each with what,"
-                         " evidence (a list of pattern ids like P3), cause, action (\"none\" if nothing to do), confidence (low, medium or high)).")
+                         " evidence (a list of input ids like P3, F1, U1), fact (quoted from those inputs), cause, action (\"none\" if"
+                         " nothing to do), confidence (low, medium or high)).")
     think = bool(dg.get("thinking", True))
     max_tokens = int(dg.get("maxTokens") or 1500)
     meta = {"model": name, "thinking": mode, "fallback": None, "looped": False}
+
+    def check(content):
+        """Validate one answer; remember whether it had findings and which were thrown away."""
+        ans = lw_last_json(lw_strip_reasoning(content))
+        dropped = []
+        d = lw_digest_validate(ans, ids, dropped)
+        if d is not None:
+            meta["gaveFindings"] = bool(isinstance(ans.get("findings"), list) and ans["findings"])
+            meta["dropped"] = dropped[:5]
+        return d
     samp = dict(sampling or {})
     base = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
 
@@ -4614,7 +4845,7 @@ def lw_digest_ask(st, text, ids):
             meta["looped"] = looped
             lw_digest_debug(reasoning + ("\n[content]\n" + content if "<think>" in content else ""))
             if not looped and finish != "length":
-                d = lw_digest_validate(lw_last_json(lw_strip_reasoning(content)), ids)
+                d = check(content)
                 if d:
                     meta["mode"] = "thinking"
                     return d, meta
@@ -4623,13 +4854,13 @@ def lw_digest_ask(st, text, ids):
             # No thinking switch: think in the analysis field, then answer (one constrained call)
             base["messages"][0]["content"] = system + " First think it through step by step in analysis (short), then give verdict and findings."
             content, _, finish, looped = lw_llm_stream(url, body(False, True, max_tokens, analysis=True))
-            d = lw_digest_validate(lw_last_json(lw_strip_reasoning(content)), ids)
+            d = check(content)
             if d and not looped:
                 meta["mode"] = "analysis"
                 return d, meta
             meta["fallback"] = "looped" if looped else ("token cap" if finish == "length" else "not valid JSON")
         content, _, finish, looped = lw_llm_stream(url, body(False, True, min(max_tokens, 700)))
-        d = lw_digest_validate(lw_last_json(lw_strip_reasoning(content)), ids)
+        d = check(content)
         meta["mode"] = "no thinking"
         if d and not looped:
             return d, meta
@@ -4680,7 +4911,77 @@ def lw_digest_sanity(d, items):
         or bool(re.search(r"(?i)heliopause-trap:|failed password|authentication fail|invalid user", it["pattern"]))
     if any(urgent(by_id[x]) for f in d.get("findings") or [] for x in f["evidence"] if x in by_id):
         return d, None
+    if any(x[0] in "FU" for f in d.get("findings") or [] for x in f["evidence"]):
+        return d, None                       # a fact or unit failure: the ceiling (lw_digest_signals) decides
+    if not d.get("findings"):
+        return {**d, "verdict": "worth a look"}, "the model said act now, but none of its findings cited and quoted the logs"
     return {**d, "verdict": "worth a look"}, "the model said act now, but nothing it cited was urgent"
+
+
+def lw_digest_signals(items, rows, counters, aliases=None):
+    """The verdict code allows, from deterministic signals: {ceiling, floor, act: [...], look: [...]}.
+    act now only for: an admin-port trap from outside the admin networks, a severe pattern
+    sent to Flare, the internet down longer than LW_DIGEST_WAN_DOWN_MIN, a non-tooling unit
+    failing repeatedly, disk/memory/hardware errors, or many sign-in failures. HeliOS's own
+    tooling failing is worth a look at most."""
+    act, look = [], []
+    fw = counters.get("firewall") or {}
+    for e in fw.get("sources") or []:
+        if e.get("trap") and not e.get("admin"):
+            act.append(f"admin-port trap from {e.get('text') or e.get('addr')}")
+    if fw.get("trap") and fw.get("sources") is None:
+        act.append(f"{_plural(fw['trap'], 'admin-port trap')}")
+    if fw.get("knock"):
+        look.append(f"{_plural(fw['knock'], 'web knock')}")
+    for it in items:
+        if "sent to Flare" in it["why"] and lw_severe(it["pattern"]):
+            act.append(f"{it['id']}: a severe pattern sent to Flare")
+    o = counters.get("outages") or {}
+    if o.get("longestMin", 0) > LW_DIGEST_WAN_DOWN_MIN:
+        act.append(f"internet down {o['longestMin']} min")
+    elif o.get("count") or counters.get("uplinkDown") or (counters.get("wan") or {}).get("linkDown"):
+        look.append("internet or WAN link trouble")
+    tooling = counters.get("tooling") or {}
+    for u, n in counters.get("unitFailures") or []:
+        if u in tooling:
+            look.append(f"HeliOS's {tooling[u]} failed")
+        elif n >= 2:
+            act.append(f"{u} failed {n} times")
+        else:
+            look.append(f"{u} failed once")
+    for r in rows.values():
+        if LW_HW_RE.search(r["pattern"]):
+            act.append(f"disk, memory or hardware error: {_clip(r['pattern'], 80)}")
+            break
+    auth = sum(r["count"] for r in rows.values() if LW_AUTH_FAIL_RE.search(r["pattern"]))
+    if auth >= LW_DIGEST_AUTH_FAILS:
+        act.append(f"{auth} sign-in failures")
+    elif auth:
+        look.append(f"{auth} sign-in failures")
+    if items or aliases:
+        look.append("patterns worth a closer look")
+    ceiling = "act now" if act else ("worth a look" if look else "quiet")
+    return {"ceiling": ceiling, "floor": "worth a look" if act else "quiet", "act": act, "look": look}
+
+
+def lw_digest_calibrate(d, sig, gave_findings):
+    """Clamp the model's verdict between the floor and the ceiling code worked out. A digest
+    whose findings were all thrown away is quiet, or worth a look when the signals say so.
+    Returns (digest, note or None)."""
+    if not d:
+        return d, None
+    rank = {v: i for i, v in enumerate(LW_DIGEST_VERDICTS)}
+    v = d["verdict"]
+    if gave_findings and not d["findings"]:
+        v = "worth a look" if sig["ceiling"] != "quiet" else "quiet"
+    v = max(min(v, sig["ceiling"], key=rank.get), sig["floor"], key=rank.get)
+    if v == d["verdict"]:
+        return d, None
+    if rank[v] < rank[d["verdict"]]:
+        why = ("none of its findings cited and quoted the inputs" if gave_findings and not d["findings"]
+               else "no urgent signal: " + (", ".join(sig["look"][:3]) or "nothing notable"))
+        return {**d, "verdict": v}, f"the model said {d['verdict']}; kept as {v} ({why})"
+    return {**d, "verdict": v}, f"the model said {d['verdict']}; raised to {v} ({', '.join(sig['act'][:3])})"
 
 
 def lw_digest_message(dig, host):
@@ -4694,9 +4995,17 @@ def lw_digest_message(dig, host):
         lines.append(f"{i + 1}. {f['what']} ({', '.join(f['evidence'])}; {f['confidence']})"
                      + (f" - {f['action']}" if f["action"] and f["action"] != "none" else ""))
     if dig.get("model") and not lines:
-        lines.append("No hidden patterns found.")
-    if (dig.get("meta") or {}).get("downgraded"):
-        lines.append("(The model said act now, but nothing it cited was urgent: kept as worth a look.)")
+        lines.append("No notable findings.")
+    for t in det.get("tooling") or []:
+        lines.append(f"HeliOS's {t['tool']} failed: {t['reason'] or 'see its log'}.")
+    meta = dig.get("meta") or {}
+    if meta.get("dropped"):
+        n = len(meta["dropped"])
+        lines.append(f"(Left out {_plural(n, 'finding')} that didn't cite and quote the logs, or claimed more than they show.)")
+    if meta.get("downgraded"):
+        lines.append(f"({meta['downgraded'][0].upper()}{meta['downgraded'][1:]}: kept as worth a look.)")
+    if meta.get("calibrated"):
+        lines.append(f"({meta['calibrated'][0].upper()}{meta['calibrated'][1:]}.)")
     lines.append(det["line"])
     if not dig.get("model"):
         lines.append(f"Log AI didn't run: {dig.get('meta', {}).get('error') or dig.get('meta', {}).get('skipped') or 'turned off'}.")
@@ -4768,7 +5077,7 @@ def cmd_logwatch_digest(a):
     mutes = lw_effective_mutes(s)
     items, aliases = lw_interesting(rows, history, new_hashes, own=lw_own_addresses(), mutes=mutes)
     left_out = sum(1 for h, r in rows.items() if h != "other" and lw_skip_row(r, mutes))
-    counters = lw_day_counters(day)
+    counters = lw_day_counters(day, lw_addr_labeler(s))
     host = CFG.get("hostName", socket.gethostname())
     n_new = sum("new today" in it["why"] for it in items)
     n_spike = sum(any(w.startswith("spike") for w in it["why"]) for it in items)
@@ -4777,10 +5086,14 @@ def cmd_logwatch_digest(a):
                 f"{_plural(n_spike, 'spike')}, {n_flare} sent to Flare" + (f"; {left_out} muted or Log AI's own left out." if left_out else "."))
     if counters:
         det_line += " " + "; ".join(lw_counters_text(counters)[:3]) + "."
-    guess = "act now" if n_flare else ("worth a look" if n_new or n_spike or aliases else "quiet")
+    kept = {h: r for h, r in rows.items() if h != "other" and not lw_skip_row(r, mutes)}
+    sig = lw_digest_signals(items, kept, counters, aliases)
+    guess = sig["ceiling"]
+    tooling = [{"unit": u, "tool": t, "reason": (counters.get("unitErrors") or {}).get(u) or ""}
+               for u, t in (counters.get("tooling") or {}).items()]
     dig = {"day": day, "label": label, "host": host, "created": now(),
            "deterministic": {"line": det_line, "verdictGuess": guess, "items": items, "aliases": aliases, "counters": counters,
-                             "patterns": len(rows), "runs": runs.get("count") or 0},
+                             "patterns": len(rows), "runs": runs.get("count") or 0, "signals": sig, "tooling": tooling},
            "model": None, "meta": {}, "feedback": {}}
     os.makedirs(LW_DIGESTS, mode=0o700, exist_ok=True)
     use_model = bool(LW.get("enabled")) and not a.no_model and bool(dg.get("enabled", True))
@@ -4802,11 +5115,15 @@ def cmd_logwatch_digest(a):
             if not lw_wait_model(url, 180 if not os.environ.get("HELIOS_NO_SYSTEMD") else 4):
                 dig["meta"] = {"error": "the model didn't load"}
             else:
-                ids = {it["id"] for it in items}
+                ids = {it["id"]: f"{it['pattern']} | {it['count']} lines | {'; '.join(it['why'])}" for it in items}
+                ids.update(dict(lw_counter_facts(counters)))
                 res, meta = lw_digest_ask(st, lw_digest_input(day, host, items, aliases, counters, runs), ids)
                 res, note = lw_digest_sanity(res, items)
                 if note:
                     meta["downgraded"] = note
+                res, cal = lw_digest_calibrate(res, sig, bool(meta.get("gaveFindings")))
+                if cal:
+                    meta["calibrated"] = cal
                 dig["model"], dig["meta"] = res, meta
     else:
         dig["meta"] = {"skipped": "Log AI is off" if not LW.get("enabled") else "the model part is turned off"}
@@ -7886,12 +8203,100 @@ def _score(v):
         return 0.0
 
 
-def cmd_vulnix_report(a):
+def _vulnix_reason(rc, err, report_problem):
+    """One plain sentence for why the scan couldn't run, from its exit status and stderr."""
+    low = err.lower()
+    if "cannot open connection to remote store" in low or "connection reset by peer" in low:
+        return "the Nix daemon refused the scanner's user (nix.settings.allowed-users)"
+    if any(k in low for k in ("name or service not known", "temporary failure in name resolution",
+                              "network is unreachable", "urlopen error", "connection refused")):
+        return "couldn't download the NVD vulnerability feed (no internet?)"
+    if "no space left" in low:
+        return "the disk is full"
+    if rc is not None and rc not in (0, 2):
+        last = next((l.strip() for l in reversed(err.splitlines()) if l.strip()), "")
+        return f"vulnix exited with status {rc}" + (f": {last[:160]}" if last else "")
+    return report_problem
+
+
+def _vulnix_failed(rc, err, report_problem):
+    """Record and report a scan that couldn't run; never parse its (empty or broken) report."""
+    reason = _vulnix_reason(rc, err, report_problem)
+    tail = "\n".join(err.strip().splitlines()[-5:])[-800:]
+    prev = read_json(VULNIX_SUMMARY)
+    prev = prev if isinstance(prev, dict) else {}
+    # Keep what the last good scan knew: the next good one shouldn't re-announce it all
+    last = prev.get("lastScan") if prev.get("ok") is False else (
+        {k: v for k, v in prev.items() if k not in ("known", "ok")} if prev.get("time") else None)
+    write_json(VULNIX_SUMMARY, {"ok": False, "time": now(), "reason": reason, "stderr": tail, "rc": rc,
+                                "lastScan": last, "known": prev.get("known") or []})
+    # Weekly, and the same broken reason every week is one message, not one a week
+    if not (prev.get("ok") is False and prev.get("reason") == reason):
+        notify("aurora", "Vulnerability scan couldn't run",
+               f"HeliOS's weekly vulnerability scan couldn't run: {reason}." + (f"\n\n{tail}" if tail else ""),
+               "default", "lock,warning")
+    fail(f"vulnerability scan couldn't run: {reason}")
+
+
+def _read_service_file(path, limit):
+    """A file a service account wrote, read as root: no symlinks, no FIFOs or devices, at
+    most `limit` bytes (HA-16). Raises OSError otherwise."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        with open(a.file) as f:
-            data = json.load(f)
-    except (OSError, ValueError) as e:
-        fail(f"cannot read vulnix report: {e}")
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        if st.st_size > limit:
+            raise OSError(errno.EFBIG, f"larger than {limit // (1 << 20)} MB")
+        buf = b""
+        while len(buf) <= limit:
+            chunk = os.read(fd, min(1 << 20, limit + 1 - len(buf)))
+            if not chunk:
+                break
+            buf += chunk
+        return buf[:limit].decode("utf-8", "replace")
+    finally:
+        os.close(fd)
+
+
+def _read_small(path):
+    try:
+        return _read_service_file(path, 1 << 20)[-20000:]
+    except OSError:
+        return ""
+
+
+def _vulnix_load(path, rc):
+    """(findings data, None) or (None, why the scan couldn't run). Never parses an empty report."""
+    if rc is not None and rc not in (0, 2):
+        return None, f"vulnix exited with status {rc}"
+    try:
+        raw = _read_service_file(path, 64 << 20)     # vulnix's JSON: a few MB at most
+    except OSError as e:
+        return None, f"no report ({e.strerror or e})"
+    if not raw.strip():
+        return None, "vulnix wrote an empty report"
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None, "vulnix's report isn't valid JSON"
+    if not isinstance(data, (list, dict)):
+        return None, "vulnix's report isn't a list of findings"
+    return data, None
+
+
+def cmd_vulnix_report(a):
+    rc = None
+    if getattr(a, "rc_file", None):
+        try:
+            rc = int(_read_small(a.rc_file).strip())
+        except ValueError:
+            rc = None
+    err = _read_small(a.stderr_file) if getattr(a, "stderr_file", None) else ""
+    data, problem = _vulnix_load(a.file, rc)
+    if problem:
+        _vulnix_failed(rc, err, problem)       # records it and exits
+        return
     found = []
     for e in _vulnix_entries(data):
         scores = e.get("cvssv3_basescore") if isinstance(e.get("cvssv3_basescore"), dict) else {}
@@ -7918,7 +8323,7 @@ def cmd_vulnix_report(a):
     prev = read_json(VULNIX_SUMMARY)
     known = set(prev.get("known") or []) if isinstance(prev, dict) else set()
     new = [x for x in found if x["score"] >= 7 and f"{x['name']} {x['version']} {x['cve']}" not in known]
-    summary = {"time": now(), "total": len(found), **sev, "top": found[:10]}
+    summary = {"ok": True, "time": now(), "total": len(found), **sev, "top": found[:10]}
     write_json(VULNIX_SUMMARY, {**summary, "known": bad[:500]})
     notified = None
     if new:
@@ -7931,7 +8336,7 @@ def cmd_vulnix_report(a):
         notify("aurora", "Security scan finished",
                f"{len(found)} packages with known vulnerabilities: {sev['critical']} critical, {sev['high']} high, "
                f"{sev['medium']} medium, {sev['low']} low.", "default", "lock")
-    out({"ok": True, **summary, "notified": notified})
+    out({**summary, "notified": notified})
 
 
 # ---------------------------------------------------- remote access (Heliosphere)
@@ -10091,6 +10496,8 @@ def main():
     x.set_defaults(fn=cmd_gate_domain)
     x = sub.add_parser("vulnix-report")
     x.add_argument("file")
+    x.add_argument("--rc-file", help="the scanner's exit status, written by the scan step")
+    x.add_argument("--stderr-file", help="the scanner's stderr, written by the scan step")
     x.set_defaults(fn=cmd_vulnix_report)
     x = sub.add_parser("tailscale-login")
     x.add_argument("--force", action="store_true", help="log out first, then log in with the new key")

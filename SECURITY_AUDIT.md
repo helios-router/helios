@@ -196,7 +196,7 @@ Related hardening:
 
 ### HA-16: Root reads files service accounts control (Low, Open)
 
-`ups-forward` reads `/run/helios-ups/*.json`, a folder the `nut` account owns. `vulnix-report` reads a DynamicUser's `report.json`. Both follow symlinks and have no size limit, so a compromised service account can make root hang (FIFO) or use up memory (`/dev/zero`).
+`ups-forward` reads `/run/helios-ups/*.json`, a folder the `nut` account owns. It follows symlinks and has no size limit, so a compromised service account can make root hang (FIFO) or use up memory (`/dev/zero`). `vulnix-report` (the `helios-vulnix` account's `report.json`, `rc` and `stderr.log`) is fixed: it opens them with `O_NOFOLLOW|O_NONBLOCK`, requires regular files, and caps their size.
 
 - **Recommended:** open with `O_NOFOLLOW|O_NONBLOCK`, require a regular file under 1 MB, and strip CR/LF from notification titles.
 

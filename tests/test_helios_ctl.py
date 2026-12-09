@@ -2257,7 +2257,61 @@ class HeliosCtl(unittest.TestCase):
         n = len(NTFY["posts"])
         r = self.helios("vulnix-report", self.vulnix_file([]))
         self.assertEqual((r["total"], len(NTFY["posts"])), (0, n))
-        self.assertIn("cannot read", self.helios("vulnix-report", os.path.join(self.tmp, "missing"), ok=False)["error"])
+        self.assertIn("couldn't run", self.helios("vulnix-report", os.path.join(self.tmp, "missing"), ok=False)["error"])
+
+    def test_vulnix_report_scan_that_could_not_run(self):
+        """2026-12-07: the Nix daemon refused the scan's user; vulnix exited 1 and left an empty report."""
+        self.helios("notify-setup")
+        good = [{"name": "curl-8.0", "pname": "curl", "version": "8.0", "affected_by": ["CVE-3"], "cvssv3_basescore": {"CVE-3": 7.5}}]
+        self.helios("vulnix-report", self.vulnix_file(good))
+        n = len(NTFY["posts"])
+        report = os.path.join(self.tmp, "report.json")
+        rc, err = os.path.join(self.tmp, "rc"), os.path.join(self.tmp, "stderr.log")
+        with open(report, "w"):
+            pass
+        with open(rc, "w") as f:
+            f.write("1\n")
+        with open(err, "w") as f:
+            f.write("Traceback (most recent call last):\n  ...\nsubprocess.CalledProcessError: Command '['nix-store', '-qd', "
+                    "'/nix/var/nix/gcroots/current-system']' returned non-zero exit status 1.\n"
+                    "error: cannot open connection to remote store 'daemon': error: reading from file: Connection reset by peer\n")
+        args = ("vulnix-report", report, "--rc-file", rc, "--stderr-file", err)
+        r = self.helios(*args, ok=False)
+        self.assertIn("vulnerability scan couldn't run: the Nix daemon refused", r["error"])
+        self.assertNotIn("Expecting value", r["error"])
+        sec = self.helios("hardware")["security"]
+        self.assertIs(sec["ok"], False)
+        self.assertIn("allowed-users", sec["reason"])
+        self.assertIn("Connection reset by peer", sec["stderr"])
+        self.assertEqual(sec["lastScan"]["total"], 1)
+        self.assertNotIn("known", sec)
+        self.assertEqual([x["title"] for x in NTFY["posts"][n:]], ["Vulnerability scan couldn't run"])
+        self.assertIn("allowed-users", NTFY["posts"][-1]["body"])
+        # the same failure next week: recorded again, not announced again
+        self.helios(*args, ok=False)
+        self.assertEqual(len(NTFY["posts"]), n + 1)
+        # empty report with a "success" exit status: still never parsed
+        with open(rc, "w") as f:
+            f.write("0\n")
+        with open(err, "w"):
+            pass
+        self.assertIn("empty report", self.helios(*args, ok=False)["error"])
+        with open(report, "w") as f:
+            f.write("{not json")
+        self.assertIn("isn't valid JSON", self.helios(*args, ok=False)["error"])
+        # root never follows the scan account's symlinks (HA-16)
+        os.remove(report)
+        os.symlink(os.path.join(self.tmp, "vulnix.json"), report)
+        self.assertIn("no report", self.helios(*args, ok=False)["error"])
+        os.remove(report)
+        # working again: the known finding from before the outage isn't news
+        with open(report, "w") as f:
+            json.dump(good, f)
+        with open(rc, "w") as f:
+            f.write("2\n")
+        r = self.helios(*args)
+        self.assertEqual((r["ok"], r["total"], r["notified"]), (True, 1, "aurora"))
+        self.assertIs(self.helios("hardware")["security"]["ok"], True)
 
 
     # ------------------------------------------------------ remote access
@@ -4549,6 +4603,7 @@ class LogAi(unittest.TestCase):
     def test_digest_thinking_answer(self):
         day = self.digest_setup()
         answer = {"verdict": "worth a look", "findings": [{"what": "WAN link drops, then DHCP renews", "evidence": ["P1", "P2"],
+                                                         "fact": "systemd-networkd.service: wan: Lost carrier",
                                                          "cause": "a flaky modem link", "action": "check the WAN cable", "confidence": "medium"}]}
         ModelSite.llm = [("Let me look at P1 and P2... the secret reasoning", "<think>more</think>" + json.dumps(answer), "stop")]
         NTFY["posts"] = []
@@ -4583,7 +4638,8 @@ class LogAi(unittest.TestCase):
     def test_digest_act_now_goes_to_flare_only_by_day(self):
         day = self.digest_setup()
         self.day_file(day, [{"hash": "c" * 16, "pattern": "sshd.service: Failed password for root from #.#.#.# port #", "count": 40, "state": "flare", "sev": "high"}])
-        act = ("", json.dumps({"verdict": "act now", "findings": [{"what": "x", "evidence": ["P1"], "cause": "y", "action": "z", "confidence": "high"}]}), "stop")
+        act = ("", json.dumps({"verdict": "act now", "findings": [{"what": "40 failed SSH passwords for root", "evidence": ["P1"],
+                                                                  "fact": "sshd.service: Failed password for root", "cause": "y", "action": "z", "confidence": "high"}]}), "stop")
         ModelSite.llm = [act]
         NTFY["posts"] = []
         self.env["HELIOS_LW_HOUR"] = "14"
@@ -4633,7 +4689,8 @@ class LogAi(unittest.TestCase):
         self.assertNotIn("b" * 16, hashes)                                             # Log AI's own lines
         self.assertEqual(aliases, {})                                                  # DNS + a knock isn't a link; the router's own address never is
         # act now without anything urgent behind it: kept as worth a look, and said so
-        ModelSite.llm = [("", json.dumps({"verdict": "act now", "findings": [{"what": "DNSCrypt failures", "evidence": ["P1"], "cause": "?", "action": "check", "confidence": "high"}]}), "stop")]
+        ModelSite.llm = [("", json.dumps({"verdict": "act now", "findings": [{"what": "DNSCrypt failures", "evidence": ["P1"], "fact": "dnscrypt: decrypting message: failed",
+                                                                                         "cause": "?", "action": "check", "confidence": "high"}]}), "stop")]
         NTFY["posts"] = []
         self.env["HELIOS_LW_HOUR"] = "14"
         r = self.helios("logwatch-digest")
@@ -4642,13 +4699,95 @@ class LogAi(unittest.TestCase):
         self.assertIn("muted or Log AI's own left out", NTFY["posts"][-1]["body"])
         self.assertIn("act now only if something is broken right now", ModelSite.requests[-1]["messages"][0]["content"])
 
+    def replay_2026_12_07(self, answer=None):
+        fx = load_json(os.path.join(HERE, "fixtures", "digest-2026-12-07.json"))
+        for r in fx["rows"]:
+            if "hours" in r:
+                r["hours"] = {int(h): c for h, c in r["hours"].items()}
+        self.day_file(fx["day"], fx["rows"], runs=fx["runs"])
+        write_file(os.path.join(self.tmp, "journal"), "\n".join(fx["journal"]) + "\n")
+        self.env["STUB_JOURNAL"] = os.path.join(self.tmp, "journal")
+        self.helios("logwatch-set", json.dumps({"model": "small"}))
+        ModelSite.llm = [("", json.dumps(answer or fx["modelAnswer"]), "stop")]
+        ModelSite.requests, NTFY["posts"] = [], []
+        r = self.helios("logwatch-digest", "--day", fx["day"])
+        stored = load_json(os.path.join(self.state_dir, "worker", "digests", f"{fx['day']}.json"))
+        return r, stored, ModelSite.requests[-1]["messages"][1]["content"], NTFY["posts"][-1]
+
+    def test_digest_replay_2026_12_07(self):
+        """The vague "act now ... potential security breach" summary, replayed: dropped, capped, labelled."""
+        r, stored, prompt, post = self.replay_2026_12_07()
+        # the vague finding cites P1 but quotes nothing and claims a breach nothing supports: dropped
+        self.assertEqual(r["findings"], 0)
+        self.assertEqual(stored["meta"]["dropped"][0]["why"], "no quoted fact from the inputs it cites")
+        # verdict at most worth a look: the only failure was HeliOS's own tooling, no traps, no severe line
+        self.assertEqual(r["verdict"], "worth a look")
+        self.assertEqual(stored["deterministic"]["signals"]["act"], [])
+        self.assertEqual(stored["deterministic"]["verdictGuess"], "worth a look")
+        self.assertEqual(r["sent"], ["logwatch"])                                     # no Flare
+        self.assertIn(": worth a look", post["title"])
+        self.assertNotIn("breach", post["body"])
+        # the scanner failure reported as a tooling problem, with its reason
+        self.assertIn("HeliOS's vulnerability scan failed: cannot read vulnix report: Expecting value", post["body"])
+        self.assertIn("U1 unit failure: helios-vulnix.service x1, HeliOS's own vulnerability scan (tooling, not a router service)", prompt)
+        # the knocks labelled internal / family, with the usual explanation
+        self.assertIn("0 admin-port traps, 5 web knocks; knocks on port 80 all internal, from family: unnamed (10.30.0.29) x2, "
+                      "family: unnamed (10.30.0.24) x2, family: unnamed (10.30.0.27) x1", prompt)
+        self.assertIn("captive-portal checks", prompt)
+        self.assertNotIn("traps from", prompt)
+        system = ModelSite.requests[-1]["messages"][0]["content"]
+        self.assertIn("Never speculate about security", system)
+        self.assertIn("no notable findings", system)
+
+    def test_digest_replay_2026_12_07_specific_findings(self):
+        """The same day with findings that cite and quote their inputs: kept, verdict still capped."""
+        answer = {"verdict": "act now", "findings": [
+            {"what": "Vulnerability scan is broken: it couldn't read its report", "evidence": ["U1"],
+             "fact": "helios-vulnix.service x1; last error: cannot read vulnix report", "cause": "the scan step failed",
+             "action": "check helios-vulnix's log", "confidence": "high"},
+            {"what": "Name the 3 unnamed family devices probing port 80", "evidence": ["F1"],
+             "fact": "family: unnamed (10.30.0.29) x2", "cause": "phones probing for captive portals", "action": "name them", "confidence": "medium"},
+            {"what": "Possible intrusion attempt from the family network", "evidence": ["F1"],
+             "fact": "5 web knocks", "cause": "an attacker", "action": "block", "confidence": "low"}]}
+        r, stored, prompt, post = self.replay_2026_12_07(answer)
+        self.assertEqual(r["findings"], 2)                                            # the intrusion claim has no support
+        self.assertEqual(stored["meta"]["dropped"][0]["why"], "security claim no cited input supports")
+        self.assertEqual(r["verdict"], "worth a look")
+        self.assertIn("kept as worth a look", stored["meta"]["calibrated"])
+        self.assertIn("1. Vulnerability scan is broken", post["body"])
+        self.assertIn("2. Name the 3 unnamed family devices probing port 80 (F1; medium)", post["body"])
+
+    def test_digest_signals_and_calibration(self):
+        S, C = self.mod.lw_digest_signals, self.mod.lw_digest_calibrate
+        row = lambda pat, n=1: {"pattern": pat, "count": n}
+        trap_wan = {"firewall": {"trap": 1, "knock": 0, "sources": [{"addr": "203.0.113.9", "trap": 1, "knock": 0, "admin": False, "text": "WAN (203.0.113.9)"}]}}
+        self.assertEqual(S([], {}, trap_wan)["ceiling"], "act now")
+        self.assertEqual(S([], {}, {"outages": {"count": 1, "longestMin": 40}})["ceiling"], "act now")
+        self.assertEqual(S([], {}, {"outages": {"count": 1, "longestMin": 3}})["ceiling"], "worth a look")
+        self.assertEqual(S([], {}, {"unitFailures": [["kea-dhcp4-server.service", 3]]})["ceiling"], "act now")
+        self.assertEqual(S([], {}, {"unitFailures": [["helios-vulnix.service", 3]], "tooling": {"helios-vulnix.service": "vulnerability scan"}})["ceiling"], "worth a look")
+        self.assertEqual(S([], {"a": row("kernel: EXT4-fs error (device sda1): x")}, {})["ceiling"], "act now")
+        self.assertEqual(S([], {"a": row("sshd.service: Failed password for root", 25)}, {})["ceiling"], "act now")
+        self.assertEqual(S([], {"a": row("sshd.service: Failed password for root", 3)}, {})["ceiling"], "worth a look")
+        self.assertEqual(S([], {}, {})["ceiling"], "quiet")
+        flare = [{"id": "P1", "pattern": "systemd: Failed to start x", "why": ["sent to Flare"], "state": "flare"}]
+        self.assertEqual(S(flare, {}, {})["ceiling"], "worth a look")                 # the watch list isn't the severe list
+        sig = S([], {}, {})
+        self.assertEqual(C({"verdict": "act now", "findings": []}, sig, False)[0]["verdict"], "quiet")
+        self.assertEqual(C({"verdict": "quiet", "findings": []}, S([], {}, trap_wan), False)[0]["verdict"], "worth a look")
+        look = S([], {}, {"uplinkDown": 2})
+        self.assertEqual(C({"verdict": "quiet", "findings": []}, look, True)[0]["verdict"], "worth a look")   # all findings dropped
+        self.assertEqual(C({"verdict": "act now", "findings": []}, sig, True)[0]["verdict"], "quiet")
+
     def test_digest_runaway_and_bad_answers_fall_back(self):
         day = self.digest_setup()
         # A loop: stopped early, then one constrained call with thinking off
         ModelSite.llm = [("Wait, let me check again. " * 80, "", None),
                          ("", json.dumps({"verdict": "quiet", "findings": []}), "stop")]
         r = self.helios("logwatch-digest")
-        self.assertEqual((r["verdict"], r["meta"]["fallback"], r["meta"]["mode"]), ("quiet", "looped", "no thinking"))
+        # quiet isn't allowed with an admin-port trap from the family network: raised to worth a look
+        self.assertEqual((r["verdict"], r["meta"]["fallback"], r["meta"]["mode"]), ("worth a look", "looped", "no thinking"))
+        self.assertIn("raised to worth a look (admin-port trap from family: unnamed (10.30.0.25))", r["meta"]["calibrated"])
         second = ModelSite.requests[1]
         self.assertIs(second["chat_template_kwargs"]["enable_thinking"], False)
         self.assertIn("response_format", second)
