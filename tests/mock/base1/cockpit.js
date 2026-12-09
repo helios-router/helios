@@ -734,7 +734,7 @@
           if (d.driver === "manual") checklists[d.id] = checklist(d);
         }
         return { ok: true, catalog: { upsVendors: DRV.upsVendors, nutDefaults: NUT0 }, drivers: dr, devices: hardware, aethon: Object.fromEntries(hardware.filter(d => d.kind === "ap").map(d => [d.id, demoPaired.has(d.id) ? demoAethon(d) : {paired: false}])), radius: {enabled: false, running: false}, detected, suggestions: suggestions(), ups, checklists,
-          security: { time: Math.floor(t - 86400 * 3), total: 7, critical: 0, high: 1, medium: 4, low: 2, top: [
+          security: { ok: true, time: Math.floor(t - 86400 * 3), total: 7, critical: 0, high: 1, medium: 4, low: 2, top: [
             { name: "openssh", version: "9.7p1", cve: "CVE-2024-6387", score: 8.1 }, { name: "curl", version: "8.6.0", cve: "CVE-2024-2398", score: 5.3 },
             { name: "glibc", version: "2.39", cve: "CVE-2024-2961", score: 5.5 }, { name: "libxml2", version: "2.12.5", cve: "CVE-2024-25062", score: 5.5 },
             { name: "sqlite", version: "3.45.1", cve: "CVE-2024-0232", score: 4.7 }] }, dirty: changes().length > 0 };
@@ -1086,11 +1086,12 @@
             why: ["spike: 41 lines, 5.1x the week's median (8)", "addr-1 also appears in kernel"] }];
         const latest = { day: lwDigestRan ? day(0) : day(1), label: lwDigestRan ? "today so far" : "yesterday", host: "helios", created: T0 - 3600,
           deterministic: { line: "38 warning patterns in 144 checks: 1 new, 1 spike, 0 sent to Flare. firewall: 2 admin-port traps, 14 web knocks; WAN: 3 address leases, link down 3x.",
-            verdictGuess: "worth a look", items, aliases: { "addr-1": { units: ["kernel", "sshd.service"], ids: ["P3"] } }, counters: {}, patterns: 38, runs: 144 },
+            verdictGuess: "worth a look", items, aliases: { "addr-1": { units: ["kernel", "sshd.service"], ids: ["P3"] } }, counters: {}, patterns: 38, runs: 144,
+            tooling: [{ unit: "helios-backup.service", tool: "config backup", reason: "git push: remote refused the update" }] },
           model: { verdict: "worth a look", findings: [
-            { what: "The WAN link dropped three times overnight, each followed by DHCP renewals", evidence: ["P1", "P2"], cause: "A flaky modem or cable between the router and the modem",
+            { what: "The WAN link dropped three times overnight, each followed by DHCP renewals", evidence: ["P1", "P2"], fact: "systemd-networkd.service: wan: Lost carrier", cause: "A flaky modem or cable between the router and the modem",
               action: "Check the WAN cable and the modem's uptime", confidence: "medium" },
-            { what: "One address tried SSH passwords and also hit the firewall trap", evidence: ["P3"], cause: "An internet scanner", action: "none", confidence: "high" }] },
+            { what: "One address tried SSH passwords and also hit the firewall trap", evidence: ["P3"], fact: "sshd.service: Failed password for invalid user admin", cause: "An internet scanner", action: "none", confidence: "high" }] },
           meta: { model: "Qwen3-1.7B-Q8_0.gguf", thinking: "switch", mode: "thinking" }, feedback: lwFeedback };
         return { ok: true, settings: { ...LWC0().defaults.digest, ...(lwState.digest || {}) }, latest, running: false, units: { "helios-logwatch-digest.timer": "active" },
           history: [2, 3, 4, 5, 6].map((n, i) => ({ day: day(n), label: null, verdict: ["quiet", "quiet", "worth a look", "quiet", null][i], guess: "quiet",

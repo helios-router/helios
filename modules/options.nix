@@ -351,6 +351,18 @@ in
       internal = true;
       description = "Derived values shared between HeliOS modules.";
     };
+
+    vulnixScanner = mkOption {
+      type = types.str;
+      internal = true;
+      default = "${pkgs.vulnix}/bin/vulnix";
+      defaultText = lib.literalExpression ''"''${pkgs.vulnix}/bin/vulnix"'';
+      description = ''
+        The scanner helios-vulnix runs (with --system --json --cache-dir). The VM tests
+        swap in a stand-in that asks the Nix daemon the same questions but needs no
+        internet for the NVD feed.
+      '';
+    };
   };
 
   config = {

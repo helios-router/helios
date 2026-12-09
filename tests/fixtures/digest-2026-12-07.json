@@ -1,0 +1,35 @@
+{
+  "_comment": "The day aggregate behind the 2026-12-07 daily summary on sol that said 'act now' and invented a 'potential security breach'. Reality: the only unit failure was HeliOS's own vulnerability scan (the Nix daemon refused its DynamicUser), 0 admin-port traps, and 5 web knocks from three family devices on port 80. Replayed by LogAi.test_digest_replay_2026_12_07.",
+  "day": "2026-12-07",
+  "runs": 49,
+  "rows": [
+    {"hash": "1000000000000001", "pattern": "systemd: Failed to start HeliOS: weekly vulnerability scan (vulnix).", "count": 1, "state": "flare", "sev": "high", "hour": 4},
+    {"hash": "1000000000000002", "pattern": "helios-vulnix.service: Failed with result 'exit-code'.", "count": 1, "state": "new", "hour": 4},
+    {"hash": "1000000000000003", "pattern": "helios-vulnix.service: subprocess.CalledProcessError: Command '['nix-store', '-qd', '/nix/var/nix/gcroots/current-system']' returned non-zero exit status #.", "count": 1, "state": "new", "hour": 4},
+    {"hash": "1000000000000004", "pattern": "kernel: heliopause-knock: IN=family OUT= SRC=#.#.#.# DST=#.#.#.# PROTO=TCP DPT=#", "count": 5, "state": "known", "addrs": ["10.30.0.29", "10.30.0.24", "10.30.0.27"], "hours": {"9": 2, "18": 2, "21": 1}},
+    {"hash": "1000000000000005", "pattern": "kernel: r8169 #:#:#.# enp#s#: rtl_rxtx_empty_cond == # (loop: #, delay: #).", "count": 2, "state": "new", "hour": 11},
+    {"hash": "1000000000000006", "pattern": "kea-dhcp4-server.service: WARN DHCPSRV_MT_DISABLED_QUEUE_CONTROL disabling dhcp queue control", "count": 1, "state": "new", "hour": 3},
+    {"hash": "1000000000000007", "pattern": "systemd-networkd.service: family: Could not set DHCP lease time, ignoring", "count": 3, "state": "new", "hour": 3},
+    {"hash": "1000000000000008", "pattern": "nscd.service: # monitoring file /etc/hosts (#)", "count": 2, "state": "new", "hour": 3},
+    {"hash": "1000000000000009", "pattern": "adguardhome-family.service: dnsproxy: reading msg proto=tcp err=connection reset by peer", "count": 260, "state": "muted", "hour": 20},
+    {"hash": "100000000000000a", "pattern": "llama-cpp.service: slot print_timing: id # | task # |", "count": 90, "state": "known", "hour": 10}
+  ],
+  "journal": [
+    "kernel: heliopause-knock: IN=family OUT= SRC=10.30.0.29 DST=10.30.0.1 PROTO=TCP DPT=80",
+    "kernel: heliopause-knock: IN=family OUT= SRC=10.30.0.29 DST=10.30.0.1 PROTO=TCP DPT=80",
+    "kernel: heliopause-knock: IN=family OUT= SRC=10.30.0.24 DST=10.30.0.1 PROTO=TCP DPT=80",
+    "kernel: heliopause-knock: IN=family OUT= SRC=10.30.0.24 DST=10.30.0.1 PROTO=TCP DPT=80",
+    "kernel: heliopause-knock: IN=family OUT= SRC=10.30.0.27 DST=10.30.0.1 PROTO=TCP DPT=80",
+    "subprocess.CalledProcessError: Command '['nix-store', '-qd', '/nix/var/nix/gcroots/current-system']' returned non-zero exit status 1.",
+    "{\"ok\":false,\"error\":\"cannot read vulnix report: Expecting value: line 1 column 1 (char 0)\"}",
+    "helios-vulnix.service: Failed with result 'exit-code'.",
+    "Failed to start HeliOS: weekly vulnerability scan (vulnix)."
+  ],
+  "modelAnswer": {
+    "verdict": "act now",
+    "findings": [
+      {"what": "System service failure and kernel warnings indicating a potential security breach or unstable network state",
+       "evidence": ["P1"], "cause": "unknown", "action": "investigate", "confidence": "high"}
+    ]
+  }
+}
