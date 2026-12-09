@@ -1790,6 +1790,16 @@ function driversCard(hw, load) {
 function securityCard(hw) {
   const sc = hw.security;
   if (!sc) return card("Security scan", null, h("div", { class: "empty" }, "The weekly scan hasn't run yet."));
+  if (sc.ok === false) {
+    const last = sc.lastScan;
+    return card("Security scan", h("span", { class: "muted small" }, `Tried ${fmtAgo(sc.time)}`),
+      h("div", { class: "chips", style: "margin-bottom:10px" }, h("span", { class: "chip sev-warn" }, h("span", { class: "dot warn" }), " couldn't run")),
+      h("div", {}, `The vulnerability scan couldn't run: ${sc.reason || "unknown reason"}.`),
+      sc.stderr ? h("pre", { class: "mono small", style: "white-space:pre-wrap;margin-top:8px" }, sc.stderr) : null,
+      h("div", { class: "muted small", style: "margin-top:8px" }, last && last.time
+        ? `Last successful scan ${fmtAgo(last.time)}: ${last.total} finding${last.total === 1 ? "" : "s"} (${last.critical || 0} critical, ${last.high || 0} high).`
+        : "No scan has finished yet."));
+  }
   const sev = [["critical", "bad"], ["high", "bad"], ["medium", "warn"], ["low", "ok"]];
   return card("Security scan", h("span", { class: "muted small" }, `Last run ${fmtAgo(sc.time)}`),
     h("div", { class: "chips", style: "margin-bottom:10px" }, h("span", { class: "badge" }, `${sc.total} finding${sc.total === 1 ? "" : "s"}`),
@@ -2831,21 +2841,26 @@ function digestCard(d, reload) {
       onkeydown: ev => { if (ev.key === "Enter" && curMark) { ev.preventDefault(); mark(i, curMark, note.value); } },
       onblur: () => { if (curMark && note.value.trim() !== curComment) mark(i, curMark, note.value); } });
     return h("li", {},
-      h("strong", {}, f.what), h("div", { class: "small" }, f.cause),
+      h("strong", {}, f.what), f.fact ? h("div", { class: "small mono" }, `“${f.fact}”`) : null, h("div", { class: "small" }, f.cause),
       f.action && f.action !== "none" ? h("div", { class: "small" }, h("em", {}, "Suggested: "), f.action) : null,
-      h("div", { class: "small muted" }, `Confidence ${f.confidence}. Patterns: `,
+      h("div", { class: "small muted" }, `Confidence ${f.confidence}. Evidence: `,
         ...f.evidence.flatMap((id, k) => [k ? ", " : "", byId[id] ? h("a", { href: `#mutes/${byId[id].hash}`, title: byId[id].pattern }, id) : id])),
       h("div", { class: "chips" },
         Object.entries(FEEDBACK_MARKS).map(([m, label]) => h("button", { class: "btn btn-link btn-sm" + (curMark === m ? " on" : ""), "aria-pressed": String(curMark === m),
           title: m === "led" ? "The model's reading was wrong, but it pointed at something worth fixing" : null,
           onclick: () => mark(i, curMark === m ? "clear" : m, curMark === m ? undefined : note.value) }, label))),
       note);
-  })) : h("p", { class: "small" }, "No hidden patterns found."))
+  })) : h("p", { class: "small" }, "No notable findings."))
     : L ? h("p", { class: "small muted" }, `Log AI didn't run: ${(L.meta || {}).error || (L.meta || {}).skipped || "unknown"}.`) : null;
   const items = L ? ((L.deterministic || {}).items || []) : [];
   return card("Daily summary", status,
     h("p", { class: "muted small", style: "margin-top:0" }, "Once a day Log AI looks at the whole day for connections one check can't see. Code finds the candidates (new, spikes, one after another, a shared address); the model only reasons over that list."),
-    L ? h("div", {}, h("h3", {}, `${L.label || L.day} (${L.day})`), h("p", { class: "small" }, L.deterministic.line), findings,
+    L ? h("div", {}, h("h3", {}, `${L.label || L.day} (${L.day})`), h("p", { class: "small" }, L.deterministic.line),
+      ...(L.deterministic.tooling || []).map(t => h("p", { class: "small" }, h("span", { class: "dot warn" }), ` HeliOS's ${t.tool} failed: ${t.reason || "see its log"}.`)),
+      findings,
+      (L.meta || {}).dropped && L.meta.dropped.length ? h("p", { class: "small muted" }, `Left out ${L.meta.dropped.length} finding${L.meta.dropped.length === 1 ? "" : "s"} that didn't cite and quote the logs, or claimed more than they show: `,
+        L.meta.dropped.map((x, k) => [k ? "; " : "", `“${x.what}” (${x.why})`])) : null,
+      (L.meta || {}).calibrated ? h("p", { class: "small muted" }, `Verdict: ${L.meta.calibrated}.`) : null,
       items.length ? h("details", {}, h("summary", { class: "small" }, `What it looked at (${items.length})`),
         h("ul", { class: "list mute-list" }, items.map(it => h("li", { class: "mute-pattern" }, h("strong", {}, it.id), " ",
           h("a", { href: `#mutes/${it.hash}` }, h("code", { class: "mono mute-message" }, it.pattern)), h("div", { class: "small muted" }, `${it.count} lines · ${it.why.join("; ")}`))))) : null)
