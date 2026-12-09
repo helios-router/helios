@@ -1879,30 +1879,80 @@ function viewHardware(root) {
         h("button", { class: "btn btn-secondary", onclick: close }, "Close")
       ] });
     }).catch(e => { toast(e.message, true); load(); });
+    const guide = text => h("a", { href: AETHON_GUIDE, target: "_blank", rel: "noopener noreferrer" }, text);
+    const copy = text => h("button", { class: "btn btn-plain btn-sm", onclick: () => navigator.clipboard.writeText(text).then(() => toast("Copied")) }, "Copy");
+    const field = (label, input, help) => h("label", { class: "field" }, h("span", {}, label), input, help ? h("span", { class: "help" }, help) : null);
+    // Step 2: the command to run on the AP (when just issued) and the fingerprint it prints.
+    const finish = (d, info) => {
+      const err = hwErr();
+      const pin = h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", placeholder: "64 characters printed at the end of the command" });
+      const steps = info.command ? [
+        h("p", {}, h("strong", {}, "1. "), "Sign in to the access point with SSH. On ASUS, enable it under Administration → System → Enable SSH (LAN only)."),
+        h("p", {}, h("strong", {}, "2. "), "Paste and run this command. It downloads Aethon ", h("span", { class: "mono" }, info.release),
+          ", checks it against the copy HeliOS expects, installs it in ", h("span", { class: "mono" }, "/jffs/aethon"),
+          ", starts it on port " + info.port + " and makes it start at boot:"),
+        h("textarea", { class: "mono", readonly: true, rows: 6, style: "width:100%", "aria-label": "Setup command", onfocus: ev => ev.target.select() }, info.command),
+        h("div", { class: "card-actions" }, copy(info.command)),
+        h("p", {}, h("strong", {}, "3. "), "When it finishes, the command prints a certificate fingerprint. Paste it here:")
+      ] : [h("p", {}, "Paste the certificate fingerprint printed by the setup command you ran on " + info.address + ". Lost it? Run the command again, or choose Set up for a new one.")];
+      modal({ title: "Set up " + d.label, wide: true, body: [...steps, err, field("Certificate fingerprint", pin),
+        h("p", { class: "muted small" }, "HeliOS keeps the access token itself; it is never shown or typed. The command works for 24 hours. ", guide("Step-by-step guide"))],
+      foot: close => [
+        h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true;
+          apiInput(JSON.stringify({ pin: pin.value.trim().toLowerCase() }), "aethon", "pair", d.id)
+            .then(() => { close(); toast("Paired " + d.label); load(); }).catch(e => hwShowErr(err, e)); } }, "Finish pairing"),
+        h("button", { class: "btn btn-link", onclick: () => { close(); load(); } }, "Close")] });
+    };
+    // Step 1: where Aethon will listen and which binary the AP needs.
+    const aethonSetUp = d => {
+      const err = hwErr(), pend = ((hw.aethon || {})[d.id] || {}).pending || {};
+      const address = h("input", { type: "text", class: "mono", value: pend.address || "", placeholder: "e.g. 10.30.0.5", autocomplete: "off" });
+      const port = h("input", { type: "number", min: 1, max: 65535, value: String(pend.port || 9443) });
+      const arch = h("select", {}, ...AETHON_CPUS.map(([value, label]) => h("option", { value, selected: value === (pend.arch || AETHON_CPUS[0][0]) }, label)));
+      modal({ title: "Set up " + d.label, body: [
+        h("p", {}, "HeliOS gives you one command to run on the access point. It installs Aethon, which lets HeliOS see the AP's radios, Wi-Fi networks, connected devices and VLANs."),
+        h("p", { class: "muted small" }, "Aethon is in alpha. It supports ASUS access points running Asuswrt-Merlin 388 in AP mode. HeliOS only reads from the AP; it doesn't change its settings. ", guide("Guide")),
+        err,
+        field("Access point's IPv4 address", address, "Its fixed address on one of your networks, ideally the management network."),
+        field("Port", port, "Keep 9443 unless something else on the AP uses it. ASUS uses 8443 for its own web page."),
+        field("Processor", arch, "The RT-AX88U and most current ASUS models are 64-bit ARM.")],
+      foot: close => [
+        h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true;
+          apiInput(JSON.stringify({ address: address.value.trim(), port: Number(port.value), arch: arch.value }), "aethon", "prepare", d.id)
+            .then(r => { close(); finish(d, r); }).catch(e => hwShowErr(err, e)); } }, "Get command"),
+        h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
+    };
+    // For agents set up by hand with `aethon setup` (it prints all four values).
     const pair = d => formDialog({
-      title: "Pair " + d.label,
-      intro: "Manual development pairing. Obtain the TLS certificate SHA-256 fingerprint directly from the AP, not from the network. This grants inventory access only.",
+      title: "Pair " + d.label + " manually",
+      intro: "For an AP set up by hand with “aethon setup”, which prints these four values. Copy the fingerprint from the AP itself, not over the network.",
       fields: [
         { key: "address", label: "Management IPv4 address" },
-        { key: "port", label: "HTTPS port", placeholder: "8443" },
-        { key: "pin", label: "Certificate SHA-256 (64 lowercase hex characters)" },
-        { key: "token", label: "AP bearer token", type: "password" }
+        { key: "port", label: "HTTPS port", placeholder: "9443" },
+        { key: "pin", label: "Certificate SHA-256 (64 lowercase hex characters)", mono: true },
+        { key: "token", label: "AP bearer token", type: "password", mono: true }
       ],
       okLabel: "Verify and pair",
-      submit: v => apiInput(JSON.stringify({ ...v, port: Number(v.port || 8443) }), "aethon", "pair", d.id).then(load)
+      submit: v => apiInput(JSON.stringify({ ...v, port: Number(v.port || 9443) }), "aethon", "pair", d.id).then(load)
     });
     return card("Aethon & Wi-Fi authorization", null,
+      h("p", { class: "muted small" }, "Aethon lets HeliOS see what your access points are doing: radios, Wi-Fi networks, connected devices and VLANs. It is read-only: HeliOS doesn't change AP settings. ", guide("How to set it up")),
       h("p", { class: "muted small" }, "RADIUS: " + (!radius.enabled ? "Disabled" : radius.running ? "Running" : "Not running") + ". Dynamic VLAN forwarding requires independent AP qualification."),
       ...aps.map(d => {
         const status = (hw.aethon || {})[d.id] || {};
-        const paired = status.paired;
+        const paired = status.paired, pending = status.pending;
+        const forget = () => confirmDialog("Forget pairing?", "HeliOS deletes its access token for this AP. To stop Aethon on the AP too, remove /jffs/aethon and its line in /jffs/scripts/services-start.", "Forget", true)
+          .then(ok => ok && api("aethon", "forget", d.id).then(load)).catch(e => toast(e.message, true));
         return h("div", { class: "hw-dev" }, h("strong", {}, d.label), " ",
-          h("span", { class: "badge" }, paired ? "Paired (read-only)" : "Not paired"),
+          h("span", { class: "badge" }, paired ? "Paired (read-only)" : pending ? "Waiting for fingerprint" : "Not set up"),
           paired ? h("p", { class: "muted small" }, "Survey health: " + (status.health || "unknown") + (status.surveyedAt ? " · " + fmtAgo(status.surveyedAt) : "")) : null,
           h("div", { class: "card-actions" },
-            h("button", { class: "btn btn-secondary btn-sm", onclick: () => pair(d) }, paired ? "Re-pair" : "Pair"),
+            pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => finish(d, pending) }, "Finish pairing") : null,
+            !paired && !pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => aethonSetUp(d) }, "Set up") : null,
             paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => survey(d) }, "Survey") : null,
-            paired ? h("button", { class: "btn btn-link btn-sm", onclick: () => confirmDialog("Forget pairing?", "This deletes the controller token; revoke it locally on the AP too.", "Forget", true).then(ok => ok && api("aethon", "forget", d.id).then(load)).catch(e => toast(e.message, true)) }, "Forget") : null));
+            paired || pending ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => aethonSetUp(d) }, "Set up again") : null,
+            h("button", { class: "btn btn-link btn-sm", onclick: () => pair(d) }, paired ? "Re-pair manually" : "Pair manually"),
+            paired || pending ? h("button", { class: "btn btn-link btn-sm", onclick: forget }, "Forget") : null));
       }));
   }
 
@@ -3327,6 +3377,13 @@ function gateStep(done, title, ...body) {
 }
 
 const GATE_GUIDE = "https://github.com/helios-router/helios/wiki/Passkey-Sign-In";
+const AETHON_GUIDE = "https://github.com/helios-router/helios/wiki/Access-Points-and-Aethon";
+// Aethon release binaries offered by the AP setup command (pkgs/aethon.py RELEASE_ASSETS).
+const AETHON_CPUS = [
+  ["aarch64-unknown-linux-musl", "64-bit ARM (RT-AX88U and most current ASUS models)"],
+  ["armv7-unknown-linux-musleabihf", "32-bit ARMv7 with hardware floating point"],
+  ["armv7-unknown-linux-musleabi", "32-bit ARMv7, soft-float"],
+  ["x86_64-unknown-linux-musl", "x86-64"]];
 const guideLink = text => h("a", { href: GATE_GUIDE, target: "_blank", rel: "noopener noreferrer" }, text);
 
 function passkeyCard(g, reload, user) {
