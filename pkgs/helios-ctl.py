@@ -8056,7 +8056,7 @@ def aethon_status(s, device):
     except (OSError, ValueError):
         pending = None
     if pending and now() - pending["created"] <= AETHON_PENDING_TTL:
-        result["pending"] = {k: pending[k] for k in ("address", "port", "arch")}
+        result["pending"] = {k: pending[k] for k in ("address", "port")}
     if not paired:
         return result
     snapshot = read_json(aethon_snapshot_path(hid), {}) or {}

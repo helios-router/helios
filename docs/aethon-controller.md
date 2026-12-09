@@ -26,12 +26,16 @@ Set up (recommended; user guide: wiki "Access points and Aethon"):
 1. Create an access point record in Photosphere Hardware and apply it. Give the
    AP a fixed address on an applied LAN network (ideally management).
 2. Hardware → Aethon & Wi-Fi authorization → Set up, with the AP's address, port
-   (default 9443; Asuswrt serves its web UI on 8443) and CPU. `helios-ctl aethon
+   (default 9443; Asuswrt serves its web UI on 8443). `helios-ctl aethon
    prepare` creates a 256-bit token, stores it privately as
    `/var/lib/helios/aethon/ID.json.pending` (24-hour lifetime) and returns one
-   shell line. The line downloads the release pinned in `pkgs/aethon.py`
-   (`RELEASE`, `RELEASE_ASSETS`), refuses it unless the SHA-256 matches, enables
-   Merlin JFFS scripts and runs `aethon setup --verifier V --replace --start
+   shell line (under `SETUP_COMMAND_LIMIT`, for busybox's line editor). On the
+   AP it picks the build from `uname -m` (and VFPv3 in `/proc/cpuinfo` for
+   hard-float ARMv7), requires a mounted `/jffs`, and uses curl or wget and
+   sha256sum or openssl. It downloads `SHA256SUMS` from the release pinned in
+   `pkgs/aethon.py` (`RELEASE`, `RELEASE_SHA256SUMS`), refuses it unless its
+   SHA-256 matches the pin, then refuses the binary unless it matches its exact
+   `SHA256SUMS` line. Only then does it enable Merlin JFFS scripts and run `aethon setup --verifier V --replace --start
    --boot /jffs/aethon HELIOS_IP AP_IP:PORT`. HELIOS_IP is HeliOS's `.1` on the
    AP's network. Only the token's SHA-256 verifier appears in the command.
 3. `aethon setup` generates the TLS key and a self-signed certificate on the AP,
@@ -40,9 +44,9 @@ Set up (recommended; user guide: wiki "Access points and Aethon"):
    `helios-ctl aethon pair` with only `pin` takes the address, port and token
    from the pending file, verifies the pin and survey, and stores the pairing.
 
-To pin a new Aethon release, update `RELEASE` and every `RELEASE_ASSETS` hash
-together from the release's `SHA256SUMS`, after `gh attestation verify` passes
-for each binary.
+To pin a new Aethon release, run `gh attestation verify` on every binary and
+`sha256sum -c SHA256SUMS`, then set `RELEASE` and `RELEASE_SHA256SUMS` (the
+SHA-256 of the `SHA256SUMS` file itself) together.
 
 Manual pairing (Pair manually) still accepts all four values, for an AP set up
 by hand with `aethon setup` (which then prints the token once) or `aethon keygen`.

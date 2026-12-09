@@ -725,9 +725,9 @@
         if (action === "prepare") {
           let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return {ok: false, error: "Expected JSON on stdin"}; }
           if (!/^10\.\d+\.\d+\.\d+$/.test(d.address || "")) return {ok: false, error: "AP must have an address on an applied LAN network"};
-          demoPending[id] = {address: d.address, port: d.port, arch: d.arch};
+          demoPending[id] = {address: d.address, port: d.port};
           // Synthetic command shape only: placeholder hash and verifier, no real release asset.
-          const command = `sh -c 'set -eu; umask 077; f=/tmp/aethon.$$; u=https://github.com/helios-router/aethon/releases/download/v0.0.0-demo/aethon-${d.arch}; curl -fsSL "$u" -o "$f"; printf "%s  %s\\n" ${"0".repeat(64)} "$f" | sha256sum -c - >/dev/null; "$f" setup --verifier ${"0".repeat(64)} --replace --start --boot /jffs/aethon 10.99.0.1 ${d.address}:${d.port}'`;
+          const command = `sh -c 'set -eu; umask 077; f=/tmp/aethon.$$; u=https://github.com/helios-router/aethon/releases/download/v0.0.0-demo; curl -fsSLo $f.s $u/SHA256SUMS; h=$(sha256sum $f.s); [ \${h%% *} = ${"0".repeat(64)} ]; "$f" setup --verifier ${"0".repeat(64)} --replace --start --boot /jffs/aethon 10.99.0.1 ${d.address}:${d.port}'`;
           return {ok: true, command, release: "v0.0.0-demo", address: d.address, port: d.port};
         }
         if (action === "pair") {

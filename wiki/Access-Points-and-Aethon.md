@@ -6,7 +6,7 @@
 
 ## What you need
 
-- An ASUS access point running **Asuswrt-Merlin 388** in **Access Point (AP) mode**, with **JFFS** enabled (Administration → System → *Enable JFFS custom scripts and configs*; the setup command turns this on for you).
+- An ASUS access point running **Asuswrt-Merlin 388** in **Access Point (AP) mode**, with its **JFFS** partition in use (it is on most Merlin models; the setup command checks, and turns on *Enable JFFS custom scripts and configs* for you).
 - A **fixed IPv4 address** for the AP on one of your HeliOS networks, ideally the management network. Reserve it in Devices or set it on the AP.
 - **SSH** on the AP, LAN only (Administration → System → *Enable SSH*: *LAN only*), and an SSH client on your computer.
 - The AP added in Photosphere: Devices → Hardware → **Add access point**, then apply.
@@ -14,9 +14,10 @@
 ## Set up
 
 1. In Photosphere open **Devices → Hardware** (Hardware is shown in Advanced mode). In **Aethon & Wi-Fi authorization**, choose **Set up** next to the access point.
-2. Enter the AP's IPv4 address. Keep port **9443** unless something else on the AP uses it (ASUS uses 8443 for its own web page, so don't pick that). Keep the processor at **64-bit ARM** for the RT-AX88U and most current ASUS models. Choose **Get command**.
+2. Enter the AP's IPv4 address. Keep port **9443** unless something else on the AP uses it (ASUS uses 8443 for its own web page, so don't pick that). Choose **Get command**.
 3. Sign in to the AP with SSH (for example `ssh admin@10.30.0.5`), paste the command Photosphere shows, and press Enter. It:
-   - downloads the Aethon release HeliOS expects and refuses to run it if its SHA-256 doesn't match;
+   - works out what the AP has: its processor (64-bit ARM, 32-bit ARM with or without hardware floating point, or x86-64), `curl` or `wget`, and `sha256sum` or `openssl` (Merlin has no `sha256sum`);
+   - downloads the matching build of the Aethon release HeliOS expects, and refuses to run it unless its SHA-256 matches;
    - turns on JFFS custom scripts;
    - installs Aethon in `/jffs/aethon`, creates the AP's TLS key there (it never leaves the AP) and stores only a *verifier* of HeliOS's access token;
    - starts Aethon and adds one line to `/jffs/scripts/services-start` so it starts at boot.
@@ -43,8 +44,10 @@ To actually move a Wi-Fi network onto a VLAN on the AP, follow Aethon's [AX88U q
 | *AP must have an address on an applied LAN network* | The address must be on one of your HeliOS networks (and not the router's own `.1`). Apply pending network changes first. |
 | `cannot listen on …: Address already in use` on the AP | Another service uses that port. Choose **Set up again** with a different port (9443 is the default; 8443 is ASUS's web page). |
 | `cannot listen on …: Cannot assign requested address` | The address you entered isn't the AP's own. Check it on the AP with `ip -4 addr`. |
-| `aethon: download does not match the pinned SHA-256` | The download was corrupted or altered, so nothing was installed. Run the command again; if it keeps failing, report it. |
-| `aethon: needs sha256sum or openssl` | The AP has neither tool to check the download, so nothing was installed. Asuswrt-Merlin includes `openssl`; check the firmware. |
+| `aethon: bad SHA256SUMS` or `aethon: bad aethon-…` | The download was corrupted or altered, so nothing was installed. Run the command again; if it keeps failing, report it. |
+| `aethon: no build for …` | Aethon has builds for 64-bit ARM, 32-bit ARMv7 and x86-64. Older MIPS and ARMv5 routers aren't supported. |
+| `aethon: /jffs is not mounted` | The AP has no JFFS partition in use, so Aethon has nowhere to live across reboots. On Merlin check Administration → System; if you change it there, reboot and run the command again. |
+| `openssl: not found` | The AP has neither `sha256sum` nor `openssl` to check the download, so nothing was installed. Asuswrt-Merlin includes `openssl`. |
 | *Can't reach Aethon at …* | The command didn't finish, Aethon isn't running, or the address or port is wrong. On the AP, `grep aethon /tmp/syslog.log` shows its log. |
 | *The certificate at … doesn't match the fingerprint* | Copy the fingerprint again from the AP's output, all 64 characters. |
 | *Aethon at … rejected the token* | The AP is running an older setup. Choose **Set up again** and run the new command. |

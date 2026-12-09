@@ -38,31 +38,58 @@ def pairing(data):
     return dict(data, address=str(address))
 
 
-# Aethon release used by the AP setup command. Update the version and all hashes
-# together, from the release's SHA256SUMS after `gh attestation verify` passes.
+# Aethon release used by the AP setup command. Pin the SHA-256 of the release's
+# SHA256SUMS file, after `gh attestation verify` passes for every binary in it;
+# the AP checks SHA256SUMS against this pin and its binary against SHA256SUMS.
 RELEASE = "v0.1.0-alpha.2"
-RELEASE_ASSETS = {
-    "aarch64-unknown-linux-musl": "a29e02a593be04f9ace9e1c068ba6c80ba161a200ae70b90fd8a81da7835ebc3",
-    "armv7-unknown-linux-musleabihf": "b6ed4670f83d288d77d7360824a044a134ca3597ccae939edb9ae905c0a70bad",
-    "armv7-unknown-linux-musleabi": "5f1a4fba064ed33541ecee3b29680d9f2ebcec9eb58bc3d8806aefb1c7c3b82f",
-    "x86_64-unknown-linux-musl": "0389040df4e1aab12b20ace5646f5ebd451d1f162233669e78483930b1ca4ffc",
-}
+RELEASE_SHA256SUMS = "52b90632a538f3f1fd838d34e194d0be58c4edfe672b6a0df2cd3dfd4a6a75cf"
 SETUP_DIRECTORY = "/jffs/aethon"
 DEFAULT_PORT = 9443  # Asuswrt serves its own HTTPS page on 8443
+# Busybox's line editor can be built to accept only 1024 characters per line.
+SETUP_COMMAND_LIMIT = 1000
+
+# Runs on the AP under `sh -c '...'`: no single quotes, one statement per line
+# (joined with ";"), kept short for busybox (SETUP_COMMAND_LIMIT). It works out
+# what the AP has rather than asking the owner: the CPU (uname, and VFP for
+# 32-bit ARM), a mounted /jffs, curl or wget, and sha256sum or else openssl (Merlin's busybox has
+# no sha256sum). Nothing on the AP changes until both hash checks pass.
+_SETUP_SCRIPT = """set -eu
+e(){ echo aethon: $* >&2; exit 1; }
+m=$(uname -m)
+x=
+case $m in aarch64) c=aarch64;; armv7*|armv8l) c=armv7 x=eabi; grep -qs "vfpv[34]" /proc/cpuinfo && x=eabihf;; x86_64) c=x86_64;; *) e no build for $m;; esac
+grep -qs " /jffs " /proc/mounts || e /jffs is not mounted
+k=sha256sum
+command -v $k >/dev/null || k="openssl dgst -sha256 -r"
+g(){ curl -fsSLo $2 $1 || wget -qO $2 $1; }
+u=@URL@
+f=/tmp/ae$$
+trap "rm -f $f $f.s" 0
+g $u/SHA256SUMS $f.s
+h=$($k $f.s)
+[ ${h%% *} = @SUMS@ ] || e bad SHA256SUMS
+n=aethon-$c-unknown-linux-musl$x
+g $u/$n $f
+h=$($k $f)
+grep -qxF "${h%% *}  $n" $f.s || e bad $n
+echo aethon: $n ok
+chmod 700 $f
+nvram set jffs2_scripts=1
+nvram commit
+$f setup --verifier @VERIFIER@ --replace --start --boot @DIR@ @CONTROLLER@ @LISTEN@"""
 
 
 def setup_request(data):
-    """Validates the Set up dialog: where the AP listens and which binary it runs."""
-    if not isinstance(data, dict) or set(data) != {"address", "port", "arch"}:
-        raise ValueError("expected address, port and CPU type")
+    """Validates the Set up dialog: where Aethon will listen on the AP."""
+    if not isinstance(data, dict) or set(data) != {"address", "port"}:
+        raise ValueError("expected address and port")
     checked = pairing({"address": data["address"], "port": data["port"], "pin": "0" * 64, "token": "0" * 64})
-    if data["arch"] not in RELEASE_ASSETS:
-        raise ValueError("unsupported CPU type")
-    return {"address": checked["address"], "port": checked["port"], "arch": data["arch"]}
+    return {"address": checked["address"], "port": checked["port"]}
 
 
 def setup_command(request, verifier, controller):
-    """One shell line for the AP: fetch the pinned binary, verify it, run `aethon setup`.
+    """One shell line for the AP: detect its CPU and tools, fetch and verify the
+    pinned release, run `aethon setup`.
 
     Every interpolated value is validated here (fixed URL and hash, hex verifier,
     IPv4 addresses, integer port), so the single-quoted script needs no escaping.
@@ -71,23 +98,13 @@ def setup_command(request, verifier, controller):
         raise ValueError("invalid token verifier")
     request = setup_request(request)
     controller = str(ipaddress.IPv4Address(controller))
-    arch = request["arch"]
-    url = f"https://github.com/helios-router/aethon/releases/download/{RELEASE}/aethon-{arch}"
-    script = "; ".join([
-        "set -eu", "umask 077", "f=/tmp/aethon.$$", 'trap "rm -f $f" 0', f"u={url}",
-        'curl -fsSL "$u" -o "$f" || wget -q -O "$f" "$u"',
-        # Asuswrt-Merlin's busybox has no sha256sum; its openssl does the same job.
-        'if command -v sha256sum >/dev/null; then h=$(sha256sum "$f"); '
-        'elif command -v openssl >/dev/null; then h=$(openssl dgst -sha256 -r "$f"); '
-        'else echo "aethon: needs sha256sum or openssl to verify the download" >&2; exit 1; fi',
-        f'[ "${{h%% *}}" = {RELEASE_ASSETS[arch]} ] || '
-        '{ echo "aethon: download does not match the pinned SHA-256; nothing was installed" >&2; exit 1; }',
-        'chmod 700 "$f"',
-        "nvram set jffs2_scripts=1", "nvram commit",
-        f'"$f" setup --verifier {verifier} --replace --start --boot {SETUP_DIRECTORY} '
-        f'{controller} {request["address"]}:{request["port"]}',
-    ])
-    return f"sh -c '{script}'"
+    script = _SETUP_SCRIPT
+    for key, value in {"URL": f"https://github.com/helios-router/aethon/releases/download/{RELEASE}",
+                       "SUMS": RELEASE_SHA256SUMS, "VERIFIER": verifier, "DIR": SETUP_DIRECTORY,
+                       "CONTROLLER": controller, "LISTEN": f"{request['address']}:{request['port']}"}.items():
+        script = script.replace(f"@{key}@", value)
+    assert "'" not in script and "@" not in script
+    return "sh -c '" + "; ".join(script.splitlines()) + "'"
 
 
 def get(config, endpoint):
@@ -264,9 +281,9 @@ def private_read(path):
 def pending_read(path):
     """A setup command's controller-held token, waiting for the AP's fingerprint."""
     data = _private_json(path)
-    if not isinstance(data, dict) or set(data) != {"address", "port", "arch", "token", "created"}:
+    if not isinstance(data, dict) or set(data) != {"address", "port", "token", "created"}:
         raise ValueError("invalid pending setup")
-    request = setup_request({k: data[k] for k in ("address", "port", "arch")})
+    request = setup_request({k: data[k] for k in ("address", "port")})
     if not isinstance(data["token"], str) or not re.fullmatch("[a-f0-9]{64}", data["token"]) or type(data["created"]) is not int:
         raise ValueError("invalid pending setup")
     return {**request, "token": data["token"], "created": data["created"]}

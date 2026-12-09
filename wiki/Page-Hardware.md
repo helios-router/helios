@@ -90,7 +90,7 @@ A new access point starts with one trunk uplink port carrying all networks. Swit
 
 ## Aethon & Wi-Fi authorization
 
-For access points running [Aethon](https://github.com/helios-router/aethon) (alpha; ASUS with Asuswrt-Merlin 388 in AP mode), HeliOS can read the AP's radios, Wi-Fi networks, connected devices and VLANs. **Set up** gives you one command to run on the AP over SSH; paste the fingerprint it prints and choose **Finish pairing**. HeliOS only reads from the AP. See [Access points and Aethon](Access-Points-and-Aethon) for the full walkthrough and troubleshooting.
+For access points running [Aethon](https://github.com/helios-router/aethon) (alpha; ASUS with Asuswrt-Merlin 388 in AP mode), HeliOS can read the AP's radios, Wi-Fi networks, connected devices and VLANs. **Set up** gives you one command to run on the AP over SSH (it works out the AP's processor and tools itself); paste the fingerprint it prints and choose **Finish pairing**. HeliOS only reads from the AP. See [Access points and Aethon](Access-Points-and-Aethon) for the full walkthrough and troubleshooting.
 
 ## UPS
 

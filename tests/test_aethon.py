@@ -161,19 +161,18 @@ class SimulatedAP(unittest.TestCase):
 
 
 class SetupCommand(unittest.TestCase):
-    request = {"address": "10.99.0.20", "port": 9443, "arch": "aarch64-unknown-linux-musl"}
+    request = {"address": "10.99.0.20", "port": 9443}
+    names = ["aarch64-unknown-linux-musl", "armv7-unknown-linux-musleabihf",
+             "armv7-unknown-linux-musleabi", "x86_64-unknown-linux-musl"]
 
-    def test_release_pins(self):
+    def test_release_pin(self):
         self.assertRegex(aethon.RELEASE, r"^v\d+\.\d+\.\d+(-[a-z]+\.\d+)?$")
-        for arch, digest in aethon.RELEASE_ASSETS.items():
-            self.assertRegex(arch, r"^[a-z0-9_]+-unknown-linux-musl[a-z]*$")
-            self.assertRegex(digest, "^[0-9a-f]{64}$", arch)
+        self.assertRegex(aethon.RELEASE_SHA256SUMS, "^[0-9a-f]{64}$")
 
     def test_request_validation(self):
         self.assertEqual(aethon.setup_request(self.request), self.request)
-        for bad in [dict(self.request, arch="mips-unknown-linux-musl"), dict(self.request, port="9443"),
-                    dict(self.request, address="127.0.0.1"), dict(self.request, extra=1),
-                    {k: v for k, v in self.request.items() if k != "arch"}]:
+        for bad in [dict(self.request, port="9443"), dict(self.request, address="127.0.0.1"),
+                    dict(self.request, arch="aarch64-unknown-linux-musl"), {"address": "10.99.0.20"}]:
             with self.assertRaises(ValueError):
                 aethon.setup_request(bad)
         with self.assertRaises(ValueError):
@@ -181,58 +180,103 @@ class SetupCommand(unittest.TestCase):
         with self.assertRaises(ValueError):
             aethon.setup_command(self.request, "a" * 64, "10.99.0.1; reboot")
 
-    def test_command_verifies_binary_before_running_it(self):
-        """Run the generated line with stub curl/nvram and a stub release binary."""
+    def test_command_fits_busybox_line(self):
+        widest = aethon.setup_command({"address": "192.168.255.254", "port": 65535}, "a" * 64, "192.168.255.253")
+        self.assertLessEqual(len(widest), aethon.SETUP_COMMAND_LIMIT)
+        self.assertEqual(widest.count("'"), 2)
+        self.assertNotIn("\n", widest)
+
+    def test_command_detects_cpu_and_tools_and_verifies_before_running(self):
+        """Run the generated line against stub AP tools: uname, nvram, curl/wget,
+        sha256sum/openssl, and one stub binary per release asset."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            calls = root / "calls"
-            release = root / "release"
-            release.write_text(f"#!/bin/sh\necho \"$@\" >> {calls}\n")
-            stubs = root / "bin"
-            stubs.mkdir()
-            (stubs / "curl").write_text(f'#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp {release} "$2"\n')
-            (stubs / "nvram").write_text(f"#!/bin/sh\necho nvram \"$@\" >> {calls}\n")
-            for stub in stubs.iterdir():
-                stub.chmod(0o755)
-            env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}")
-            # Like Asuswrt-Merlin: busybox without sha256sum, plus openssl.
-            merlin = root / "merlin"
-            merlin.mkdir()
-            for tool in ("sh", "cp", "chmod", "rm", "openssl"):
-                (merlin / tool).symlink_to(shutil.which(tool))
-            bare = root / "bare"
-            bare.mkdir()
-            for tool in ("sh", "cp", "chmod", "rm"):
-                (bare / tool).symlink_to(shutil.which(tool))
+            calls, release = root / "calls", root / "release"
+            release.mkdir()
+            sums = []
+            for name in self.names:
+                binary = release / f"aethon-{name}"
+                binary.write_text(f"#!/bin/sh\necho {name} \"$@\" >> {calls}\n")
+                sums.append(f"{hashlib.sha256(binary.read_bytes()).hexdigest()}  aethon-{name}\n")
+            (release / "SHA256SUMS").write_text("".join(sums))
+            pin = hashlib.sha256((release / "SHA256SUMS").read_bytes()).hexdigest()
+
+            def tools(name, *links, **scripts):
+                folder = root / name
+                folder.mkdir()
+                for tool in links:
+                    (folder / tool).symlink_to(shutil.which(tool))
+                for tool, body in scripts.items():
+                    (folder / tool).write_text("#!/bin/sh\n" + body + "\n")
+                    (folder / tool).chmod(0o755)
+                return folder
+            # The AP: uname from $CPU, downloads served from `release`.
+            # curl and wget are both called as: TOOL FLAGS DESTINATION URL.
+            fetch = f'cp {release}/"${{3##*/}}" "$2"'
+            # grep answers /proc/cpuinfo and /proc/mounts from $FEATURES and $MOUNTS, with the script's own pattern.
+            grep = shutil.which("grep")
+            ap = tools("ap", "sh", "cp", "chmod", "rm",
+                       grep=f'case "$*" in *cpuinfo*) echo "Features : $FEATURES" | {grep} "$1" "$2"; exit;; '
+                            f'*mounts*) echo "$MOUNTS" | {grep} "$1" "$2"; exit;; esac; exec {grep} "$@"',
+                       uname='echo "$CPU"', curl=fetch,
+                       nvram=f'echo nvram "$@" >> {calls}')
+            wget_only = tools("wget", wget=fetch)
+            sha = tools("sha", "sha256sum")
+            openssl = tools("openssl", "openssl")
             verifier = "c" * 64
-            digest = hashlib.sha256(release.read_bytes()).hexdigest()
-            with patch.dict(aethon.RELEASE_ASSETS, {self.request["arch"]: digest}):
-                command = aethon.setup_command(self.request, verifier, "10.99.0.1")
-            self.assertEqual(command.count("'"), 2)
-            result = subprocess.run(["sh", "-c", command[len("sh -c '"):-1]], env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            expected = ["nvram set jffs2_scripts=1", "nvram commit",
-                        f"setup --verifier {verifier} --replace --start --boot /jffs/aethon 10.99.0.1 10.99.0.20:9443"]
-            self.assertEqual(calls.read_text().splitlines(), expected)
-            calls.unlink()
-            for path, works in ((merlin, True), (bare, False)):
-                result = subprocess.run(["/bin/sh", "-c", command[len("sh -c '"):-1]], env=dict(env, PATH=f"{stubs}:{path}"),
-                                        capture_output=True, text=True)
-                if works:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(calls.read_text().splitlines(), expected)
+            setup = f"setup --verifier {verifier} --replace --start --boot /jffs/aethon 10.99.0.1 10.99.0.20:9443"
+
+            def run(cpu="aarch64", jffs="/dev/mtdblock9 /jffs jffs2 rw,noatime 0 0", path=(), sums_pin=pin, drop_curl=False, features="fp asimd"):
+                if calls.exists():
                     calls.unlink()
-                else:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("needs sha256sum or openssl", result.stderr)
-                    self.assertFalse(calls.exists())
-            # A binary that doesn't match the pinned hash is never run.
-            with patch.dict(aethon.RELEASE_ASSETS, {self.request["arch"]: "0" * 64}):
-                command = aethon.setup_command(self.request, verifier, "10.99.0.1")
-            result = subprocess.run(["sh", "-c", command[len("sh -c '"):-1]], env=env, capture_output=True, text=True)
+                with patch.object(aethon, "RELEASE_SHA256SUMS", sums_pin):
+                    command = aethon.setup_command(self.request, verifier, "10.99.0.1")
+                folders = [str(p) for p in path] + [str(ap)]
+                if drop_curl:
+                    (ap / "curl").rename(root / "curl")
+                try:
+                    command = command.replace("https://github.com/helios-router/aethon/releases/download/" + aethon.RELEASE, "release")
+                    result = subprocess.run(["/bin/sh", "-c", command[len("sh -c '"):-1]], capture_output=True, text=True,
+                                            env={"PATH": ":".join(folders), "CPU": cpu, "MOUNTS": "rootfs / rootfs rw 0 0\n" + jffs, "FEATURES": features})
+                finally:
+                    if drop_curl:
+                        (root / "curl").rename(ap / "curl")
+                return result, calls.read_text().splitlines() if calls.exists() else []
+
+            nvram = ["nvram set jffs2_scripts=1", "nvram commit"]
+            # CPU detection, with sha256sum or (as on Merlin) only openssl.
+            # 32-bit ARM: hard-float only with VFPv3 or later (Northstar Cortex-A9s have none).
+            for cpu, features, path, binary in [
+                    ("aarch64", "fp asimd", [sha], "aarch64-unknown-linux-musl"),
+                    ("x86_64", "", [openssl], "x86_64-unknown-linux-musl"),
+                    ("armv7l", "half thumb fastmult edsp tls", [openssl], "armv7-unknown-linux-musleabi"),
+                    ("armv7l", "half thumb fastmult vfp edsp tls", [openssl], "armv7-unknown-linux-musleabi"),
+                    ("armv7l", "half thumb fastmult vfp edsp neon vfpv3 tls vfpd32", [openssl], "armv7-unknown-linux-musleabihf"),
+                    ("armv7l", "half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt", [sha], "armv7-unknown-linux-musleabihf")]:
+                result, ran = run(cpu, path=path, features=features)
+                self.assertEqual(result.returncode, 0, (cpu, result.stderr))
+                self.assertEqual(ran, nvram + [f"{binary} {setup}"], cpu)
+                self.assertIn(f"aethon: aethon-{binary} ok", result.stdout)
+            # wget when there is no curl.
+            result, ran = run(path=[sha, wget_only], drop_curl=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(ran[-1], f"aarch64-unknown-linux-musl {setup}")
+            # Refusals: nothing installed, nothing run, nvram untouched.
+            for kwargs, message in [(dict(cpu="mips"), "no build for mips"),
+                                    (dict(jffs="tmpfs /tmp tmpfs rw 0 0", path=[sha]), "/jffs is not mounted"),
+                                    (dict(jffs="/dev/sda1 /jffs2 ext4 rw 0 0", path=[sha]), "/jffs is not mounted"),
+                                    (dict(path=[]), "openssl"),
+                                    (dict(path=[sha], sums_pin="0" * 64), "bad SHA256SUMS")]:
+                result, ran = run(**kwargs)
+                self.assertNotEqual(result.returncode, 0, kwargs)
+                self.assertIn(message, result.stderr, kwargs)
+                self.assertEqual(ran, [], kwargs)
+            # A binary that doesn't match SHA256SUMS is never run.
+            (release / "aethon-aarch64-unknown-linux-musl").write_text("#!/bin/sh\necho tampered >> " + str(calls) + "\n")
+            result, ran = run(path=[sha])
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("nothing was installed", result.stderr)
-            self.assertFalse(calls.exists())
+            self.assertIn("bad aethon-aarch64-unknown-linux-musl", result.stderr)
+            self.assertEqual(ran, [])
 
     def test_prepare_keeps_token_and_pairs_by_fingerprint(self):
         with tempfile.TemporaryDirectory() as tmp:

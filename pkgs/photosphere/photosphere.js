@@ -1903,22 +1903,20 @@ function viewHardware(root) {
             .then(() => { close(); toast("Paired " + d.label); load(); }).catch(e => hwShowErr(err, e)); } }, "Finish pairing"),
         h("button", { class: "btn btn-link", onclick: () => { close(); load(); } }, "Close")] });
     };
-    // Step 1: where Aethon will listen and which binary the AP needs.
+    // Step 1: where Aethon will listen. The command works out the AP's CPU and tools itself.
     const aethonSetUp = d => {
       const err = hwErr(), pend = ((hw.aethon || {})[d.id] || {}).pending || {};
       const address = h("input", { type: "text", class: "mono", value: pend.address || "", placeholder: "e.g. 10.30.0.5", autocomplete: "off" });
       const port = h("input", { type: "number", min: 1, max: 65535, value: String(pend.port || 9443) });
-      const arch = h("select", {}, ...AETHON_CPUS.map(([value, label]) => h("option", { value, selected: value === (pend.arch || AETHON_CPUS[0][0]) }, label)));
       modal({ title: "Set up " + d.label, body: [
         h("p", {}, "HeliOS gives you one command to run on the access point. It installs Aethon, which lets HeliOS see the AP's radios, Wi-Fi networks, connected devices and VLANs."),
         h("p", { class: "muted small" }, "Aethon is in alpha. It supports ASUS access points running Asuswrt-Merlin 388 in AP mode. HeliOS only reads from the AP; it doesn't change its settings. ", guide("Guide")),
         err,
         field("Access point's IPv4 address", address, "Its fixed address on one of your networks, ideally the management network."),
-        field("Port", port, "Keep 9443 unless something else on the AP uses it. ASUS uses 8443 for its own web page."),
-        field("Processor", arch, "The RT-AX88U and most current ASUS models are 64-bit ARM.")],
+        field("Port", port, "Keep 9443 unless something else on the AP uses it. ASUS uses 8443 for its own web page.")],
       foot: close => [
         h("button", { class: "btn btn-primary", onclick: () => { err.hidden = true;
-          apiInput(JSON.stringify({ address: address.value.trim(), port: Number(port.value), arch: arch.value }), "aethon", "prepare", d.id)
+          apiInput(JSON.stringify({ address: address.value.trim(), port: Number(port.value) }), "aethon", "prepare", d.id)
             .then(r => { close(); finish(d, r); }).catch(e => hwShowErr(err, e)); } }, "Get command"),
         h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
     };
@@ -3378,12 +3376,6 @@ function gateStep(done, title, ...body) {
 
 const GATE_GUIDE = "https://github.com/helios-router/helios/wiki/Passkey-Sign-In";
 const AETHON_GUIDE = "https://github.com/helios-router/helios/wiki/Access-Points-and-Aethon";
-// Aethon release binaries offered by the AP setup command (pkgs/aethon.py RELEASE_ASSETS).
-const AETHON_CPUS = [
-  ["aarch64-unknown-linux-musl", "64-bit ARM (RT-AX88U and most current ASUS models)"],
-  ["armv7-unknown-linux-musleabihf", "32-bit ARMv7 with hardware floating point"],
-  ["armv7-unknown-linux-musleabi", "32-bit ARMv7, soft-float"],
-  ["x86_64-unknown-linux-musl", "x86-64"]];
 const guideLink = text => h("a", { href: GATE_GUIDE, target: "_blank", rel: "noopener noreferrer" }, text);
 
 function passkeyCard(g, reload, user) {

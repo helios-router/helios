@@ -33,8 +33,9 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Added
 - Hardware: **Set up** for Aethon access points. Photosphere gives one command to
-  run on the AP over SSH; it downloads the pinned Aethon release, verifies its
-  SHA-256, installs and starts Aethon (port 9443 by default, since ASUS uses 8443)
+  run on the AP over SSH; it detects the AP's processor and tools (curl or wget,
+  sha256sum or openssl), downloads the matching build of the pinned Aethon
+  release, verifies its SHA-256, installs and starts Aethon (port 9443 by default, since ASUS uses 8443)
   and makes it start at boot. Paste the fingerprint it prints to finish pairing.
   HeliOS creates and keeps the access token; the AP stores only its verifier.
   Pairing errors now say what went wrong (unreachable, wrong fingerprint, old token).
