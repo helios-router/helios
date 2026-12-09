@@ -7662,7 +7662,11 @@ def cmd_radius_revoke(a):
         fail("invalid certificate identity")
     with Lock():
         require_idle_apply()
-        if a.identity not in CFG.get("radius", {}).get("grants", {}):
+        radius = CFG.get("radius", {})
+        # An enrolled identity whose grant was removed must stay revocable, or
+        # re-adding the grant later would revive its old certificate.
+        enrolled = read_json(os.path.join(DATA_DIR, "radius", "enrolled.json"), {})
+        if a.identity not in radius.get("grants", {}) and not (isinstance(enrolled, dict) and a.identity in enrolled):
             fail("unknown certificate identity")
         path = os.path.join(DATA_DIR, "radius", "revoked.json")
         revoked = read_json(path)
@@ -7670,9 +7674,12 @@ def cmd_radius_revoke(a):
             fail("invalid revocation list; refusing to replace it")
         # Stop first: a failure to publish or start leaves authentication down,
         # never silently using the old grant. Existing associations need reauth.
-        run(["systemctl", "stop", "helios-radius"], check=True)
+        # With RADIUS disabled the unit does not exist; revocation must still persist.
+        enabled = bool(radius.get("enabled"))
+        if enabled:
+            run(["systemctl", "stop", "helios-radius"], check=True)
         aethon.private_write(path, sorted(set(revoked + [a.identity])))
-        if CFG.get("radius", {}).get("enabled"):
+        if enabled:
             run(["systemctl", "start", "helios-radius"], check=True)
     out({"ok": True})
 

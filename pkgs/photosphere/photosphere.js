@@ -1863,7 +1863,7 @@ function viewHardware(root) {
         ) : h("p", { class: "muted small" }, "Topology discovery unavailable on this agent.")
       ], foot: close => [
         h("button", { class: "btn btn-primary", disabled: !selectors.length, onclick: () => {
-          const ssids = desired.filter(x => !names.includes(x.ssid)).concat(selectors.filter(x => x.select.value).map(x => ({ssid: x.name, network: x.select.value})));
+          const ssids = desired.filter(x => !names.includes(x.ssid)).concat(selectors.filter(x => x.select.value).map(x => ({...(desired.find(y => y.ssid === x.name) || {}), ssid: x.name, network: x.select.value})));
           api("hardware-set", JSON.stringify({...d, ssids})).then(() => { close(); return hwSaved("Desired SSID mappings saved (AP unchanged)", load); }).catch(e => hwShowErr(err, e));
         } }, "Save desired mappings"),
         h("button", { class: "btn btn-secondary", onclick: close }, "Close")

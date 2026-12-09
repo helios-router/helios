@@ -199,6 +199,30 @@ class Enrollment(unittest.TestCase):
             self.assertEqual(json.loads((directory / "revoked.json").read_text()), ["device-one"])
             self.assertNotEqual(ctl("radius-enroll", "device-one", cert).returncode, 0)
 
+    def test_revocation_when_disabled_or_grant_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / "radius"
+            directory.mkdir(mode=0o700)
+            (directory / "enrolled.json").write_text(json.dumps({"old-phone": "0a", "laptop": "0b"}))
+            (directory / "revoked.json").write_text("[]")
+            config = root / "config.json"
+            # RADIUS disabled: helios-radius does not exist, so any systemctl call fails.
+            config.write_text(json.dumps({"radius": {"enabled": False, "grants": {"laptop": {}}}}))
+            systemctl = root / "systemctl"
+            systemctl.write_text("#!/bin/sh\nexit 5\n")
+            systemctl.chmod(0o700)
+            env = dict(os.environ, HELIOS_CONFIG=str(config), HELIOS_DATA_DIR=tmp,
+                       PATH=tmp + ":" + os.environ["PATH"])
+            def revoke(identity):
+                return subprocess.run([sys.executable, str(ROOT / "pkgs/helios-ctl.py"), "radius-revoke", identity],
+                                      env=env, text=True, capture_output=True)
+            for identity in ("laptop", "old-phone"):
+                result = revoke(identity)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(json.loads((directory / "revoked.json").read_text()), ["laptop", "old-phone"])
+            self.assertNotEqual(revoke("never-enrolled").returncode, 0)
+
 
 class Authorization(unittest.TestCase):
     def test_runtime_snapshot_and_revocation(self):

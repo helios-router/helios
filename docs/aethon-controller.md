@@ -170,17 +170,17 @@ and is not an authorization grant. Keep all HTTP writes disabled until the
 agent's typed plan/stage/confirm, local approvals, mTLS, rollback and hardware
 qualification are available.
 
-## Physical qualification update
+## Physical qualification
 
-Owner confirmed original AX88U Merlin 388.13 in AP mode: eth0 independently
-proven; VLAN 50 DHCP, bidirectional ARP, gateway and IPv6 RA/ND; VLAN 40
-DHCP, gateway and basic Family isolation; detached rollback survived SSH
-logout. YazFi conflict detection covers stale DHCP, addresses, iptables and
-all ebtables tables. The switch carries native Family and tagged IoT/Strict
-over one cable. RippsJail is a manually configured runtime-only mapping;
-persistent reconciliation and fail-closed wireless restart behavior remain
-unqualified. No switch MAC-based VLAN classification is supported. These
-site-specific observations do not hardcode VLAN IDs into HeliOS.
+Qualified on an original RT-AX88U, Merlin 388.13, in AP mode: the eth0 uplink
+independently identified; tagged data VLANs with DHCP, gateway, bidirectional
+ARP and IPv6 RA/ND; basic isolation of the native network; detached rollback
+survived SSH logout. YazFi conflict detection covers stale DHCP, addresses,
+iptables and all ebtables tables. The switch carries the native network and
+tagged data VLANs over one cable. Manually configured runtime-only SSID
+mappings work, but persistent reconciliation and fail-closed wireless restart
+behavior remain unqualified. No switch MAC-based VLAN classification is
+supported. These observations do not hardcode VLAN IDs into HeliOS.
 The API remains GET-only, including on qualified hardware.
 
 ## Local testing
@@ -196,22 +196,16 @@ The unit suite exercises real OpenSSL certificate registration and revocation,
 policy restriction, network changes and removal, expanded client and topology
 observations, old-agent compatibility and malformed observations,
 private file modes, a simulated HTTPS AP with good and bad credentials/pins,
-and the absence of write endpoints. The NixOS VM suite is intended to run
+and the absence of write endpoints. The NixOS VM suite runs
 the real FreeRADIUS service with two certificate identities, an unknown
 identity, revocation, a simulated TLS AP and a NAS sending client-supplied
 VLAN attributes. The VM test is wired into CI. This is not a test of Broadcom
 forwarding or radio isolation. Before production, run the VM suite and qualify
 the exact hardware in a maintenance window.
 
-Current environment limitation: Nix and FreeRADIUS are unavailable locally,
-and the sandbox refuses socket creation. Pure/mocked tests and Python/JS
-syntax checks can run, but real TLS sockets, the existing socket-based
-regression suite and VM integration cannot be validated here. Do not deploy
-the experimental service until those tests pass.
-
 ## Repeatable offline verification
 
-From a checkout of the feature branch, without sudo:
+From a HeliOS checkout, without sudo:
 
 ```sh
 tests/verify-aethon.sh
