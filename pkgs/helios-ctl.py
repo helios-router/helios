@@ -8266,6 +8266,25 @@ def _read_small(path):
         return ""
 
 
+def _vulnix_load(path, rc):
+    """(findings data, None) or (None, why the scan couldn't run). Never parses an empty report."""
+    if rc is not None and rc not in (0, 2):
+        return None, f"vulnix exited with status {rc}"
+    try:
+        raw = _read_service_file(path, 64 << 20)     # vulnix's JSON: a few MB at most
+    except OSError as e:
+        return None, f"no report ({e.strerror or e})"
+    if not raw.strip():
+        return None, "vulnix wrote an empty report"
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None, "vulnix's report isn't valid JSON"
+    if not isinstance(data, (list, dict)):
+        return None, "vulnix's report isn't a list of findings"
+    return data, None
+
+
 def cmd_vulnix_report(a):
     rc = None
     if getattr(a, "rc_file", None):
@@ -8274,20 +8293,10 @@ def cmd_vulnix_report(a):
         except ValueError:
             rc = None
     err = _read_small(a.stderr_file) if getattr(a, "stderr_file", None) else ""
-    if rc is not None and rc not in (0, 2):
-        _vulnix_failed(rc, err, f"vulnix exited with status {rc}")
-    try:
-        raw = _read_service_file(a.file, 64 << 20)     # vulnix's JSON: a few MB at most
-    except OSError as e:
-        _vulnix_failed(rc, err, f"no report ({e.strerror or e})")
-    if not raw.strip():
-        _vulnix_failed(rc, err, "vulnix wrote an empty report")
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        _vulnix_failed(rc, err, "vulnix's report isn't valid JSON")
-    if not isinstance(data, (list, dict)):
-        _vulnix_failed(rc, err, "vulnix's report isn't a list of findings")
+    data, problem = _vulnix_load(a.file, rc)
+    if problem:
+        _vulnix_failed(rc, err, problem)       # records it and exits
+        return
     found = []
     for e in _vulnix_entries(data):
         scores = e.get("cvssv3_basescore") if isinstance(e.get("cvssv3_basescore"), dict) else {}
