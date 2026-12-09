@@ -76,7 +76,12 @@ def setup_command(request, verifier, controller):
     script = "; ".join([
         "set -eu", "umask 077", "f=/tmp/aethon.$$", 'trap "rm -f $f" 0', f"u={url}",
         'curl -fsSL "$u" -o "$f" || wget -q -O "$f" "$u"',
-        f'printf "%s  %s\\n" {RELEASE_ASSETS[arch]} "$f" | sha256sum -c - >/dev/null',
+        # Asuswrt-Merlin's busybox has no sha256sum; its openssl does the same job.
+        'if command -v sha256sum >/dev/null; then h=$(sha256sum "$f"); '
+        'elif command -v openssl >/dev/null; then h=$(openssl dgst -sha256 -r "$f"); '
+        'else echo "aethon: needs sha256sum or openssl to verify the download" >&2; exit 1; fi',
+        f'[ "${{h%% *}}" = {RELEASE_ASSETS[arch]} ] || '
+        '{ echo "aethon: download does not match the pinned SHA-256; nothing was installed" >&2; exit 1; }',
         'chmod 700 "$f"',
         "nvram set jffs2_scripts=1", "nvram commit",
         f'"$f" setup --verifier {verifier} --replace --start --boot {SETUP_DIRECTORY} '

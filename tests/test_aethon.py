@@ -4,6 +4,7 @@ import http.server
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import ssl
 import subprocess
@@ -194,6 +195,15 @@ class SetupCommand(unittest.TestCase):
             for stub in stubs.iterdir():
                 stub.chmod(0o755)
             env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}")
+            # Like Asuswrt-Merlin: busybox without sha256sum, plus openssl.
+            merlin = root / "merlin"
+            merlin.mkdir()
+            for tool in ("sh", "cp", "chmod", "rm", "openssl"):
+                (merlin / tool).symlink_to(shutil.which(tool))
+            bare = root / "bare"
+            bare.mkdir()
+            for tool in ("sh", "cp", "chmod", "rm"):
+                (bare / tool).symlink_to(shutil.which(tool))
             verifier = "c" * 64
             digest = hashlib.sha256(release.read_bytes()).hexdigest()
             with patch.dict(aethon.RELEASE_ASSETS, {self.request["arch"]: digest}):
@@ -201,15 +211,27 @@ class SetupCommand(unittest.TestCase):
             self.assertEqual(command.count("'"), 2)
             result = subprocess.run(["sh", "-c", command[len("sh -c '"):-1]], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(calls.read_text().splitlines(), [
-                "nvram set jffs2_scripts=1", "nvram commit",
-                f"setup --verifier {verifier} --replace --start --boot /jffs/aethon 10.99.0.1 10.99.0.20:9443"])
-            # A binary that doesn't match the pinned hash is never run.
+            expected = ["nvram set jffs2_scripts=1", "nvram commit",
+                        f"setup --verifier {verifier} --replace --start --boot /jffs/aethon 10.99.0.1 10.99.0.20:9443"]
+            self.assertEqual(calls.read_text().splitlines(), expected)
             calls.unlink()
+            for path, works in ((merlin, True), (bare, False)):
+                result = subprocess.run(["/bin/sh", "-c", command[len("sh -c '"):-1]], env=dict(env, PATH=f"{stubs}:{path}"),
+                                        capture_output=True, text=True)
+                if works:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(calls.read_text().splitlines(), expected)
+                    calls.unlink()
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("needs sha256sum or openssl", result.stderr)
+                    self.assertFalse(calls.exists())
+            # A binary that doesn't match the pinned hash is never run.
             with patch.dict(aethon.RELEASE_ASSETS, {self.request["arch"]: "0" * 64}):
                 command = aethon.setup_command(self.request, verifier, "10.99.0.1")
             result = subprocess.run(["sh", "-c", command[len("sh -c '"):-1]], env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("nothing was installed", result.stderr)
             self.assertFalse(calls.exists())
 
     def test_prepare_keeps_token_and_pairs_by_fingerprint(self):

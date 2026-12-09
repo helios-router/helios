@@ -43,7 +43,8 @@ To actually move a Wi-Fi network onto a VLAN on the AP, follow Aethon's [AX88U q
 | *AP must have an address on an applied LAN network* | The address must be on one of your HeliOS networks (and not the router's own `.1`). Apply pending network changes first. |
 | `cannot listen on …: Address already in use` on the AP | Another service uses that port. Choose **Set up again** with a different port (9443 is the default; 8443 is ASUS's web page). |
 | `cannot listen on …: Cannot assign requested address` | The address you entered isn't the AP's own. Check it on the AP with `ip -4 addr`. |
-| `sha256sum: WARNING: … did NOT match` | The download was corrupted or altered, so nothing was installed. Run the command again; if it keeps failing, report it. |
+| `aethon: download does not match the pinned SHA-256` | The download was corrupted or altered, so nothing was installed. Run the command again; if it keeps failing, report it. |
+| `aethon: needs sha256sum or openssl` | The AP has neither tool to check the download, so nothing was installed. Asuswrt-Merlin includes `openssl`; check the firmware. |
 | *Can't reach Aethon at …* | The command didn't finish, Aethon isn't running, or the address or port is wrong. On the AP, `grep aethon /tmp/syslog.log` shows its log. |
 | *The certificate at … doesn't match the fingerprint* | Copy the fingerprint again from the AP's output, all 64 characters. |
 | *Aethon at … rejected the token* | The AP is running an older setup. Choose **Set up again** and run the new command. |
