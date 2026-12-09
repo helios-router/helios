@@ -12,6 +12,24 @@ track `main` through the flake, and the commit hash is the version.
   `ProtectSystem=strict` so `vulnix --system` can query the Nix store, and
   treat `vulnix` exit code 1 as a failure instead of running `vulnix-report`
   on an empty report.
+- The weekly **vulnerability scan never ran** on routers with the default hardening:
+  the Nix daemon only accepts `@wheel` (`allowed-users`) and refused the scan's
+  dynamic user. The scan now runs as its own system user `helios-vulnix`, allowed to
+  talk to the daemon (never a trusted user), with the same sandbox and its own home
+  and cache. A failed NVD download is retried twice. A scan that still can't run is
+  reported as "vulnerability scan couldn't run: <reason>" (one notification, and on
+  Photosphere → Hardware with the last successful scan), instead of a parse error.
+- Log AI's **daily summary said "act now" for routine noise** (a failed HeliOS scan and
+  phones knocking on port 80). Code now enforces the evidence rule: every finding must
+  cite the inputs (pattern, fact or unit failure) and quote what they say, and
+  security claims need an input that supports them; other findings are left out (and
+  counted). The verdict is clamped to what the day's signals allow: "act now" needs an
+  admin-port trap from outside the admin networks, a severe pattern sent to Flare, an
+  internet outage over 15 minutes, a router service failing repeatedly, disk/memory/
+  hardware errors or many sign-in failures. HeliOS's own tooling failing is "worth a
+  look" at most and reads "HeliOS's <tool> failed: <reason>". Firewall sources are
+  labelled by network and device name ("family: unnamed (10.30.0.24)"), and web
+  knocks from your own networks are marked as internal.
 
 ### Added
 - Hardware: **Set up** for Aethon access points. Photosphere gives one command to

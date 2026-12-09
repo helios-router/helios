@@ -18,6 +18,10 @@
 #  - Own-domain certificate: the DNS token is kept encrypted; a token Caddy's
 #    plugin refuses puts the router's own certificate back (Caddy stays up);
 #    without internet, Let's Encrypt fails and the router's own certificate serves.
+#  - Vulnerability scan: the real helios-vulnix unit (its own user, the sandbox)
+#    can ask the Nix daemon about the system with Airlock's allowed-users
+#    (@wheel) in place and produces a valid report; a user the daemon refuses
+#    gets "couldn't run: the Nix daemon refused..." instead of a parse error.
 { self }:
 
 let
@@ -61,6 +65,17 @@ in
       helios.gate.domain = "helios.example.test";     # own-domain certificate (no internet here: the fallback)
       # Client configs need a host to point at (the WAN address would do, with a warning)
       helios.heliosphere.publicHost = "vpn.example.test";
+      # vulnix needs the internet for the NVD feed. The stand-in asks the Nix daemon the
+      # same question vulnix asks first (and fails the same way when refused), then
+      # reports one made-up finding. Everything else is the real unit.
+      helios.vulnixScanner = toString (pkgs.writeShellScript "vulnix-stand-in" ''
+        set -euo pipefail
+        drv=$(${config.nix.package}/bin/nix-store -qd /nix/var/nix/gcroots/current-system)
+        n=$(${config.nix.package}/bin/nix-store -qR /nix/var/nix/gcroots/current-system | wc -l)
+        echo "stand-in: $drv, $n paths" >&2
+        echo '[{"name":"stand-in-1.0","pname":"stand-in","version":"1.0","affected_by":["CVE-2000-0001"],"cvssv3_basescore":{"CVE-2000-0001":5.0}}]'
+        exit 2
+      '');
       helios.state = lib.mkOverride 40 (lib.recursiveUpdate
         (builtins.fromJSON (builtins.readFile ../../templates/state.json))
         {
@@ -445,6 +460,39 @@ in
         issuer = router.succeed("echo | openssl s_client -connect 127.0.0.1:9090 -servername helios.example.test 2>/dev/null | openssl x509 -noout -issuer")
         assert "Caddy Local Authority" in issuer, issuer
         assert "helios.example.test" in router.succeed("getent hosts helios.example.test"), "the router doesn't answer its own domain"
+
+    with subtest("Vulnerability scan: runs as its own user under allowed-users = @wheel"):
+        conf = router.succeed("cat /etc/nix/nix.conf")
+        assert any(l.split("=")[0].strip() == "allowed-users" and "@wheel" in l and "helios-vulnix" in l
+                   for l in conf.splitlines()), conf
+        assert not any(l.split("=")[0].strip() == "trusted-users" and "helios-vulnix" in l for l in conf.splitlines()), conf
+        router.succeed("systemctl start helios-vulnix.service")
+        summary = json.loads(router.succeed("cat /var/lib/helios/vulnix-summary.json"))
+        assert summary.get("ok") is True and summary["total"] == 1, summary
+        assert summary["top"][0]["cve"] == "CVE-2000-0001", summary
+        assert "stand-in:" in router.succeed("cat /var/lib/helios-vulnix/stderr.log")
+        assert router.succeed("stat -c %U /var/lib/helios-vulnix/report.json").strip() == "helios-vulnix"
+
+    with subtest("Vulnerability scan: a user the Nix daemon refuses gets a clear error"):
+        # The bug from 2026-12-07: a DynamicUser outside allowed-users
+        router.succeed(
+            "mkdir -p /run/systemd/system/helios-vulnix.service.d",
+            "printf '[Service]\\nDynamicUser=yes\\nUser=vulnix-refused\\nGroup=vulnix-refused\\n'"
+            " > /run/systemd/system/helios-vulnix.service.d/refused.conf",
+            "systemctl daemon-reload",
+        )
+        router.fail("systemctl start helios-vulnix.service")
+        summary = json.loads(router.succeed("cat /var/lib/helios/vulnix-summary.json"))
+        print(summary)
+        assert summary.get("ok") is False, summary
+        assert "Nix daemon refused" in summary["reason"], summary
+        assert "Expecting value" not in json.dumps(summary), summary
+        assert summary["lastScan"]["total"] == 1, summary
+        router.succeed(
+            "rm -r /run/systemd/system/helios-vulnix.service.d",
+            "systemctl daemon-reload",
+            "systemctl reset-failed helios-vulnix.service",
+        )
 
     with subtest("helios-ctl: an account outside wheel changes nothing, whatever it runs"):
         # helios-ctl is on everyone's PATH and has no caller check of its own: what
