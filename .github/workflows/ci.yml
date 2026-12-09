@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [router and sign-in, offline install]
+        suite: [router and sign-in, offline install, Aethon]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -57,6 +57,9 @@ jobs:
       - uses: ./.github/actions/nix-build-cache
       - run: nix build .#vmTests.router .#vmTests.hardening .#vmTests.passkey .#vmTests.admin-session --print-build-logs --no-link
         if: matrix.suite == 'router and sign-in'
+      - name: Aethon and FreeRADIUS in isolated VMs
+        if: matrix.suite == 'Aethon'
+        run: nix build .#vmTests.aethon --print-build-logs --no-link
       - name: Offline install (helios-install in a VM with no network)
         if: matrix.suite == 'offline install'
         run: nix build --impure .#vmTests.offline-install --print-build-logs --no-link
@@ -102,6 +105,8 @@ jobs:
         with: { python-version: "3.13" }
       - run: pip install --require-hashes -r tests/ci/requirements.txt
       - run: python tests/test_helios_ctl.py
+      - run: python tests/test_aethon.py
+      - run: python tests/test_aethon_invariants.py
       # Heliopause's conntrack ordering against the real kernel, in throwaway namespaces
       - run: sudo apt-get install -y --no-install-recommends nftables
       - run: sudo HELIOS_NETNS_REQUIRE_FORWARD=1 "$(command -v python)" -I tests/netns/conntrack.py

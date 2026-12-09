@@ -2,6 +2,7 @@
 { self, pkgs, installerArgs }:
 {
   router = pkgs.testers.runNixOSTest (import ./router.nix { inherit self; });
+  aethon = pkgs.testers.runNixOSTest (import ./aethon.nix { inherit self; });
   hardening = pkgs.testers.runNixOSTest (import ./hardening.nix { inherit self; });
   passkey = pkgs.testers.runNixOSTest (import ./passkey.nix { inherit self; });
   killswitch = pkgs.testers.runNixOSTest (import ./killswitch.nix { inherit self; });

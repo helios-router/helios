@@ -21,6 +21,7 @@ let
     export PATH=${runtimePath}:$PATH
     ${lib.optionalString (cfg.internal.on "printing") "export CUPS_SERVER=/run/cups/cups.sock"}
     export HELIOS_SELF=/run/current-system/sw/bin/helios-ctl
+    export PYTHONPATH=${pkgs.writeTextDir "aethon.py" (builtins.readFile ../pkgs/aethon.py)}
     # Admin account: checks the current password against its shadow hash
     export HELIOS_LIBCRYPT=${lib.getLib pkgs.libxcrypt}/lib/libcrypt.so.2
     exec ${pkgs.python3.withPackages (ps: [ ps.bcrypt ])}/bin/python3 ${../pkgs/helios-ctl.py} "$@"

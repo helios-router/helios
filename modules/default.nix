@@ -19,6 +19,7 @@
     ./heliosphere.nix    # filtered family exit (optional)
     ./solar-wind.nix     # push notifications (ntfy)
     ./photosphere.nix    # Cockpit pages + helios-ctl + timers
+    ./radius.nix         # Optional EAP-TLS service
     ./voyager.nix        # Voyager: QoS and UPnP
     ./hubble.nix         # Hubble: watchdog and traffic stats
     ./pioneer.nix        # Pioneer: print server (optional)

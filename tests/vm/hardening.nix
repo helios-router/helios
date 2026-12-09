@@ -41,6 +41,9 @@ in
       # A local account outside wheel, to show helios-ctl does nothing privileged for it
       users.users.guest = { isNormalUser = true; };
       helios.logwatch.enable = lib.mkOverride 40 true;
+      # This test asserts delivery, not quiet-hour policy (covered by unit tests).
+      # Pin the test-only clock override so CI at night cannot hold the digest.
+      systemd.services.helios-logwatch-digest.environment.HELIOS_LW_HOUR = "12";
       # No internet here: helios-ai-model downloads a stand-in for the default preset
       # (same file name) from a local server, checked against its own sha256
       helios.logwatch.fetch = {

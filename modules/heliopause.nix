@@ -246,7 +246,10 @@ let
   quarantineIn = lib.concatMap (n: inp [ n ] "meta l4proto { tcp, udp } th dport 53" "unnamed device: DNS"
     ++ lib.optionals (tierNetworks ? ${n}) (inp [ n ] (tierMatch n) "unnamed device: tier DNS")
     ++ inp [ n ] "udp dport { 67, 123, 547 }" "unnamed device: DHCP, NTP") qNets;
-  inputRules = inp [ "wan" ] "udp dport 546" "DHCPv6-PD"
+  radiusRules = lib.optionals cfg.radius.enable (lib.concatMap (address:
+    inp [ cfg.radius.managementNetwork ] "ip saddr ${address} ip daddr ${I.gw cfg.radius.managementNetwork} udp dport 1812" "RADIUS AP")
+    (builtins.attrNames cfg.radius.clients));
+  inputRules = radiusRules ++ inp [ "wan" ] "udp dport 546" "DHCPv6-PD"
     ++ inp adminIfs "" "admin"
     ++ inp (plainDns ++ lib.optional hs "ve-heliosphere") "meta l4proto { tcp, udp } th dport 53" "DNS"
     ++ lib.concatMap (n: inp [ n ] (tierMatch n) "tier DNS") (builtins.attrNames tierNetworks)
@@ -366,6 +369,10 @@ in
           ct direction original ct mark set ${revoked}
           iifname "wan" icmp type echo-request limit rate over 10/second drop
           meta l4proto { icmp, ipv6-icmp } ct mark set ${icmpTag} accept
+          ${lib.optionalString cfg.radius.enable ''
+            ${render radiusRules}
+            udp dport { 1812, 1813 } drop
+          ''}
           ${unknown "jump quarantine_in   # not named yet"}
           ${lines (map (on nonAdmin) trapRules)}
           ${on nonAdmin "tcp dport { ${trapPorts} } drop"}

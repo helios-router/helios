@@ -124,7 +124,7 @@ async function checkPasskeyName(page) {
 async function checkAdminTailscale(page, size) {
   await page.goto(url + "#remote");
   await page.getByRole("heading", { name: "Heliosphere Tailscale", exact: true }).waitFor();
-  await page.getByText("100.101.12.8", { exact: true }).waitFor();
+  await page.getByText("100.64.0.8", { exact: true }).waitFor();
   const mode = page.locator("#category-mode");
   const sections = page.getByRole("navigation", { name: "Remote access sections" });
   await mode.getByRole("button", { name: "Basic", exact: true }).click();
@@ -133,7 +133,7 @@ async function checkAdminTailscale(page, size) {
   await page.getByRole("button", { name: "Show advanced settings", exact: true }).click();
   await sections.getByRole("link", { name: "Admin Tailscale" }).waitFor();
   const admin = page.locator("#view section").filter({ has: page.getByRole("heading", { name: "Admin Tailscale", exact: true }) });
-  await admin.getByText("100.101.12.7", { exact: true }).waitFor();
+  await admin.getByText("100.64.0.7", { exact: true }).waitFor();
   await admin.getByText("6 of 9 online", { exact: true }).waitFor();
   await admin.getByRole("button", { name: "Log in with a new key", exact: true }).click();
   await admin.getByText("tag:helios", { exact: true }).waitFor();
@@ -141,7 +141,7 @@ async function checkAdminTailscale(page, size) {
   if (size === "phone") {
     await page.locator('#bottom-tabs a[data-tab="more"]').click();
     await page.getByRole("link", { name: "Admin Tailscale", exact: true }).click();
-    await admin.getByText("100.101.12.7", { exact: true }).waitFor();
+    await admin.getByText("100.64.0.7", { exact: true }).waitFor();
   }
 
   // Heliosphere's service switch must not remove navigation to the router's connection.
@@ -153,7 +153,7 @@ async function checkAdminTailscale(page, size) {
     throw new Error("Remote access is hidden when only Admin Tailscale is enabled");
   await page.goto(url + "#remote");
   await sections.getByRole("link", { name: "Admin Tailscale" }).click();
-  await admin.getByText("100.101.12.7", { exact: true }).waitFor();
+  await admin.getByText("100.64.0.7", { exact: true }).waitFor();
 }
 
 // HeliOS updates (System → Updates, no Advanced mode needed): check → read the
@@ -496,30 +496,44 @@ async function checkNotifyHistory(page) {
 }
 
 // Devices: the maker from the MAC (offline OUI table), private Wi-Fi addresses, search, and a name hint
+async function checkAethon(page) {
+  await page.goto(url + "#devices");
+  const advanced = page.locator('#category-mode button[data-mode="advanced"]');
+  if (await advanced.getAttribute("aria-pressed") !== "true") await advanced.click();
+  await page.evaluate(() => window.__solMock.aethonFixture());
+  await page.goto(url + "#hardware");
+  const card = page.locator("#view section").filter({has: page.getByRole("heading", {name: "Aethon & Wi-Fi authorization", exact: true})});
+  await card.getByRole("button", {name: "Survey", exact: true}).click();
+  const dialog = page.getByRole("dialog", {name: "Demo Aethon — Aethon inventory"});
+  await dialog.getByText("Topology matches (not dataplane verified)").waitFor();
+  await dialog.getByText(/Transaction status, rollback countdown/).waitFor();
+  await dialog.getByRole("button", {name: "Close", exact: true}).click();
+}
+
 async function checkDeviceMakers(page) {   // and their IPv4 + IPv6 addresses
   await page.goto(url + "#overview");
   await page.goto(url + "#devices");
   const row = text => page.getByRole("row").filter({ hasText: text });
-  await row("Galaxy-Tab-A8").getByText("Samsung Electronics Co.,Ltd", { exact: true }).waitFor();
-  await row("da:3f:91:5c:08:7e").getByText("Private Wi-Fi address", { exact: true }).waitFor();
-  const amazon = row("44:65:0d:3a:9e:51");
+  await row("Demo-Tablet").getByText("Samsung Electronics Co.,Ltd", { exact: true }).waitFor();
+  await row("02:de:00:00:00:14").getByText("Private Wi-Fi address", { exact: true }).waitFor();
+  const amazon = row("02:de:00:00:00:13");
   await amazon.locator(".unnamed").getByText("Amazon Technologies Inc.", { exact: true }).waitFor();   // no hostname: named by maker
   const search = page.getByPlaceholder(/Search name, IP, MAC, maker/);
   await search.fill("espressif");
-  await row("ESP_4A21F0").waitFor();
-  await row("Galaxy-Tab-A8").waitFor({ state: "hidden" });
+  await row("DEMO_SENSOR_01").waitFor();
+  await row("Demo-Tablet").waitFor({ state: "hidden" });
   await search.fill("private wi-fi");
-  await row("da:3f:91:5c:08:7e").waitFor();
-  await row("ESP_4A21F0").waitFor({ state: "hidden" });
+  await row("02:de:00:00:00:14").waitFor();
+  await row("DEMO_SENSOR_01").waitFor({ state: "hidden" });
   // IPv4 and IPv6 side by side: two IPv6 lines, the rest folded; IPv6 is searchable
   await search.fill("");
-  const europaAddr = row("68:ec:c5:31:aa:02");
-  await europaAddr.getByText("10.30.0.21", { exact: true }).waitFor();
-  await europaAddr.getByText("2001:db8:30::5c1e:2a7f:91b4:3d02", { exact: true }).waitFor();
+  const europaAddr = row("02:de:00:00:00:06");
+  await europaAddr.getByText("10.201.0.21", { exact: true }).waitFor();
+  await europaAddr.getByText("2001:db8:30::123", { exact: true }).waitFor();
   await europaAddr.getByText("+1 more IPv6", { exact: true }).waitFor();
-  await search.fill("fe80::2e4d");
-  await row("Galaxy-Tab-A8").getByText("10.30.0.117", { exact: true }).waitFor();
-  await row("ESP_4A21F0").waitFor({ state: "hidden" });
+  await search.fill("fe80::101");
+  await row("Demo-Tablet").getByText("10.201.0.117", { exact: true }).waitFor();
+  await row("DEMO_SENSOR_01").waitFor({ state: "hidden" });
   await search.fill("");
   await amazon.getByRole("button", { name: "Name it", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Name this device" });
@@ -527,8 +541,8 @@ async function checkDeviceMakers(page) {   // and their IPv4 + IPv6 addresses
   await dialog.getByRole("button", { name: "amazon", exact: true }).click();
   if (await dialog.getByLabel("Name").inputValue() !== "amazon") throw new Error("the maker name hint didn't fill the name");
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await row("Galaxy-Tab-A8").getByRole("button", { name: "Name it", exact: true }).click();
-  await dialog.getByRole("button", { name: "galaxy-tab-a8", exact: true }).waitFor();                // hostname beats maker
+  await row("Demo-Tablet").getByRole("button", { name: "Name it", exact: true }).click();
+  await dialog.getByRole("button", { name: "demo-tablet", exact: true }).waitFor();                // hostname beats maker
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 }
 
@@ -557,8 +571,8 @@ async function checkFirewall(page, size) {
   await familyDevice.waitFor();
   await managementDevice.waitFor({ state: "hidden" });
   await navigate("networks");
-  const managementNetwork = page.getByRole("row").filter({ hasText: "10.99.0.0/24" });
-  await page.getByRole("row").filter({ hasText: "10.30.0.0/24" }).waitFor();
+  const managementNetwork = page.getByRole("row").filter({ hasText: "10.204.0.0/24" });
+  await page.getByRole("row").filter({ hasText: "10.201.0.0/24" }).waitFor();
   await managementNetwork.waitFor({ state: "hidden" });
   await toggleMode();
   await managementNetwork.getByRole("button", { name: "Edit", exact: true }).click();
@@ -673,7 +687,7 @@ async function checkFirewall(page, size) {
   await button("Add port forward").click();
   const forwardEditor = page.getByRole("dialog", { name: "New port forward" });
   await forwardEditor.getByLabel("Name", { exact: true }).fill("Browser test forward");
-  await forwardEditor.getByLabel("Device", { exact: true }).selectOption("ac:f1:08:7b:3e:55");
+  await forwardEditor.getByLabel("Device", { exact: true }).selectOption("02:de:00:00:00:0a");
   await forwardEditor.getByLabel("Device port", { exact: true }).fill("7451");
   await forwardEditor.getByLabel("Public port (optional)", { exact: true }).fill("3074");
   await button("Save port forward").click();
@@ -729,8 +743,8 @@ async function checkFirewall(page, size) {
   await button("Delete address VPN endpoints").click();
   await button("Delete address object").click();
   await objectCard.getByText("VPN endpoints", { exact: true }).waitFor({ state: "detached" });
-  await page.getByLabel("From", { exact: true }).selectOption("device:ac:f1:08:7b:3e:55");
-  await page.getByLabel("To", { exact: true }).selectOption("device:11:22:33:44:55:66");
+  await page.getByLabel("From", { exact: true }).selectOption("device:02:de:00:00:00:0a");
+  await page.getByLabel("To", { exact: true }).selectOption("device:02:de:00:00:00:01");
   await page.locator(".firewall-preview").getByText(/can open connections to titan/).waitFor();
   await button("Block").click();
   await page.locator(".firewall-preview").getByText(/can't open connections to titan/).waitFor();
@@ -739,7 +753,7 @@ async function checkFirewall(page, size) {
   await page.getByText(/A destination device or group block requires IPv4-only networks/).waitFor();
   await page.getByLabel("To", { exact: true }).selectOption("router:");
   await page.locator(".firewall-preview").getByText(/can't open connections to Router/).waitFor();
-  await page.getByLabel("To", { exact: true }).selectOption("device:11:22:33:44:55:66");
+  await page.getByLabel("To", { exact: true }).selectOption("device:02:de:00:00:00:01");
   await button("Allow").click();
   await button("+ Add an app or port").click();
   const serviceDialog = page.getByRole("dialog", { name: "New app or port" });
@@ -969,7 +983,7 @@ async function run(engine, size) {
       const tiers = page.locator("section").filter({ has: page.getByRole("heading", { name: "DNS Profiles", exact: true }) });
       const row = tiers.getByRole("row").filter({ has: page.getByRole("cell", { name: "Default", exact: true }) });
       const link = row.getByRole("link", { name: /Open AdGuard/ });
-      if (await link.count() !== 1 || await link.getAttribute("href") !== "http://10.20.0.1:3000/") {
+      if (await link.count() !== 1 || await link.getAttribute("href") !== "http://10.200.0.1:3000/") {
         fail("DNS & filtering: Default does not link to the shared AdGuard dashboard");
       }
     }
@@ -1006,6 +1020,7 @@ async function run(engine, size) {
   await checkPrinting(page).catch(error => fail(`printing: ${error.message}`));
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
   await checkDeviceMakers(page).catch(error => fail(`device makers: ${error.message}`));
+  await checkAethon(page).catch(error => fail(`Aethon survey: ${error.message}`));
   try {
     // Overview warns about failing AdGuard upstreams, and only then
     const overview = async () => { await page.goto(url + "#devices"); await page.goto(url + "#overview"); await page.locator(".tiles .tile").first().waitFor(); };
