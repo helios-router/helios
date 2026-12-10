@@ -1479,7 +1479,7 @@ class HeliosCtl(unittest.TestCase):
 
         actual = [{"Names": ["helios-adguardhome"], "Image": "localhost/helios-adguard:1", "State": "running"},
                   {"Names": ["helios-llama"], "Image": "ghcr.io/ggml-org/llama.cpp:test", "State": "running"},
-                  {"Names": ["helios-ntfy"], "Image": "docker.io/binwiederhier/ntfy:test", "State": "running"},
+                  {"Names": ["helios-ntfy"], "Image": "localhost/helios-ntfy:test", "State": "running"},
                   {"Names": ["helios-unmanaged"], "Image": "unmanaged:1", "State": "running"}]
         usage = [{"name": "helios-adguardhome", "cpu_percent": "1%", "mem_usage": "8MB"}]
         with mock.patch.dict(ctl["cmd_podman"].__globals__, {
