@@ -101,6 +101,11 @@ track `main` through the flake, and the commit hash is the version.
   encrypted. The shipped presets and the default are unchanged.
 
 ### Changed
+- Notifications (ntfy) now run from an image built from nixpkgs instead of the pinned
+  official Docker Hub image, so ntfy updates with the weekly `flake.lock` bump instead of
+  waiting for a hand-edited digest. HeliOS uses the newer of stable and unstable
+  nixpkgs' `ntfy-sh`, and never older than 2.38.3, the version routers already run.
+  Settings, users, tokens and message history in `/var/lib/ntfy-sh` are kept.
 - Demo credentials and network identifiers use explicitly synthetic placeholders.
 - Log AI: llama.cpp pinned to release v1.1.1 (`pkgs/llama-cpp.json`, with the
   architectures it knows; `tests/update-llama-cpp.sh` bumps it), for newer model
