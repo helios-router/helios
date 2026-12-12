@@ -3987,6 +3987,17 @@ class LogwatchScript(unittest.TestCase):
         hits = {r[0]: r for r in (l.split("\t") for l in read_file(os.path.join(self.tmp, "mute-hits.tsv")).splitlines())}
         self.assertEqual(hits["avahi"][2], "3")
 
+    def test_blank_lines_of_a_multiline_message_make_no_pattern(self):
+        # jq -r prints a message's newlines as they are: its blank lines used to become one
+        # empty pattern (hash da39a3ee5e6b4b0d, sha1 of nothing) in seen.tsv and the day table
+        self.run_logwatch(journal("first problem\n\n  \nsecond problem\n", unit="foo.service"))
+        empty = "da39a3ee5e6b4b0d"
+        self.assertNotIn(empty, {r[1] for r in self.seen() if len(r) > 1})
+        days = os.path.join(self.tmp, "days")
+        rows = [l.split("\t") for f in os.listdir(days) for l in read_file(os.path.join(days, f)).splitlines()]
+        self.assertNotIn(empty, {r[0] for r in rows})
+        self.assertTrue(any(r[-1] == "foo.service: first problem" for r in rows), rows)
+
     def test_user_mute_to_aurora_and_a_disabled_default(self):
         fan = journal("fan2 speed very low", unit="kernel")
         avahi = json.dumps({"_SYSTEMD_UNIT": "avahi-daemon.service", "PRIORITY": "4", "MESSAGE": "Invalid response packet."})

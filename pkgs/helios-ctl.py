@@ -4232,12 +4232,13 @@ LW_SECURITY_RE = re.compile(r"(?i)heliopause-trap:|sshd|failed password|authenti
 
 def lw_skip_row(r, mutes=()):
     """Rows the summary leaves out: muted ones (you already judged them: by the state the
-    check recorded, or by today's mutes, for a pattern first seen before its mute existed)
-    and Log AI's own."""
+    check recorded, or by today's mutes, for a pattern first seen before its mute existed),
+    Log AI's own, and empty ones (blank lines from multi-line messages, before logwatch.sh
+    dropped them)."""
     unit, sep, message = r["pattern"].partition(": ")
     if not sep:
         unit, message = "", r["pattern"]
-    return r["state"] in ("muted", "newx") or bool(LW_SELF_UNITS.fullmatch(unit)) \
+    return r["state"] in ("muted", "newx") or not r["pattern"].strip() or bool(LW_SELF_UNITS.fullmatch(unit)) \
         or any(lw_mute_matches(m, unit, message) for m in mutes)
 
 

@@ -74,6 +74,7 @@ norm() { sed -E 's/0x[0-9a-fA-F]+/#/g; s/[0-9]+/#/g'; }
 patterns() {  # $1=lines $2=tag -> "tag\tcount\thash\tpattern"
   [[ -z "$1" ]] && return 0
   norm <<<"$1" | sort | uniq -c | sort -rn | while read -r c pat; do
+    [[ -n "$pat" ]] || continue
     printf '%s\t%s\t%s\t%s\n' "$2" "$c" "$(printf '%s' "$pat" | sha1sum | cut -c1-16)" "$pat"
   done
 }
@@ -98,7 +99,9 @@ trap 'day_update || echo "Couldn'"'"'t update the day table" >&2' EXIT
 
 # Parse the warning-and-worse entries from stdin: "unit: message". The filter drops
 # lines whose own level tag says info or lower (see logwatch-filter.jq).
-raw="$(jq -r -f "$LOGWATCH_FILTER" | tr '\t\r' '  ' || true)"
+# A message with newlines comes out as several lines: blank ones are dropped here, or they
+# would all count as one empty pattern
+raw="$(jq -r -f "$LOGWATCH_FILTER" | tr '\t\r' '  ' | sed '/^[[:space:]]*$/d' || true)"
 all_raw="$raw"
 [[ -z "$raw" ]] && { record quiet; exit 0; }
 

@@ -8,6 +8,13 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Fixed
+- Log AI no longer reports two harmless lines as warnings: ntfy's periodic "Server stats"
+  line (its counters are named `*_failure`, and Podman files it as an error) and AdGuard
+  Home dropping a malformed DNS packet from a device ("buffer size too small"). Both are
+  default mutes you can switch off under System → Mutes.
+- Log AI's daily summary could list a warning with no text (and a large count): the
+  blank lines inside multi-line log messages were counted as one empty pattern. They're
+  now dropped before Log AI looks at the lines.
 - `helios-vulnix.service`: allow access to `/nix/var/nix/daemon-socket` under
   `ProtectSystem=strict` so `vulnix --system` can query the Nix store, and
   treat `vulnix` exit code 1 as a failure instead of running `vulnix-report`

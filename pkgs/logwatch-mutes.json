@@ -76,6 +76,11 @@
     { "id": "cups-page-log", "unit": "cups\\.service", "message": " total # - #[.]#[.]#[.]# ", "action": "ignore",
       "reason": "Normal CUPS page_log entry for a completed print job." },
     { "id": "cups-bidi-debug", "unit": "cups\\.service", "message": "src = bidiCommon\\.c, line = #, err = #", "action": "ignore",
-      "reason": "Normal Canon/bidi print driver debug output." }
+      "reason": "Normal Canon/bidi print driver debug output." },
+    { "id": "ntfy-server-stats", "unit": "ntfy-sh\\.service", "message": "INFO Server stats \\(", "action": "ignore",
+      "reason": "ntfy's periodic server statistics: Podman files a container's stderr as errors, and its counters are named *_failure." },
+    { "id": "adguard-udp-short", "unit": "adguardhome(-[A-Za-z#_.-]+)?(\\.service)?",
+      "message": "dnsproxy: unpacking udp packet err=\"dns: buffer size too small\"", "action": "ignore",
+      "reason": "A device sent AdGuard Home a malformed or cut-off DNS packet; it's dropped, the device's doing, not the router's." }
   ]
 }
