@@ -8,6 +8,11 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Fixed
+- Log AI no longer lists routine print-server lines as new warnings: CUPS's HTTP access
+  log (print jobs, the admin page, adding a printer), a browser refusing the CUPS page's
+  self-signed certificate, CUPS looking for colord (which the print server doesn't run),
+  and its notice that PPD printer drivers are deprecated. Failed sign-ins to the CUPS
+  admin page still show up. All are default mutes under System → Mutes.
 - Log AI no longer reports two harmless lines as warnings: ntfy's periodic "Server stats"
   line (its counters are named `*_failure`, and Podman files it as an error) and AdGuard
   Home dropping a malformed DNS packet from a device ("buffer size too small"). Both are
