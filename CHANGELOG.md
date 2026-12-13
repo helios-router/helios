@@ -16,6 +16,9 @@ track `main` through the flake, and the commit hash is the version.
   choice. Firewall rules aren't sortable: their order is the order they're checked in.
 
 ### Fixed
+- On a phone, the Hardware page was wider than the screen, cutting off text and the
+  Set up buttons. Cards now fit the screen and wide tables scroll inside them; this also
+  fixes the same overflow on the Services page.
 - Log AI no longer reports two harmless lines as warnings: ntfy's periodic "Server stats"
   line (its counters are named `*_failure`, and Podman files it as an error) and AdGuard
   Home dropping a malformed DNS packet from a device ("buffer size too small"). Both are

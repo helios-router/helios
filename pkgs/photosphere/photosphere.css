@@ -95,7 +95,7 @@ h3 { font-size: 14px; font-weight: 600; }
 :root.dark .tab-badge { color: #0b0b0b; }
 
 /* ----------------------------------------------------------------- cards */
-.grid { display: grid; gap: 16px; align-content: start; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
 .g-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .g-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .g-main { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
@@ -162,6 +162,7 @@ th.actions, td.actions { padding-left: 20px; }
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); }
 .list li:last-child { border-bottom: 0; }
+.list li > .btn { flex: none; }
 .list .lhs { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .name-cell { display: flex; flex-direction: column; min-width: 0; }
 .name-cell .primary { font-weight: 600; display: flex; gap: 8px; align-items: center; }
