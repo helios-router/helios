@@ -212,10 +212,11 @@ in
     '';
   };
 
-  # Printer discovery and casting across networks with "mdns" access. Reflecting
+  # Printer discovery and casting across networks with "mdns" access (all off when
+  # state.json "mdnsReflection" is off: Firewall → App discovery). Reflecting
   # mDNS into a network leaks LAN names there. An empty allowInterfaces would mean
   # "every interface", so fall back to lo when no network opts in.
-  services.avahi = let m = I.where (a: a.mdns); in {
+  services.avahi = let m = I.mdnsNetworks; in {
     enable = true;
     reflector = lib.length m > 1;
     allowInterfaces = if m == [ ] then [ "lo" ] else m;

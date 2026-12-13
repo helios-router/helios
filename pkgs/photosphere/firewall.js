@@ -5,9 +5,10 @@ let firewallDemo = false;
 const firewallDeviceLink = mac => `#firewall/device/${encodeURIComponent(mac)}`;
 const portForwardDeviceLink = mac => `#firewall/forwarding/${encodeURIComponent(mac)}`;
 const firewallSections = {
-  rules: "Rules", forwarding: "UPnP & Port Forwarding",
+  rules: "Rules", forwarding: "UPnP & Port Forwarding", discovery: "App discovery",
 };
-const firewallSectionAvailable = id => firewallPolicy || id !== "rules";
+// Rules and App discovery need the rule engine; the relay only follows the rules
+const firewallSectionAvailable = id => firewallPolicy || id === "forwarding";
 function currentFirewallSection() {
   const route = location.hash.split("/")[1];
   return Object.hasOwn(firewallSections, route) && firewallSectionAvailable(route) ? route : firewallPolicy ? "rules" : "forwarding";
@@ -32,6 +33,8 @@ function viewFirewall(root) {
     viewUpnp(automatic, advanced, reloadForwards);
     return;
   }
+
+  if (section === "discovery") { viewDiscovery(host); return; }
 
   const policy = h("div", { class: "grid firewall-policy" }, h("div", { class: "loading" }, "Loading firewall policy…"));
   if (firewallDemo) host.append(h("div", { class: "alert alert-warn small" }, "Demo policy · Changes apply to sample data."));
@@ -621,33 +624,102 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
   }
 
   function ruleTable() {
-    let dragged;
+    // `index`: where the rule goes in the list without it (so "before rule X" is X's index there)
     const move = async (id, index, focusId) => {
       const ids = data.rules.map(rule => rule.id);
       const from = ids.indexOf(id);
-      if (from < 0 || from === index) return;
+      if (from < 0 || from === index || index < 0 || index >= ids.length) return;
       ids.splice(from, 1);
       ids.splice(index, 0, id);
       await action("reorder-rules", { ids }, "Rule order staged");
       if (focusId) document.getElementById(focusId)?.focus();
     };
+    const body = h("tbody", {});
+    // Pointer dragging (mouse, touch, pen) by the grip: the row follows the pointer, a line
+    // shows where it lands, and the page scrolls near the top and bottom edges.
+    let drag = null;
+    const visibleRows = () => [...body.querySelectorAll("tr[data-rule]")];
+    const clearMarks = () => visibleRows().forEach(row => row.classList.remove("drop-before", "drop-after"));
+    const slotAt = y => {
+      const others = visibleRows().filter(row => row !== drag.row);
+      const slot = others.findIndex(row => { const box = row.getBoundingClientRect(); return y < box.top + box.height / 2; });
+      return { others, slot: slot < 0 ? others.length : slot };
+    };
+    const mark = () => {
+      clearMarks();
+      const { others, slot } = slotAt(drag.y);
+      if (slot < others.length) others[slot].classList.add("drop-before");
+      else if (others.length) others[others.length - 1].classList.add("drop-after");
+    };
+    const follow = () => {
+      if (!drag) return;
+      const edge = 64, height = window.innerHeight;
+      const step = drag.y < edge ? -Math.ceil((edge - drag.y) / 4) : drag.y > height - edge ? Math.ceil((drag.y - height + edge) / 4) : 0;
+      if (step) window.scrollBy(0, step);
+      drag.row.style.transform = `translateY(${drag.y - drag.startY + window.scrollY - drag.startScroll}px)`;
+      mark();
+      drag.frame = requestAnimationFrame(follow);
+    };
+    const endDrag = (commit) => {
+      if (!drag) return;
+      const { row, id, frame, grip } = drag;
+      cancelAnimationFrame(frame);
+      const { others, slot } = slotAt(drag.y);
+      drag = null;
+      row.classList.remove("dragging");
+      row.style.transform = "";
+      clearMarks();
+      document.removeEventListener("keydown", escape, true);
+      if (!commit) return;
+      const without = data.rules.map(rule => rule.id).filter(key => key !== id);
+      const index = slot < others.length ? without.indexOf(others[slot].dataset.rule)
+        : others.length ? without.indexOf(others[others.length - 1].dataset.rule) + 1 : 0;
+      move(id, index, grip.id);
+    };
+    const escape = event => { if (event.key === "Escape") { event.preventDefault(); endDrag(false); } };
+    const startDrag = (event, rule) => {
+      if (drag || (event.pointerType === "mouse" && event.button !== 0)) return;
+      event.preventDefault();
+      const grip = event.currentTarget;
+      const row = grip.closest("tr");
+      try { grip.setPointerCapture(event.pointerId); } catch { /* not a live pointer: moves still reach the grip */ }
+      drag = { id: rule.id, row, grip, startY: event.clientY, y: event.clientY, startScroll: window.scrollY };
+      row.classList.add("dragging");
+      document.addEventListener("keydown", escape, true);
+      drag.frame = requestAnimationFrame(follow);
+    };
+    const gripEvents = rule => ({
+      onpointerdown: event => startDrag(event, rule),
+      onpointermove: event => { if (drag) { event.preventDefault(); drag.y = event.clientY; } },
+      onpointerup: () => endDrag(true),
+      onpointercancel: () => endDrag(false),
+      onlostpointercapture: () => endDrag(true),
+    });
     const rows = data.rules.map((rule, index) => {
       if (!matchesFocus(rule)) return null;
       const name = rule.name;
-      const up = `firewall-${rule.id}-up`, down = `firewall-${rule.id}-down`;
+      const up = `firewall-${rule.id}-up`, down = `firewall-${rule.id}-down`, grip = `firewall-${rule.id}-grip`;
       const moveButton = (label, delta, id, disabled, nextDisabled) => firewallButton(delta < 0 ? "↑" : "↓",
         () => move(rule.id, index + delta, nextDisabled ? (delta < 0 ? down : up) : id),
         { id, disabled, "aria-label": `Move ${name} ${label}`, title: `Move ${label}` });
+      const position = h("input", { type: "number", class: "firewall-position", min: 1, max: data.rules.length, value: index + 1,
+        inputmode: "numeric", "aria-label": `Position of ${name} (1 to ${data.rules.length})`, title: "Move to position…",
+        onkeydown: event => { if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); } },
+        onchange: event => {
+          const wanted = Math.round(Number(event.currentTarget.value));
+          if (!Number.isFinite(wanted) || wanted < 1 || wanted > data.rules.length) { event.currentTarget.value = index + 1; return; }
+          move(rule.id, wanted - 1, `firewall-${rule.id}-position`);
+        } });
+      position.id = `firewall-${rule.id}-position`;
       const pending = rulePending(rule, index), isNew = !data.appliedRules.some(r => r.id === rule.id);
-      return h("tr", { class: pending ? "pending-row" : null,
-        ondragover: event => { if (dragged) event.preventDefault(); },
-        ondrop: event => { if (dragged) { event.preventDefault(); move(dragged, index); } },
-      },
-        h("td", { class: "rule-order" }, focus ? index + 1 : [h("span", { class: "firewall-drag", draggable: true, title: "Drag to reorder",
-          ondragstart: event => { dragged = rule.id; event.dataTransfer.setData("text/plain", rule.id); },
-          ondragend: () => { dragged = null; } }, index + 1),
+      return h("tr", { class: pending ? "pending-row" : null, "data-rule": rule.id },
+        h("td", { class: "rule-order" }, h("div", { class: "firewall-order" },
+          h("button", { type: "button", id: grip, class: "firewall-grip", title: "Drag to reorder",
+            "aria-label": `Drag ${name} to reorder (or use the position box and arrows)`, ...gripEvents(rule) },
+            h("span", { "aria-hidden": "true" }, "⠿")),
+          position),
           h("div", { class: "firewall-reorder" }, moveButton("up", -1, up, index === 0, index === 1),
-            moveButton("down", 1, down, index === data.rules.length - 1, index === data.rules.length - 2))]),
+            moveButton("down", 1, down, index === data.rules.length - 1, index === data.rules.length - 2))),
         h("td", { "data-label": "On" }, h("input", { type: "checkbox", checked: rule.enabled, "aria-label": `Enable ${name}`,
           onchange: async event => {
             const input = event.currentTarget;
@@ -671,13 +743,13 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
           }, { "aria-label": `Delete ${name}` }))));
     }).filter(Boolean);
     return card("Rules", firewallButton("New rule", () => editRule(), { class: "btn btn-primary btn-sm" }),
-      h("p", { class: "muted small" }, "First match wins, top to bottom."),
+      h("p", { class: "muted small" }, "First match wins, top to bottom. Drag a rule by its grip, or type its new position."),
       data.legacyMedia && !data.mediaMigrated ? h("div", { class: "card-actions" },
         firewallButton("Preview media migration", previewMigration)) : null,
       rows.length ? h("div", { class: "table-wrap" }, h("table", { class: "rules-table" },
         h("thead", {}, h("tr", {}, ["#", "On", "Name", "From", "To", "App or port", "Action", "Log", "Actions"].map(label => h("th", { scope: "col" }, label)))),
-        h("tbody", {}, rows, h("tr", { class: "rules-fallback" }, h("td", { colspan: 9, class: "muted small" },
-          "No rule matched: each network's access settings apply (Networks → Who can reach whom).")))))
+        (body.append(...rows, h("tr", { class: "rules-fallback" }, h("td", { colspan: 9, class: "muted small" },
+          "No rule matched: each network's access settings apply (Networks → Who can reach whom)."))), body)))
         : h("div", { class: "empty" }, "No firewall rules."));
   }
 
@@ -765,4 +837,181 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
     else root.replaceChildren(quickRule(), reachCards(), addressList());
   }
   draw();
+}
+
+/* Firewall → App discovery. Two ways apps find things on other networks:
+   - the discovery relay (pkgs/discovery_relay.py): it answers an app's "where is my server?"
+     broadcast for servers the rules above already let that device reach. Built-in apps come
+     from pkgs/discovery-relay.json; admins can add their own;
+   - mDNS reflection (avahi): printers, AirPlay, Chromecast, between the ticked networks. */
+const discoveryEmptyApp = () => ({ name: "", help: "", port: "", questions: [""], servers: [{ port: 8080, scheme: "http" }],
+  info: { path: "/", id: "Id", name: "Name" }, reply: { Address: "{url}", Id: "{id}", Name: "{name}" } });
+
+function viewDiscovery(root) {
+  root.replaceChildren(h("div", { class: "loading" }, "Loading app discovery…"));
+  let data;
+  const load = () => api("discovery-relay").then(result => { data = result; draw(); })
+    .catch(error => root.replaceChildren(h("div", { class: "alert alert-bad" }, error.message)));
+  const send = async (body, message) => {
+    data = await api("discovery-relay-set", JSON.stringify(body));
+    refreshPending();
+    toast(message);
+  };
+  const save = async (body, message) => {
+    try { await send(body, message); } catch (error) { toast(error.message, true); }
+    draw();
+  };
+  const sameSettings = (a, b) => a.enabled === b.enabled && (!a.enabled || firewallFingerprint(a.networks) === firewallFingerprint(b.networks));
+  const label = name => data.networks.find(n => n.name === name)?.label || name;
+  const who = a => a.clients === null
+    ? `everyone on ${label(a.network)}${a.except.length ? ` except ${a.except.length} blocked` : ""}`
+    : a.clientNames.join(", ");
+  const checkboxes = (legend, items) => h("fieldset", { class: "discovery-networks" }, h("legend", {}, legend), items);
+
+  function appCard(app) {
+    const found = data.announcements.filter(a => a.service === app.id);
+    const usable = new Set(found.map(a => a.network));
+    const pending = !sameSettings(app, app.applied);
+    const ports = app.servers.map(p => p.port).join(" or ");
+    const toggle = h("input", { type: "checkbox", checked: app.enabled, "aria-label": `Help apps find ${app.name}`,
+      onchange: event => {
+        const on = event.currentTarget.checked;
+        // Turning it on with nothing picked: start with the networks a rule already serves
+        const networks = on && !app.networks.length ? data.networks.map(n => n.name).filter(n => usable.has(n)) : app.networks;
+        if (on && !networks.length) {
+          event.currentTarget.checked = false;
+          toast(`Pick a network first. No firewall rule lets a device reach a ${app.name} server on another network yet.`, true);
+          return;
+        }
+        save({ service: app.id, enabled: on, networks }, `${app.name} discovery ${on ? "on" : "off"} · apply to activate`);
+      } });
+    const picker = checkboxes("Answer on these networks", data.networks.map(network => h("label", { class: "discovery-network" },
+      h("input", { type: "checkbox", checked: app.networks.includes(network.name),
+        "aria-label": `${app.name} on ${network.label}${usable.has(network.name) ? "" : " (no rule yet)"}`,
+        onchange: event => {
+          const networks = data.networks.map(n => n.name).filter(n => n === network.name
+            ? event.currentTarget.checked : app.networks.includes(n));
+          save({ service: app.id, enabled: app.enabled && networks.length > 0, networks },
+            app.enabled && !networks.length ? `${app.name} discovery off (no networks left)` : "Networks staged");
+        } }),
+      h("span", {}, network.label),
+      h("span", { class: "muted small" }, usable.has(network.name) ? "" : " · no rule yet"))));
+    const chosen = found.filter(a => app.networks.includes(a.network));
+    const preview = chosen.length
+      ? h("ul", { class: "list discovery-preview" }, chosen.map(a => h("li", {},
+          h("strong", {}, `${a.serverName || a.server}`), h("span", { class: "muted mono small" }, ` ${a.server}:${a.port}`),
+          h("div", { class: "small" }, `Told to ${who(a)}`),
+          h("div", { class: "muted small" }, `Because of rule “${a.rule}”`))))
+      : h("p", { class: "muted small" }, found.length
+          ? "Pick a network above to see what it would announce."
+          : `No firewall rule lets a device reach a ${app.name} server on another network. Add an Allow rule to the server (a device, group or single address) on TCP ${ports} first.`);
+    return h("section", { class: "card discovery-card" },
+      h("div", { class: "toolbar" },
+        h("label", { class: "switch" }, toggle, h("strong", {}, `Help apps find ${app.name}`)),
+        app.custom ? h("span", { class: "badge" }, "Custom") : null,
+        pending ? h("span", { class: "badge new" }, "Pending apply") : null,
+        h("span", { class: "spacer" }),
+        h("span", { class: "muted small mono" }, `UDP ${app.port}`),
+        app.custom ? h("div", { class: "firewall-row-actions" },
+          firewallButton("Edit", () => editApp(app), { "aria-label": `Edit ${app.name}` }),
+          firewallButton("Delete", async () => {
+            if (await confirmDialog(`Delete ${app.name}?`, "HeliOS stops answering for it when you apply.", "Delete app", true))
+              save({ operation: "delete-app", id: app.id }, "App removal staged");
+          }, { "aria-label": `Delete ${app.name}` })) : null),
+      h("div", { class: "card-body grid" },
+        app.help ? h("p", { class: "muted small" }, app.help) : null,
+        picker,
+        h("div", {}, h("h3", {}, app.enabled ? "What HeliOS announces" : "What HeliOS would announce"), preview)));
+  }
+
+  // The form for an admin's own app: the same fields as a built-in catalog entry
+  function editApp(app) {
+    const value = app || discoveryEmptyApp();
+    const input = (v, attrs = {}) => h("input", { type: "text", value: v ?? "", ...attrs });
+    const name = input(value.name, { maxlength: 60 });
+    const help = input(value.help, { maxlength: 200 });
+    const port = input(value.port, { inputmode: "numeric", class: "mono", placeholder: "e.g. 7359" });
+    const questions = h("textarea", { rows: 2, class: "mono", placeholder: "Who is MyServer?" });
+    questions.value = value.questions.join("\n");
+    const servers = input(value.servers.map(p => `${p.port} ${p.scheme}`).join(", "), { class: "mono", placeholder: "8096 http, 8920 https" });
+    const path = input(value.info.path, { class: "mono", placeholder: "/System/Info/Public" });
+    const idField = input(value.info.id, { class: "mono" });
+    const nameField = input(value.info.name, { class: "mono" });
+    const reply = h("textarea", { rows: 5, class: "mono" });
+    reply.value = JSON.stringify(value.reply, null, 2);
+    const error = h("div", { class: "alert alert-bad", role: "alert", hidden: true });
+    const parse = () => {
+      const list = servers.value.split(",").map(part => part.trim()).filter(Boolean).map(part => {
+        const [p, scheme = "http"] = part.split(/\s+/);
+        if (!/^\d+$/.test(p) || !["http", "https"].includes(scheme)) throw new Error("Server ports: like “8096 http, 8920 https”.");
+        return { port: Number(p), scheme };
+      });
+      let template;
+      try { template = JSON.parse(reply.value); } catch { throw new Error("Reply: enter a JSON object."); }
+      if (!template || typeof template !== "object" || Array.isArray(template)) throw new Error("Reply: enter a JSON object.");
+      if (!/^\d+$/.test(port.value.trim())) throw new Error("UDP port: a number.");
+      return { ...(app ? { id: app.id } : {}), name: name.value.trim(), help: help.value.trim(), port: Number(port.value.trim()),
+        questions: questions.value.split(/\r?\n/).filter(line => line !== ""), servers: list,
+        info: { ...(value.info.unless ? { unless: value.info.unless } : {}), path: path.value.trim(), id: idField.value.trim(), name: nameField.value.trim() },
+        reply: template };
+    };
+    modal({ title: app ? `Edit ${app.name}` : "New discovery app", wide: true,
+      body: h("div", { class: "grid" }, error,
+        h("p", { class: "muted small" }, "For an app that finds its server by broadcasting a fixed question on UDP and expects a JSON answer. ",
+          "HeliOS reads the server's ID and name from a JSON page on the server, and answers only devices a firewall rule lets reach that server on one of its ports."),
+        h("div", { class: "grid g-2" }, firewallField("Name", name), firewallField("Description (optional)", help)),
+        h("div", { class: "grid g-2" }, firewallField("UDP port the app asks on", port), firewallField("Server ports, in order", servers)),
+        firewallField("Questions (exactly as the app sends them, one per line)", questions),
+        h("div", { class: "grid g-2" }, firewallField("Info page on the server", path),
+          h("div", { class: "grid g-2" }, firewallField("Field with the server ID", idField), firewallField("Field with the server name", nameField))),
+        firewallField("Reply ({url}, {id} and {name} are filled in)", reply)),
+      foot: close => [firewallButton(app ? "Save app" : "Add app", async ev => {
+        const button = ev.currentTarget; button.disabled = true;
+        try {
+          await send({ operation: "save-app", app: parse() }, app ? "App staged" : "App added · turn it on and pick networks");
+          close(); draw();
+        } catch (e) { error.textContent = e.message; error.hidden = false; button.disabled = false; }
+      }, { class: "btn btn-primary" }), firewallButton("Cancel", close)] });
+    name.focus();
+  }
+
+  function mdnsCard() {
+    const m = data.mdns;
+    const pending = m.enabled !== m.applied || m.networks.some(n => n.on !== n.applied);
+    const ticked = m.networks.filter(n => n.on).map(n => n.name);
+    return h("section", { class: "card discovery-card" },
+      h("div", { class: "toolbar" },
+        h("label", { class: "switch" }, h("input", { type: "checkbox", checked: m.enabled, "aria-label": "mDNS reflection",
+          onchange: event => save({ operation: "mdns", enabled: event.currentTarget.checked },
+            `mDNS reflection ${event.currentTarget.checked ? "on" : "off"} · apply to activate`) }),
+          h("strong", {}, "mDNS reflection")),
+        h("span", { class: "badge" }, "Built in"),
+        pending ? h("span", { class: "badge new" }, "Pending apply") : null,
+        h("span", { class: "spacer" }),
+        h("span", { class: "muted small mono" }, "UDP 5353")),
+      h("div", { class: "card-body grid" },
+        h("p", { class: "muted small" }, "Printers, AirPlay, Chromecast and other devices that announce themselves with mDNS (Bonjour) can be found from every ticked network."),
+        checkboxes("Share between these networks", m.networks.map(network => h("label", { class: "discovery-network" },
+          h("input", { type: "checkbox", checked: network.on, "aria-label": `mDNS on ${network.label}`,
+            onchange: event => save({ operation: "mdns", enabled: m.enabled,
+              networks: event.currentTarget.checked ? [...ticked, network.name] : ticked.filter(n => n !== network.name) }, "mDNS networks staged") }),
+          h("span", {}, network.label)))),
+        !m.enabled ? h("p", { class: "small" }, "Off on every network. The ticks are kept for when you turn it back on.") : null,
+        h("p", { class: "muted small" }, "Unlike the apps above, this isn't limited by your rules: every device on a ticked network sees the names of the others, even where a rule doesn't let it connect. It doesn't open any ports. Turning it off also hides the router's shared printers from other networks. The same setting is each network's “mDNS” access under Networks.")));
+  }
+
+  function draw() {
+    root.replaceChildren(
+      h("div", { class: "alert alert-info small" },
+        "Some apps find their server by asking every device on the network. HeliOS keeps networks apart, so a TV on one never hears a server on another. ",
+        "Turn an app on and HeliOS answers for the servers your firewall rules already let that device reach. It never opens access by itself."),
+      ...data.services.map(appCard),
+      h("div", { class: "card-actions" }, firewallButton("Add custom app", () => editApp(), { class: "btn btn-secondary" })),
+      mdnsCard(),
+      card("What it doesn't do", null, h("ul", { class: "small" },
+        h("li", {}, "An app that saved an old server address keeps using it: remove the server in the app, then search again."),
+        h("li", {}, "SSDP and DLNA (Plex, Sonos, smart-TV remotes) aren't relayed between networks yet. Plex apps usually find servers through your Plex account instead."),
+        h("li", {}, "Rules to a whole network or “any” name no particular server, so nothing is announced for them."))));
+  }
+  load();
 }
