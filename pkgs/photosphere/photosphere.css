@@ -95,7 +95,7 @@ h3 { font-size: 14px; font-weight: 600; }
 :root.dark .tab-badge { color: #0b0b0b; }
 
 /* ----------------------------------------------------------------- cards */
-.grid { display: grid; gap: 16px; align-content: start; }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-content: start; }
 .g-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .g-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .g-main { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
