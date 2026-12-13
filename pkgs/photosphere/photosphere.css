@@ -145,6 +145,14 @@ td { padding: 9px 12px; border-bottom: 1px solid var(--line-soft); vertical-alig
 tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--card-2); }
 th.actions, td.actions { text-align: right; white-space: nowrap; }
+/* Sortable headers, and the drop-down that stands in for them on phones */
+.th-sort { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; text-transform: inherit; }
+.th-sort + .th-sort { margin-left: 10px; font-weight: 400; color: var(--text-2); }
+.th-sort:hover { text-decoration: underline; }
+.th-sort[data-dir=asc]::after { content: " ▲"; font-size: 9px; }
+.th-sort[data-dir=desc]::after { content: " ▼"; font-size: 9px; }
+.sort-select { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sort-select.phone-only { display: none; }
 th.actions, td.actions { padding-left: 20px; }
 .btn-pause, .btn-resume { min-width: 92px; justify-content: center; }
 .table-wrap { overflow-x: auto; }
@@ -493,6 +501,7 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 
 /* Devices on phones: each device is a card, its details labelled */
 @media (max-width: 700px) {
+  .sort-select.phone-only { display: inline-flex; }
   .devices-table thead { display: none; }
   .devices-table, .devices-table tbody { display: block; }
   .devices-table tr { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 4px 10px; padding: 12px 4px; border-bottom: 1px solid var(--line-soft); }

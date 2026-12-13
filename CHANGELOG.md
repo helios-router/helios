@@ -8,6 +8,12 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- Sort by column in Photosphere. On Devices, click a header (Device, Maker, Network,
+  Address, DNS Profile, Firewall groups, Seen) to sort, click again to reverse, and a
+  third time for the usual order; on a phone, use **Sort by** above the list. Addresses
+  sort by number, so `.9` comes before `.10`. The Mutes table, UPnP open ports and the
+  Hardware tab's "Found on your network" list sort too. Your browser remembers each
+  choice. Firewall rules aren't sortable: their order is the order they're checked in.
 - **Firewall → App discovery**: HeliOS can help apps find a server on another network.
   Turn on **Help apps find Jellyfin** (or **Emby**) and pick the networks to answer on. A
   Jellyfin app (Roku, Android TV, phones) searching from one of them then finds a server on

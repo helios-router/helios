@@ -45,7 +45,7 @@ Only when you came from a Mute button: each warning from that notification, what
 
 ### All mutes
 
-One table of every mute, yours first.
+One table of every mute, yours first. Click a column header to sort by it, again to reverse, and a third time to return to that order; your browser remembers it.
 
 | Column | Shows |
 | --- | --- |
