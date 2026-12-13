@@ -10,7 +10,7 @@
 #   local  — admin networks and Tailscale only
 #   proxy  — your reverse proxy elsewhere forwards to <router-tailscale-ip>:<port>
 #   funnel — Tailscale Funnel publishes it at https://<host>.<tailnet>.ts.net
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, heliosUnstable, ... }:
 
 let
   cfg = config.helios;
@@ -18,19 +18,23 @@ let
   envFile = "/var/lib/helios/solarwind.env";
   listen = if sw.exposure == "funnel" then "127.0.0.1:${toString sw.port}" else ":${toString sw.port}";
   baseUrl = if sw.publicUrl != null then sw.publicUrl else "http://${cfg.internal.adminGw}:${toString sw.port}";
-  imageName = "docker.io/binwiederhier/ntfy";
-  imageTag = "v2.38.3";
-  arch = if pkgs.stdenv.hostPlatform.isAarch64 then "arm64" else "amd64";
-  pin = {
-    amd64 = {
-      imageDigest = "sha256:2b24c0d8d55e22e27b47417041acbd24a3f3e19f15d26085626e1922e5479138";
-      hash = "sha256-RwO2n3PKU30dODpJ/KNR3nYTIH6w5b51s6oSywS7VTQ=";
-    };
-    arm64 = {
-      imageDigest = "sha256:09651578431a9094bf318e28dc62d8da5ca6e97c258e1e05e53b2a9cd4ec84bf";
-      hash = "sha256-73Ve5UK731nZzdSRT314hc+tzSdaW1q9OTlt3cAprZs=";
-    };
-  }.${arch};
+  # ntfy from nixpkgs, built into a local image like AdGuard Home's, so it updates with
+  # the weekly flake.lock bump. Stable nixpkgs lags far behind ntfy's releases, so the
+  # newer of stable and unstable (heliosUnstable, set by the flake) is used. Never older
+  # than ntfyMin: ntfy migrates its databases forward only, and routers already ran the
+  # official v2.38.3 image.
+  ntfyMin = "2.38.3";
+  candidates = [ pkgs.ntfy-sh ] ++ lib.optional (heliosUnstable != null) heliosUnstable.ntfy-sh;
+  ntfy = lib.foldl' (a: b: if lib.versionOlder a.version b.version then b else a) pkgs.ntfy-sh candidates;
+  imageTag = ntfy.version + "-" + builtins.substring 0 12 (builtins.hashString "sha256" (toString ntfy));
+  image = "localhost/helios-ntfy:${imageTag}";
+  imageFile = pkgs.dockerTools.buildLayeredImage {
+    name = "localhost/helios-ntfy";
+    tag = imageTag;
+    contents = [ ntfy pkgs.cacert ];      # cacert: the ntfy.sh relay (iosRelay)
+    config.Env = [ "PATH=/bin" "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt" ];
+    config.Entrypoint = [ (lib.getExe ntfy) ];
+  };
   serverConfig = (pkgs.formats.yaml { }).generate "server.yml" config.services.ntfy-sh.settings;
   stateDir = "/var/lib/ntfy-sh";
   # Notification history (state.json "notifications".retention, set in Photosphere;
@@ -44,6 +48,10 @@ lib.mkIf (cfg.internal.on "notifications") {
     {
       assertion = !config.services.ntfy-sh.enable;
       message = "HeliOS notifications run in Podman. Remove the native services.ntfy-sh.enable setting.";
+    }
+    {
+      assertion = lib.versionAtLeast ntfy.version ntfyMin;
+      message = "HeliOS notifications need ntfy ${ntfyMin} or newer (found ${ntfy.version}): an older ntfy can't read the databases a newer one wrote. Use the HeliOS flake, whose nixpkgs-unstable input provides it.";
     }
     {
       assertion = daysOk && within 25 5000 retention.maxPerTopic;
@@ -70,8 +78,7 @@ lib.mkIf (cfg.internal.on "notifications") {
     exec ${lib.getExe config.virtualisation.podman.package} exec helios-ntfy ntfy "$@"
   '') ];
   virtualisation.oci-containers.containers.helios-ntfy = {
-    image = "${imageName}:${imageTag}";
-    imageFile = pkgs.dockerTools.pullImage (pin // { inherit imageName arch; finalImageTag = imageTag; });
+    inherit image imageFile;
     serviceName = "ntfy-sh";
     pull = "never";
     cmd = [ "serve" ];

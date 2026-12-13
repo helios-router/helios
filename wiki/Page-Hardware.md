@@ -24,6 +24,7 @@ Each port gets a role: **trunk** (the NIC that carries all VLANs to your switch)
 | Scan again | Runs the scan now. The button shows "Scanning..." while it works. |
 | "Last scan ..." | When the last scan finished. |
 | Suggestions | One row per thing the scan found that is not set up yet, each with a **Set up** button. |
+| Sort by | Shown when there is more than one suggestion: by name, type or IP address, in either direction. |
 
 What can be suggested:
 

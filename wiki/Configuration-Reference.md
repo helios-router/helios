@@ -165,6 +165,9 @@ Top-level keys. All are optional except where noted; missing keys take the defau
 | `devices` | Named devices. |
 | `qos` | Smart queue settings. |
 | `upnp` | UPnP / NAT-PMP settings. |
+| `discoveryRelay` | App discovery (Firewall → App discovery): per app (built-in from `pkgs/discovery-relay.json`, or custom), `{ "enabled": bool, "networks": [names] }`, e.g. `{ "jellyfin": { "enabled": true, "networks": ["family"] } }`. Networks must be ones firewall rules can name (not management); at least one when enabled. Off when missing. |
+| `discoveryApps` | Custom discovery apps, up to 16, shaped like the built-in catalog entries (see `discovery-relay.json` below). The UDP port must be above 1024 and not one the router uses; no two apps may answer the same question on the same port. |
+| `mdnsReflection` | `{ "enabled": bool }`, default on. Off turns mDNS reflection off on every network, whatever each network's `mdns` access says. |
 | `dnsTiers` | DNS Profile definitions. Each has a resolver and can include filtering settings for AdGuard. |
 | `maintenance` | Reboot window. |
 | `notifications` | How much notification history is kept. |
@@ -343,6 +346,7 @@ Read-only data files shipped with HeliOS. Changes to `pkgs/*.json` are flagged f
 | `profiles.json` | `settings`: help text for each profile switch. `defaults`: `admin` (Unfiltered), `adult` (Standard: ads, trackers, malware), `kid` (Kids: adds adult content blocking, Safe Search, YouTube Restricted Mode), `default` (AdGuard defaults). |
 | `printing.json` | Free CUPS driver packages Photosphere can enable: `gutenprint`, `hplip`, `brlaser`, `foo2zjs`, `splix`, `epson-escpr`, `epson-escpr2`. |
 | `services.json` | `core` services, switchable `services` (group, label, size, tab, units, description) and `elsewhere` (QoS, UPnP, UPS and neighbour discovery, Tailscale admin access). |
+| `discovery-relay.json` | Built-in App discovery apps (Jellyfin, Emby): `id`, `name`, `help`, the UDP `port` (above 1024) and exact `questions` its apps broadcast, the `servers` ports in order of preference with `http`/`https`, the `info` page (`path`, the JSON fields holding the server's `id` and `name`, and `unless`: skip a server whose page has one of these values) and the `reply` template (`{url}`, `{id}`, `{name}`; `null` stays `null`). |
 | `logwatch-models.json` | `baseUrl` (Hugging Face), `prompt` (the model's default instructions), `presets`, `defaults` (including `warmup`). |
 | `logwatch-mutes.json` | What Log AI does before the model: `severe` (case-insensitive regexes on the raw line: Flare at once, ahead of any mute), `watch` (alert-worthy without the model, but warmed up), `defaults` (the built-in mutes: `id`, `unit`, `message`, `action`, `reason`), `limits`, and `probes` (the lines no mute may match). |
 

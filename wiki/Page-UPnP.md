@@ -28,6 +28,8 @@ Manual forwards accept IPv4 connections arriving on WAN. LAN hairpin access, IPv
 
 The page reloads every 10 seconds (it skips a refresh while a dialog is open or you are typing).
 
+Click a column header to sort by it, again to reverse, and a third time to return to the router's order.
+
 | Column | Meaning |
 |---|---|
 | Device | The device's name if you have named it in [Devices](Page-Devices). Other entries show "Unnamed device". A **blocked** badge appears for entries on the block list. Advanced also shows the IP address. |
