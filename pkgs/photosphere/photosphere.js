@@ -1605,10 +1605,10 @@ function viewNetworks(root) {
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "VLAN"), h("th", {}, "Subnet"), h("th", {}, "Role"),
           h("th", {}, "Access"), h("th", {}, "DNS Profile"), h("th", { class: "num" }, "Devices"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows)))),
       card("Who can reach whom", h("span", { class: "muted small" }, "rows open connections to columns"),
-        h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "From ↓  To →"), ...visibleNetworks.map(n => h("th", { style: "text-align:center" }, vlanPill(n.name))),
+        h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "From ↓  To →"), ...visibleNetworks.map(n => h("th", { style: "text-align:center" }, vlanPill(n.name))),
           h("th", { style: "text-align:center" }, "Internet"))),
           h("tbody", {}, ...visibleNetworks.map(f => h("tr", {}, h("td", {}, vlanPill(f.name)), ...visibleNetworks.map(t => cell(f, t)),
-            h("td", { style: "text-align:center" }, f.access.internet ? h("span", { style: "color:var(--ok)" }, "✓") : h("span", { class: "muted" }, "—")))))),
+            h("td", { style: "text-align:center" }, f.access.internet ? h("span", { style: "color:var(--ok)" }, "✓") : h("span", { class: "muted" }, "—"))))))),
         h("div", { class: "muted small", style: "margin-top:8px" }, "Replies always flow back. Admin networks and Tailscale can also manage the router. Manage service access in Firewall."))));
   };
   load();
@@ -3064,8 +3064,8 @@ function shadowCard(s) {
     list("Misses (it said Aurora)", s.examples.misses, () => "It went to Flare and is still unmuted."),
     s.models.length ? h("p", { class: "muted small" }, `Model: ${s.models.join(", ")}.`) : null,
     Object.keys(s.digest || {}).length ? h("div", {}, h("h3", {}, "Daily summary findings you marked"),
-      h("table", { class: "table small" }, h("thead", {}, h("tr", {}, ...["Model", "Days", "Findings", "Useful", "Wrong", "Wrong, led to a fix"].map(c => h("th", {}, c)))),
-        h("tbody", {}, Object.entries(s.digest).map(([m, t]) => h("tr", {}, h("td", { class: "mono" }, m), ...[t.days, t.findings, t.useful, t.wrong, t.led || 0].map(v => h("td", {}, String(v)))))))) : null);
+      h("div", { class: "table-wrap" }, h("table", { class: "table small" }, h("thead", {}, h("tr", {}, ...["Model", "Days", "Findings", "Useful", "Wrong", "Wrong, led to a fix"].map(c => h("th", {}, c)))),
+        h("tbody", {}, Object.entries(s.digest).map(([m, t]) => h("tr", {}, h("td", { class: "mono" }, m), ...[t.days, t.findings, t.useful, t.wrong, t.led || 0].map(v => h("td", {}, String(v))))))))) : null);
 }
 function viewMutes(root) {
   const host = h("div", { class: "grid" });
@@ -3245,25 +3245,25 @@ function viewPrinting(root) {
           x.live.state === "paused" ? "Resume" : "Pause") : null,
         h("button", { class: "btn btn-link btn-sm", onclick: () => editPrinter(x) }, "Edit")));
     const printers = card("Printers", h("button", { class: "btn btn-primary btn-sm", onclick: () => editPrinter(null) }, "Add printer"),
-      data.printers.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Printer"), advanced ? h("th", {}, "Driver") : null, h("th", {}, "Status"), h("th", { class: "actions" }, ""))),
-        h("tbody", {}, ...data.printers.map(prow))) : h("div", { class: "empty" }, "No printers yet. Plug one in by USB or connect it to your network, then add it below."));
+      data.printers.length ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Printer"), advanced ? h("th", {}, "Driver") : null, h("th", {}, "Status"), h("th", { class: "actions" }, ""))),
+        h("tbody", {}, ...data.printers.map(prow)))) : h("div", { class: "empty" }, "No printers yet. Plug one in by USB or connect it to your network, then add it below."));
     const found = card("Found on your network", h("button", { class: "btn btn-link btn-sm", onclick: load }, "Look again"),
       data.discovered.length ? h("ul", { class: "list" }, data.discovered.map(d => h("li", {},
         h("div", { class: "name-cell" }, h("div", { class: "primary" }, d.label || d.uri, d.driverless ? h("span", { class: "badge", style: "margin-left:6px" }, "driverless") : null),
           h("div", { class: "secondary mono small" }, d.uri)),
         h("button", { class: "btn btn-secondary btn-sm", onclick: () => editPrinter(null, d) }, "Add"))))
         : h("div", { class: "muted small" }, data.running ? "Nothing new. USB printers show up when plugged in; network printers when they're on and announce themselves." : "CUPS isn't running."));
-    const queue = card("Print queue", null, data.jobs.length ? h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Size"), h("th", {}, "Sent"), h("th", { class: "actions" }, ""))),
+    const queue = card("Print queue", null, data.jobs.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Size"), h("th", {}, "Sent"), h("th", { class: "actions" }, ""))),
       h("tbody", {}, ...data.jobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer, j.status ? h("div", { class: "secondary small" }, j.status) : null), h("td", {}, j.user), h("td", {}, j.size ? fmtBytes(j.size) : "—"), h("td", { class: "muted" }, j.submitted),
-        h("td", { class: "actions" }, h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => act(api("print-cancel", j.id), `${j.id} cancelled`) }, "Cancel"))))))
+        h("td", { class: "actions" }, h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => act(api("print-cancel", j.id), `${j.id} cancelled`) }, "Cancel")))))))
       : h("div", { class: "muted small" }, "Nothing waiting."));
     // Jobs CUPS gave up on, with the reason its filters or backend reported.
     const failedJobs = data.failed || [];
     const failed = failedJobs.length ? card("Failed jobs", null,
       h("p", { class: "muted small", style: "margin-top:0" }, advanced ? "The most recent jobs that did not print. Open CUPS for the full log." : "The most recent jobs that did not print."),
-      h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Sent"), h("th", {}, "Error"))),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Sent"), h("th", {}, "Error"))),
         h("tbody", {}, ...failedJobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer), h("td", {}, j.user), h("td", { class: "muted" }, j.submitted),
-          h("td", { style: "color:var(--bad)" }, j.status || "Stopped by CUPS")))))) : null;
+          h("td", { style: "color:var(--bad)" }, j.status || "Stopped by CUPS"))))))) : null;
     root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, failed, advanced ? drivers : null));
   };
   function editPrinter(x, found) {

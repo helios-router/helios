@@ -997,7 +997,7 @@ async function run(engine, size) {
     }
     if (errors.length > before) fail(`${tab}: ${errors.slice(before).join(" | ")}`);
     // Wide content has to scroll inside its card, not stretch the page past a phone's screen
-    if (size === "phone" && ["hardware", "services"].includes(tab) && await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 ||
+    if (size === "phone" && ["hardware", "services", "printing", "networks", "mutes"].includes(tab) && await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 ||
         [...document.querySelectorAll("#view section")].some(e => e.getBoundingClientRect().right > innerWidth + 1)))
       fail(`${tab}: wider than the screen`);
     if (tab === "filtering") {
