@@ -1,0 +1,15 @@
+{
+  "_comment": "Services the discovery relay (pkgs/discovery_relay.py) can answer for. Each: the UDP port and exact question its apps broadcast, the server's TCP ports in order of preference (a firewall rule must allow one), the server's public info page and the fields holding its Id and name, and the reply, where {url}, {id} and {name} are filled in and null stays null.",
+  "services": [
+    {
+      "id": "jellyfin",
+      "name": "Jellyfin",
+      "help": "Jellyfin apps (Roku, Android TV, phones) find servers on other networks.",
+      "port": 7359,
+      "question": "Who is JellyfinServer?",
+      "servers": [{ "port": 8096, "scheme": "http" }, { "port": 8920, "scheme": "https" }],
+      "info": { "path": "/System/Info/Public", "id": "Id", "name": "ServerName" },
+      "reply": { "Address": "{url}", "Id": "{id}", "Name": "{name}", "EndpointAddress": null }
+    }
+  ]
+}

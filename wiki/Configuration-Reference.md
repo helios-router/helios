@@ -165,6 +165,7 @@ Top-level keys. All are optional except where noted; missing keys take the defau
 | `devices` | Named devices. |
 | `qos` | Smart queue settings. |
 | `upnp` | UPnP / NAT-PMP settings. |
+| `discoveryRelay` | App discovery (Firewall → App discovery): per service from `pkgs/discovery-relay.json`, `{ "enabled": bool, "networks": [names] }`, e.g. `{ "jellyfin": { "enabled": true, "networks": ["family"] } }`. Networks must be ones firewall rules can name (not management); at least one when enabled. Off when missing. |
 | `dnsTiers` | DNS Profile definitions. Each has a resolver and can include filtering settings for AdGuard. |
 | `maintenance` | Reboot window. |
 | `notifications` | How much notification history is kept. |
@@ -343,6 +344,7 @@ Read-only data files shipped with HeliOS. Changes to `pkgs/*.json` are flagged f
 | `profiles.json` | `settings`: help text for each profile switch. `defaults`: `admin` (Unfiltered), `adult` (Standard: ads, trackers, malware), `kid` (Kids: adds adult content blocking, Safe Search, YouTube Restricted Mode), `default` (AdGuard defaults). |
 | `printing.json` | Free CUPS driver packages Photosphere can enable: `gutenprint`, `hplip`, `brlaser`, `foo2zjs`, `splix`, `epson-escpr`, `epson-escpr2`. |
 | `services.json` | `core` services, switchable `services` (group, label, size, tab, units, description) and `elsewhere` (QoS, UPnP, UPS and neighbour discovery, Tailscale admin access). |
+| `discovery-relay.json` | Services App discovery can answer for: `id`, `name`, `help`, the UDP `port` (above 1024) and exact `question` its apps broadcast, the server `servers` ports in order of preference with `http`/`https`, the `info` page (`path`, and the JSON fields holding the server's `id` and `name`) and the `reply` template (`{url}`, `{id}`, `{name}`; `null` stays `null`). Ships with Jellyfin. |
 | `logwatch-models.json` | `baseUrl` (Hugging Face), `prompt` (the model's default instructions), `presets`, `defaults` (including `warmup`). |
 | `logwatch-mutes.json` | What Log AI does before the model: `severe` (case-insensitive regexes on the raw line: Flare at once, ahead of any mute), `watch` (alert-worthy without the model, but warmed up), `defaults` (the built-in mutes: `id`, `unit`, `message`, `action`, `reason`), `limits`, and `probes` (the lines no mute may match). |
 

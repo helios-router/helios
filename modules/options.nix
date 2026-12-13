@@ -486,6 +486,8 @@ in
       firewallCatalog = lib.importJSON ../pkgs/firewall-catalog.json;
       firewallPolicy = true;
       firewallApplied = state.firewall or { };
+      discoveryRelay = state.discoveryRelay or { };
+      discoveryRelayCatalog = (lib.importJSON ../pkgs/discovery-relay.json).services;
       inherit portForwardReservedPorts;
       portForwardsApplied = portForwards;
       dns = { networkTiers = dnsNetworkTiers; networkPorts = dnsNetworkPorts; siteNetworkTiers = cfg.dns.networkTiers; tiers = dnsTiers;

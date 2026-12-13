@@ -1,6 +1,6 @@
 # Firewall
 
-The Firewall tab is where you say which devices may talk to which, beyond what each network's role already allows. It has two sections: **Rules** and **UPnP & Port Forwarding** (see [UPnP & Port Forwarding](Page-UPnP)). Rules are staged like every other change: they go live when you apply (see [Header and navigation](Page-Header-and-Navigation)).
+The Firewall tab is where you say which devices may talk to which, beyond what each network's role already allows. It has three sections: **Rules**, **UPnP & Port Forwarding** (see [UPnP & Port Forwarding](Page-UPnP)) and **App discovery**. Rules are staged like every other change: they go live when you apply (see [Header and navigation](Page-Header-and-Navigation)).
 
 Related pages: [Networks](Page-Networks) ("Who can reach whom"), [Devices](Page-Devices), [UPnP & Port Forwarding](Page-UPnP).
 
@@ -29,7 +29,7 @@ One card per device that is named in a rule, listing the rules that apply to it.
 
 Switch to Advanced (at the right of the section bar) for the full rule table and the list of apps and ports.
 
-The table has these columns: #, On, Name, From, To, App or port, Action and Log. Each row has Edit, Clone and Delete. Reorder rules with the move up and move down buttons, or drag a row. Rules you have changed but not yet applied are highlighted, and new ones are tagged **New**.
+The table has these columns: #, On, Name, From, To, App or port, Action and Log. Each row has Edit, Clone and Delete. Reorder rules by dragging a row's grip (⠿) with a mouse, finger or pen: a line shows where it will land, and the page scrolls when you drag near the top or bottom. Press Escape to cancel. To move a rule in one step, type its new number in the position box next to the grip and press Enter. The ↑ and ↓ buttons move it one place. Reordering also works while the list is filtered to one device; the rule lands next to the rule you drop it on. Rules you have changed but not yet applied are highlighted, and new ones are tagged **New**.
 
 **Apps & ports** is the list of reusable port definitions that rules point to. Built-in entries cannot be edited. Add your own with **+ Add**. Each entry shows how many rules use it, and deleting one takes effect when you apply.
 
@@ -52,6 +52,27 @@ For a client-managed VPN kill switch, create an address object with the current 
 ## UPnP & Port Forwarding
 
 This section has separate cards for saved manual forwards and automatic UPnP leases. Basic shows a compact list. Advanced adds a forward table, lease details, and device and port blocking. From a reserved device's editor, choose **Port forwards** to filter the manual list to that device. [UPnP & Port Forwarding](Page-UPnP)
+
+## App discovery
+
+Some apps find their server by asking every device on the network. The Jellyfin apps (Roku, Android TV, phones) broadcast "Who is JellyfinServer?" on UDP 7359. HeliOS keeps networks apart, so a TV on Family never hears a server on Trusted, even when a rule lets the TV reach it. Until now you had to type the server's address into the app.
+
+Turn on **Help apps find Jellyfin** and tick the networks it should answer on. HeliOS then answers for the server, but only when your rules already let the asking device reach it:
+
+- A server counts only when an enabled **Allow** rule names it: a device, a group, or a single IP address as **To**, with an app or port that includes 8096 or 8920 (the built-in **Jellyfin / Emby** app does). A rule to a whole network or to "any" names no particular server, so nothing is announced for it.
+- For each device that asks, the rules are checked as the firewall checks them: the first matching rule decides. A Block above the Allow keeps that device from hearing about the server. A device that no rule lets in hears nothing.
+- HeliOS reads the server's name and ID from its public info page (`/System/Info/Public`) and replies itself, from the router's address on that network, pointing at `http://<server>:8096`, or `https://<server>:8920` when the rules allow only that port. It doesn't use the server's own published address, which is often wrong in Docker or Unraid setups.
+- The card lists what HeliOS will announce, to which devices, and because of which rule. Networks with no rule yet say so.
+
+It is off by default. UDP 7359 opens on the router only on the networks you pick, and only while it's on. It never listens on WAN. The relay runs as an unprivileged, sandboxed service (`helios-discovery-relay`) and answers each device only a few times a minute.
+
+What it doesn't do:
+
+- An app that saved an old server address keeps using it. Remove the server in the app, then search again.
+- It doesn't relay Plex, Emby or DLNA/SSDP discovery. Those use other protocols. You can still connect them by address.
+- It doesn't open any port to the server. Add the Allow rule first; the card links to the rules.
+
+The relay's services are listed in `pkgs/discovery-relay.json`. A service whose apps ask the same way (a fixed UDP question, a JSON info page, a JSON reply) needs only an entry there.
 
 ## Order and what happens when nothing matches
 

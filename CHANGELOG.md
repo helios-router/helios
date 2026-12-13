@@ -7,6 +7,22 @@ track `main` through the flake, and the commit hash is the version.
 
 ## [Unreleased]
 
+### Added
+- **Firewall → App discovery**: HeliOS can help apps find a server on another network.
+  Turn on **Help apps find Jellyfin** and pick the networks to answer on. A Jellyfin app
+  (Roku, Android TV, phones) searching from one of them then finds a Jellyfin server on
+  another network, so you no longer type its address by hand. It never opens access by
+  itself: HeliOS announces a server only to the devices your firewall rules already let
+  reach it on Jellyfin's port (first match wins, as in the rules), and stays quiet
+  otherwise. Off by default; UDP 7359 opens only on the networks you pick, and only while
+  it's on. More services can be added to its catalog (`pkgs/discovery-relay.json`).
+
+### Changed
+- **Reordering firewall rules works by drag on phones too.** Each rule has a grip you can
+  drag with a mouse, finger or pen, with a line showing where it lands and the page
+  scrolling at the edges. It also works while the list is filtered to one device. Type a
+  number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
+
 ### Fixed
 - Log AI no longer reports two harmless lines as warnings: ntfy's periodic "Server stats"
   line (its counters are named `*_failure`, and Podman files it as an error) and AdGuard
