@@ -1441,9 +1441,19 @@ def discovery_builtin():
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "discovery-relay.json"), {"services": []})["services"]
 
 
+def discovery_module():
+    """discovery_relay.py: on PYTHONPATH on the router, next to this script in a checkout."""
+    try:
+        import discovery_relay
+    except ModuleNotFoundError:
+        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+        import discovery_relay
+    return discovery_relay
+
+
 def discovery_catalog(state):
     """Built-in apps, then the admin's own, checked together (no two answer the same question)."""
-    import discovery_relay
+    discovery_relay = discovery_module()
     custom = state.get("discoveryApps", [])
     if not isinstance(custom, list) or len(custom) > DISCOVERY_APP_LIMIT:
         fail(f"discoveryApps must be a list of at most {DISCOVERY_APP_LIMIT} apps")
@@ -1519,7 +1529,7 @@ def discovery_relay_input(state, listen):
 
 
 def discovery_view(state):
-    import discovery_relay
+    discovery_relay = discovery_module()
     settings = discovery_settings(state)
     networks, _ = firewall_targets(state)
     catalog = discovery_catalog(state)

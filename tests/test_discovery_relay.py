@@ -249,7 +249,7 @@ class Fetch(unittest.TestCase):
         try:
             sock = relay.listen("lo", PORT)
         except OSError as error:
-            self.skipTest(f"cannot bind UDP {PORT} on lo here: {error}")
+            raise unittest.SkipTest(f"cannot bind UDP {PORT} on lo here: {error}") from error
         try:
             client = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             client.sendto(QUESTION, ("127.0.0.1", PORT))

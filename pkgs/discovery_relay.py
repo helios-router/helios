@@ -491,7 +491,11 @@ def listen(network, port):
         # Only this network's packets, broadcasts included. Unprivileged since Linux 5.7
         # for a socket that isn't bound yet.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, network.encode())
-        sock.bind(("0.0.0.0", port))
+        # The wildcard address is needed: apps ask on 255.255.255.255, which Linux delivers
+        # only to a socket bound to 0.0.0.0. SO_BINDTODEVICE above keeps it to this one
+        # network, the firewall opens the port only on the chosen networks, and the unit
+        # may talk only to HeliOS LANs (IPAddressAllow).
+        sock.bind(("0.0.0.0", port))  # lgtm[py/bind-socket-all-network-interfaces]
         sock.setblocking(False)
     except OSError:
         sock.close()

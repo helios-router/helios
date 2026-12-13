@@ -79,8 +79,16 @@ let common = import ./common.nix; in
         machine.succeed(f"cat > /tmp/ask.py <<'EOF'\n{ASK}\nEOF")
         return json.loads(machine.succeed(f"python3 /tmp/ask.py {iface}").strip())
 
+    # Networks with nothing plugged in keep systemd-networkd-wait-online from finishing at boot;
+    # switch-to-configuration then reports exit 4 for that. Anything else failing is a real failure.
+    BOOT_ONLY = {"systemd-networkd-wait-online.service", "avahi-daemon.service"}
+
     def switch(spec):
-        router.succeed(f"/run/booted-system/specialisation/{spec}/bin/switch-to-configuration test >&2")
+        status, out = router.execute(f"/run/booted-system/specialisation/{spec}/bin/switch-to-configuration test 2>&1", timeout=600)
+        failed = set(router.succeed("systemctl list-units --state=failed --plain --no-legend | awk '{print $1}'").split())
+        assert status == 0 or (status == 4 and failed <= BOOT_ONLY), f"switch to {spec}: {status} {failed}\n{out[-2000:]}"
+        if failed:
+            router.succeed("systemctl reset-failed")
 
     start_all()
     router.wait_for_unit("nftables.service")
