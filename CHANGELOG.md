@@ -7,6 +7,14 @@ track `main` through the flake, and the commit hash is the version.
 
 ## [Unreleased]
 
+### Added
+- Sort by column in Photosphere. On Devices, click a header (Device, Maker, Network,
+  Address, DNS Profile, Firewall groups, Seen) to sort, click again to reverse, and a
+  third time for the usual order; on a phone, use **Sort by** above the list. Addresses
+  sort by number, so `.9` comes before `.10`. The Mutes table, UPnP open ports and the
+  Hardware tab's "Found on your network" list sort too. Your browser remembers each
+  choice. Firewall rules aren't sortable: their order is the order they're checked in.
+
 ### Fixed
 - Log AI no longer reports two harmless lines as warnings: ntfy's periodic "Server stats"
   line (its counters are named `*_failure`, and Podman files it as an error) and AdGuard
