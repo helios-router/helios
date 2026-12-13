@@ -137,7 +137,9 @@ let common = import ./common.nix; in
         ruleset = router.succeed("nft list ruleset")
         assert "dport 7359" not in ruleset
         assert "dport 5353" not in ruleset, "mDNS reflection off leaves 5353 open"
-        router.succeed("grep -Eq '^allow-interfaces ?= ?lo$' /etc/avahi/avahi-daemon.conf")
+        # NixOS passes avahi its config from the store, not /etc/avahi
+        conf = router.succeed("systemctl show -p ExecStart --value avahi-daemon.service | grep -om1 '/nix/store/[^ ;]*avahi-daemon[.]conf'").strip()
+        router.succeed(f"grep -Eq '^allow-interfaces ?= ?lo$' {conf}")
         assert ask(tv, "vlan30") is None
   '';
 }
