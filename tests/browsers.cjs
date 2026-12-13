@@ -996,6 +996,10 @@ async function run(engine, size) {
       await page.getByText("Nothing changed since the last backup", { exact: true }).waitFor();
     }
     if (errors.length > before) fail(`${tab}: ${errors.slice(before).join(" | ")}`);
+    // Wide content has to scroll inside its card, not stretch the page past a phone's screen
+    if (size === "phone" && ["hardware", "services"].includes(tab) && await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1 ||
+        [...document.querySelectorAll("#view section")].some(e => e.getBoundingClientRect().right > innerWidth + 1)))
+      fail(`${tab}: wider than the screen`);
     if (tab === "filtering") {
       const tiers = page.locator("section").filter({ has: page.getByRole("heading", { name: "DNS Profiles", exact: true }) });
       const row = tiers.getByRole("row").filter({ has: page.getByRole("cell", { name: "Default", exact: true }) });
