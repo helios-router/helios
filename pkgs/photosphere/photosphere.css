@@ -445,7 +445,19 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
 .firewall-advanced { grid-template-columns: minmax(0, 1fr) 300px; align-items: start; }
 .firewall-advanced > .card { min-width: 0; }
 .firewall-reorder, .firewall-row-actions { display: flex; gap: 4px; }
-.firewall-drag { cursor: grab; }
+.firewall-order { display: flex; align-items: center; gap: 4px; }
+.firewall-grip { border: 0; background: none; color: var(--text-2); cursor: grab; touch-action: none; font-size: 18px; line-height: 1;
+  min-width: 32px; min-height: 32px; padding: 0; border-radius: 6px; }
+.firewall-grip:hover, .firewall-grip:focus-visible { background: var(--primary-soft); color: var(--primary); }
+.firewall-position { width: 3.6em; padding: 2px 4px; text-align: center; }
+.rules-table tr.dragging { position: relative; z-index: 2; background: var(--card); box-shadow: 0 6px 18px rgba(0,0,0,.25); opacity: .92; }
+.rules-table tr.dragging .firewall-grip { cursor: grabbing; }
+.rules-table tr.drop-before { box-shadow: inset 0 3px 0 var(--primary); }
+.rules-table tr.drop-after { box-shadow: inset 0 -3px 0 var(--primary); }
+.discovery-networks { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.discovery-networks legend { font-weight: 500; margin-bottom: 6px; padding: 0; }
+.discovery-network { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; }
+.discovery-preview li { display: block; }
 .firewall-service-list li, .firewall-group-list li { flex-wrap: wrap; }
 .firewall-group-list li > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .port-forward-list li, .port-forward-list .firewall-row-actions { flex-wrap: wrap; }
@@ -537,6 +549,9 @@ th.pause-col, td.pause-col { width: 1%; padding-right: 0; }
   .rules-table td { display: block; padding: 0; border: 0; grid-column: 2; }
   .rules-table td.rule-order { grid-column: 1; grid-row: 1 / span 8; }
   .rules-table td.rule-order .firewall-reorder { flex-direction: column; margin-top: 4px; }
+  .rules-table td.rule-order .firewall-order { flex-direction: column; }
+  .rules-table td.rule-order .firewall-grip { min-width: 44px; min-height: 40px; }
+  .rules-table td.rule-order .firewall-position { width: 44px; padding: 2px; }
   .rules-table td.rule-order .firewall-reorder button { min-width: 44px; min-height: 32px; }
   .rules-table td[data-label] { display: flex; gap: 8px; align-items: baseline; font-size: 14px; }
   .rules-table td[data-label]::before { content: attr(data-label); color: var(--text-2); font-size: 12px; min-width: 56px; }
