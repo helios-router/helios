@@ -717,9 +717,9 @@ function firewallPolicyEditor(root, data, advanced, encodedDevice) {
           h("button", { type: "button", id: grip, class: "firewall-grip", title: "Drag to reorder",
             "aria-label": `Drag ${name} to reorder (or use the position box and arrows)`, ...gripEvents(rule) },
             h("span", { "aria-hidden": "true" }, "⠿")),
-          position),
-          h("div", { class: "firewall-reorder" }, moveButton("up", -1, up, index === 0, index === 1),
-            moveButton("down", 1, down, index === data.rules.length - 1, index === data.rules.length - 2))),
+          h("div", { class: "firewall-position-stack" }, position,
+            h("div", { class: "firewall-reorder" }, moveButton("up", -1, up, index === 0, index === 1),
+              moveButton("down", 1, down, index === data.rules.length - 1, index === data.rules.length - 2))))),
         h("td", { "data-label": "On" }, h("input", { type: "checkbox", checked: rule.enabled, "aria-label": `Enable ${name}`,
           onchange: async event => {
             const input = event.currentTarget;
