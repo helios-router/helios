@@ -42,12 +42,13 @@ in
 
   # Kea rejects its whole config while a VLAN it serves is missing, and on a busy
   # boot udev can hold the VLANs back for minutes: its restarts run out, with a
-  # false alert and no DHCP until helios-recover retries. So start from the VLANs'
-  # device units, like miniupnpd does (modules/voyager.nix).
+  # false alert and no DHCP until helios-recover retries. So its start waits for
+  # the VLANs' device units. wants, not bindsTo: a VLAN that goes away must not
+  # stop a running Kea, and one that never appears only delays the start until the
+  # device job times out, after which Kea fails and alerts as before.
   systemd.services.kea-dhcp4-server = {
     after = lanDevices;
-    bindsTo = lanDevices;
-    wantedBy = lanDevices;
+    wants = lanDevices;
   };
 
   # ----------------------------------------------------------- local names

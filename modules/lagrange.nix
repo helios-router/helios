@@ -208,6 +208,9 @@ in
       if [ "$changed" = 1 ]; then
         networkctl reload
         networkctl reconfigure ${parent}
+        # Kea's sockets stay on the deleted interfaces until it starts again
+        # (its start waits for the new ones: modules/galileo.nix)
+        systemctl try-restart --no-block kea-dhcp4-server.service
       fi
     '';
   };
