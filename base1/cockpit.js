@@ -113,6 +113,63 @@
     { id: "iot-egress", name: "Block IoT egress", action: "block", enabled: true, log: false,
       source: selector("network", "iot"), destination: selector("wan"), service: { type: "any" } },
   ] };
+  // Discovery relay (Firewall → App discovery): a simplified preview of helios-ctl's table
+  // (Allow rules naming a device or group on the service's ports; first match isn't modelled)
+  const discoveryCatalog = (() => { const x = new XMLHttpRequest(); x.open("GET", "../discovery-relay.json", false); x.send(); return JSON.parse(x.responseText).services; })();
+  let discovery = Object.fromEntries(discoveryCatalog.map(s => [s.id, { enabled: false, networks: [] }])), discovery0 = structuredClone(discovery);
+  let discoveryApps = [], discoveryApps0 = [], mdnsOn = true, mdnsOn0 = true, discoveryNextId = 0;
+  const discoveryAll = () => [...discoveryCatalog, ...discoveryApps.map(app => ({ ...app, custom: true }))];
+  function discoveryView() {
+    const rulesNets = networks.filter(n => n.role !== "mgmt");
+    const named = devices.filter(d => d.ip);
+    const pick = endpoint => endpoint.type === "device" ? named.filter(d => endpoint.ids.includes(d.mac))
+      : endpoint.type === "group" ? named.filter(d => (d.groups || []).some(g => endpoint.ids.includes(g))) : [];
+    const covers = (rule, port) => rule.service.type === "any" || (rule.service.type === "custom" ? rule.service.entries
+      : forwardServices().find(s => s.id === rule.service.serviceId)?.entries || []).some(e => e.proto !== "udp"
+        && Number(e.ports.split("-")[0]) <= port && port <= Number(e.ports.split("-").pop()));
+    const announcements = discoveryAll().flatMap(service => firewallDraft.rules.filter(r => r.enabled && r.action === "allow").flatMap(rule => {
+      const port = service.servers.map(p => p.port).find(p => covers(rule, p));
+      if (!port) return [];
+      return pick(rule.destination).flatMap(server => rulesNets.filter(n => n.name !== server.vlan).flatMap(net => {
+        const src = rule.source;
+        const clients = src.type === "any" || (src.type === "network" && src.ids.includes(net.name)) ? null : pick(src).filter(d => d.vlan === net.name);
+        if (clients && !clients.length) return [];
+        return [{ service: service.id, network: net.name, server: server.ip, serverName: server.name, serverNetwork: server.vlan, port, rule: rule.name,
+          clients: clients && clients.map(d => d.ip), clientNames: clients && clients.map(d => d.name), except: [] }];
+      }));
+    }));
+    const mdnsOf = list => Object.fromEntries(list.map(n => [n.name, !!access(n).mdns]));
+    const applied = mdnsOf(networks0);
+    return { ok: true, networks: rulesNets.map(n => ({ name: n.name, label: n.label })), announcements, reservedPorts: [1900, 5353],
+      services: discoveryAll().map(s => ({ ...s, help: s.help || "", custom: !!s.custom,
+        ...(discovery[s.id] || { enabled: false, networks: [] }), applied: discovery0[s.id] || { enabled: false, networks: [] } })),
+      mdns: { enabled: mdnsOn, applied: mdnsOn0, networks: rulesNets.map(n => ({ name: n.name, label: n.label, on: !!access(n).mdns, applied: applied[n.name] ?? false })) } };
+  }
+  function editDiscovery({ operation = "settings", service, enabled, networks: chosen, app, id }) {
+    const fail = error => ({ ok: false, error });
+    if (operation === "save-app") {
+      if (!app.name || !(app.port > 1024) || [1900, 5353].includes(app.port)) return fail("discovery app: check the name and UDP port (1025–65535, not one the router uses)");
+      if (!app.questions.length) return fail("questions: 1–4 different texts");
+      const taken = discoveryAll().filter(other => other.id !== app.id && other.port === app.port).flatMap(other => other.questions);
+      const clash = app.questions.find(q => taken.includes(q));
+      if (clash) return fail(`another app already answers ${JSON.stringify(clash)} on UDP ${app.port}`);
+      if (app.id) { const i = discoveryApps.findIndex(x => x.id === app.id); if (i < 0) return fail("no custom discovery app with that ID"); discoveryApps[i] = app; }
+      else { discoveryApps.push({ ...app, id: `app-${++discoveryNextId}` }); }
+      return discoveryView();
+    }
+    if (operation === "delete-app") { discoveryApps = discoveryApps.filter(x => x.id !== id); delete discovery[id]; return discoveryView(); }
+    if (operation === "mdns") {
+      mdnsOn = enabled ?? mdnsOn;
+      if (chosen) for (const n of networks) if (n.role !== "mgmt") n.access = { ...(n.access || {}), mdns: chosen.includes(n.name) };
+      return discoveryView();
+    }
+    if (!discoveryAll().some(s => s.id === service)) return fail("unknown discovery app");
+    const current = discovery[service] || { enabled: false, networks: [] };
+    const next = { enabled: enabled ?? current.enabled, networks: chosen ?? current.networks };
+    if (next.enabled && !next.networks.length) return fail("choose at least one network for discovery");
+    discovery[service] = next;
+    return discoveryView();
+  }
   let firewallApplied = structuredClone(firewallDraft);
   let firewallActive = firewallApplied, firewallRevision = 0, firewallNextId = 0;
   const firewallGroups = () => [...firewallCatalog.groups, ...firewallDraft.groups];
@@ -594,6 +651,17 @@
     }
     if (JSON.stringify(qos) !== JSON.stringify(qos0)) msgs.push("Change qos settings");
     if (JSON.stringify(upnp) !== JSON.stringify(upnp0)) msgs.push("Change upnp settings");
+    for (const app of discoveryApps) {
+      const was = discoveryApps0.find(x => x.id === app.id);
+      if (JSON.stringify(was) !== JSON.stringify(app)) msgs.push(`${was ? "Edit" : "Add"} discovery app ${app.name}`);
+    }
+    for (const app of discoveryApps0) if (!discoveryApps.some(x => x.id === app.id)) msgs.push(`Remove discovery app ${app.name}`);
+    for (const s of discoveryAll()) {
+      const a = discovery0[s.id] || { enabled: false, networks: [] }, b = discovery[s.id] || { enabled: false, networks: [] };
+      if (a.enabled !== b.enabled) msgs.push(`Turn ${b.enabled ? "on" : "off"} ${s.name} discovery`);
+      else if (b.enabled && JSON.stringify(a.networks) !== JSON.stringify(b.networks)) msgs.push(`Change ${s.name} discovery networks`);
+    }
+    if (mdnsOn !== mdnsOn0) msgs.push(`Turn ${mdnsOn ? "on" : "off"} mDNS reflection`);
     for (const n of Object.keys({ ...drivers0, ...drivers })) {
       const a = JSON.stringify(drivers0[n] || null), b = JSON.stringify(drivers[n] || null);
       if (a === b) continue;
@@ -669,6 +737,8 @@
           pending: changes().length > 0, apply };
       }
       case "firewall-policy": return { ok: true, ...firewallView() };
+      case "discovery-relay": return discoveryView();
+      case "discovery-relay-set": return editDiscovery(JSON.parse(rest[0]));
       case "firewall-policy-set": return editFirewall(JSON.parse(rest[0]));
       case "port-forwards": return portForwardsView();
       case "port-forward-set": return editPortForward(JSON.parse(rest[0]));
@@ -953,7 +1023,7 @@
         return { ok: true };
       }
       case "pending": { const c = changes(); return { ok: true, dirty: c.length > 0, changes: c, apply }; }
-      case "discard": resetFirewallDraft(); dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
+      case "discard": resetFirewallDraft(); dnsTiers = { ...dnsTiers0 }; restrictUnnamed = restrictUnnamed0; maint = JSON.parse(JSON.stringify(maint0)); lwState = JSON.parse(JSON.stringify(lwState0)); svcOver = { ...svcOver0 }; printing = JSON.parse(JSON.stringify(printing0)); devices.length = 0; committed.forEach(d => devices.push({ ...d })); profiles = JSON.parse(JSON.stringify(profiles0)); networks = JSON.parse(JSON.stringify(networks0)); qos = { ...qos0 }; upnp = { ...upnp0 }; discovery = structuredClone(discovery0); discoveryApps = structuredClone(discoveryApps0); mdnsOn = mdnsOn0; drivers = JSON.parse(JSON.stringify(drivers0)); hardware = JSON.parse(JSON.stringify(hardware0)); remote = JSON.parse(JSON.stringify(remote0)); return { ok: true };
       case "apply-start":
         if (["running", "confirm"].includes(apply.state)) return { ok: false, error: "Apply already in progress." };
         if (forwardConflict()) return { ok: false, ...forwardConflict() };
@@ -1012,7 +1082,7 @@
           heliosUpdate = { current: heliosUpdate.available, available: null, checked: heliosUpdate.checked, entries: [], checkRun: heliosUpdate.checkRun };
           apply = { state: "done", kind: "update" }; return { ok: true };
         }
-        firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
+        firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; discovery0 = structuredClone(discovery); discoveryApps0 = structuredClone(discoveryApps); mdnsOn0 = mdnsOn; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
       case "rollback": if (apply.kind === "update") { apply = { state: "rolledback", kind: "update", message: "Update rolled back" }; return { ok: true }; }
         resetFirewallDraft(); apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
       case "apply-dismiss": apply = {}; return { ok: true };
