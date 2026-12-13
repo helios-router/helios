@@ -8,6 +8,9 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Fixed
+- On a phone, the Hardware page was wider than the screen, cutting off text and the
+  Set up buttons. Cards now fit the screen and wide tables scroll inside them; this also
+  fixes the same overflow on the Services page.
 - On a phone, the Printing, Networks and System → Mutes pages scrolled sideways. Their
   wide tables now scroll inside their cards.
 - Log AI no longer reports two harmless lines as warnings: ntfy's periodic "Server stats"
