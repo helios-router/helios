@@ -563,6 +563,235 @@ async function checkDeviceMakers(page) {   // and their IPv4 + IPv6 addresses
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 }
 
+// Sort-by-column: Devices (headers on a desktop, the "Sort by" drop-down on a phone),
+// numeric address order, the choice surviving a reload, then the UPnP table
+async function checkSorting(page, size) {
+  await page.goto(url + "#overview");
+  await page.goto(url + "#devices");
+  const rows = page.locator(".devices-table tbody tr");
+  await rows.first().waitFor();
+  const addresses = () => page.locator('.devices-table td[data-label="Address"]').evaluateAll(cells =>
+    cells.map(td => [...td.children].map(el => el.textContent).find(t => /^\d+\.\d+\.\d+\.\d+$/.test(t)) || ""));
+  const num = ip => ip.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
+  const check = async dir => {
+    const got = await addresses(), want = [...got].sort((a, b) => dir * (num(a) - num(b)));
+    if (got.join() !== want.join()) throw new Error(`addresses not ${dir > 0 ? "ascending" : "descending"}: ${got.join(" ")}`);
+  };
+  const unsorted = (await addresses()).join();
+  const select = page.getByRole("combobox", { name: "Sort by" });
+  const direction = page.getByRole("button", { name: "Sort direction" });
+  const header = page.getByRole("columnheader", { name: /^Address/ });
+  if (size === "phone") {
+    await select.selectOption("address");
+    await check(1);
+    await direction.click();
+    await check(-1);
+  } else {
+    if (await select.isVisible()) throw new Error("the phone drop-down shows on a desktop");
+    await header.getByRole("button").click();
+    await check(1);
+    if (await header.getAttribute("aria-sort") !== "ascending") throw new Error("no aria-sort on Address");
+    await header.getByRole("button").press("Enter");
+    await check(-1);
+    if (await header.getAttribute("aria-sort") !== "descending") throw new Error("aria-sort didn't flip");
+  }
+  const sorted = (await addresses()).join();
+  await page.reload();
+  await page.goto(url + "#devices");
+  await rows.first().waitFor();
+  if ((await addresses()).join() !== sorted) throw new Error("the sort didn't survive a reload");
+  // Sorting combines with the search
+  await page.getByPlaceholder(/Search name, IP, MAC, maker/).fill("10.201.");
+  await check(-1);
+  await page.getByPlaceholder(/Search name, IP, MAC, maker/).fill("");
+  // Back to the default order: a third click, or "Default order"
+  if (size === "phone") await select.selectOption(""); else await header.getByRole("button").click();
+  if ((await addresses()).join() !== unsorted) throw new Error("default order didn't come back");
+  // Rows without a value stay last in both directions
+  const order = await page.evaluate(() => ["asc", "desc"].map(dir =>
+    sortRows(["10.0.0.10", null, "10.0.0.9"], ipKey, dir).map(String).join(" ")));
+  if (order.join("|") !== "10.0.0.9 10.0.0.10 null|10.0.0.10 10.0.0.9 null") throw new Error(`blank addresses: ${order.join("|")}`);
+  // Another table: UPnP open ports by public port
+  await page.goto(url + "#upnp");
+  const port = page.getByRole("columnheader", { name: /^Public port/ }).getByRole("button");
+  await port.click();
+  const ports = await page.locator("#view table").filter({ has: port }).locator("tbody tr td:nth-child(3)").allTextContents();
+  if (ports.join() !== "88,3074,8443,27036") throw new Error(`UPnP ports: ${ports.join()}`);
+  await port.click();
+  await port.click();
+}
+
+// Firewall rule order: drag by the grip with a real pointer (mouse on desktops, a touch
+// pointer sequence on phones), "Move to position", and one reorder-rules call per drop
+async function checkRuleOrder(page, size) {
+  const advanced = page.locator('#category-mode button[data-mode="advanced"]');
+  await page.goto(url + "#firewall/rules");
+  if (await advanced.getAttribute("aria-pressed") !== "true") await advanced.click();
+  const rows = page.locator(".rules-table tbody tr[data-rule]");
+  await rows.first().waitFor();
+  const names = async () => (await rows.locator("td.rule-name strong").allTextContents());
+  const applied = await names();
+  // One more rule, through the same backend call the editor makes
+  await page.evaluate(async () => {
+    const policy = await api("firewall-policy");
+    await api("firewall-policy-set", JSON.stringify({ operation: "save-rule", revision: policy.revision, rule: {
+      name: "Drag test", enabled: true, action: "block", log: false, source: { type: "network", ids: ["strict"] },
+      destination: { type: "wan", ids: [] }, service: { type: "any" } } }));
+    window.reorderCalls = 0;
+    const original = window.api;
+    window.api = (...args) => {
+      if (args[0] === "firewall-policy-set" && JSON.parse(args[1]).operation === "reorder-rules") window.reorderCalls++;
+      return original(...args);
+    };
+  });
+  await page.goto(url + "#firewall/forwarding");
+  await page.goto(url + "#firewall/rules");
+  await rows.nth(applied.length).waitFor();
+  const expect = async (want, what) => {
+    for (let i = 0; i < 50 && (await names()).join() !== want.join(); i++) await page.waitForTimeout(100);
+    if ((await names()).join() !== want.join()) throw new Error(`${what}: order ${await names()}`);
+  };
+  const before = await names();
+  const n = before.length, others = before.slice(0, -1);
+  if (before[n - 1] !== "Drag test") throw new Error(`new rule not last: ${before}`);
+  const grip = name => page.getByRole("button", { name: `Drag ${name} to reorder (or use the position box and arrows)` });
+  const target = await rows.first().boundingBox();
+  if (size === "phone") {
+    // A touch drag: pointer events with pointerType "touch", as a finger sends them
+    await grip("Drag test").scrollIntoViewIfNeeded();
+    const box = await grip("Drag test").boundingBox();
+    const first = await rows.first().boundingBox();
+    await grip("Drag test").evaluate((el, { x, y0, y1 }) => {
+      const send = (type, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7,
+        pointerType: "touch", isPrimary: true, clientX: x, clientY: y, button: 0, buttons: type === "pointerup" ? 0 : 1 }));
+      send("pointerdown", y0);
+      return new Promise(resolve => {
+        let step = 0;
+        const tick = () => {
+          step++;
+          send("pointermove", y0 + (y1 - y0) * Math.min(1, step / 8));
+          if (step < 12) requestAnimationFrame(tick);
+          else { send("pointerup", y1); resolve(); }
+        };
+        requestAnimationFrame(tick);
+      });
+    }, { x: box.x + box.width / 2, y0: box.y + box.height / 2, y1: first.y + 4 });
+  } else {
+    const box = await grip("Drag test").boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, target.y + 4, { steps: 12 });
+    await page.waitForTimeout(100);   // the drop line follows on the next frame
+    if (!await rows.first().evaluate(row => row.classList.contains("drop-before"))) throw new Error("no drop indicator while dragging");
+    await page.mouse.up();
+  }
+  await expect(["Drag test", ...others], `${size} drag to the top`);
+  if (await page.evaluate(() => window.reorderCalls) !== 1) throw new Error(`a drop made ${await page.evaluate(() => window.reorderCalls)} reorder calls`);
+  await rows.first().getByText("Pending apply", { exact: true }).waitFor();
+  // Move to position, in one step, several times in a row without reloading
+  const position = () => page.getByRole("spinbutton", { name: `Position of Drag test (1 to ${n})` });
+  await position().fill(String(n));
+  await position().press("Enter");
+  await expect([...others, "Drag test"], `Move to position ${n}`);
+  await position().fill("2");
+  await position().press("Enter");
+  await expect([others[0], "Drag test", ...others.slice(1)], "Move to position 2");
+  await position().fill(String(n));
+  await position().press("Enter");
+  await expect([...others, "Drag test"], `Move back to position ${n}`);
+  if (await page.evaluate(() => window.reorderCalls) !== 4) throw new Error("each Move to position must make exactly one staged call");
+  // An out-of-range position is refused without a call
+  await position().fill("99");
+  await position().press("Enter");
+  await page.waitForTimeout(200);
+  await expect([...others, "Drag test"], "an out-of-range position");
+  if (await page.evaluate(() => window.reorderCalls) !== 4) throw new Error("an out-of-range position was sent");
+  // Reordering only stages: an applied rule moved down is pending, nothing more
+  await page.getByRole("button", { name: `Move ${others[0]} down`, exact: true }).click();
+  await expect([others[1], others[0], ...others.slice(2), "Drag test"], "the ↓ button");
+  await rows.nth(1).getByText("Pending apply", { exact: true }).waitFor();
+  if (await page.getByRole("dialog").count()) throw new Error("reordering opened a dialog");
+  // Escape cancels a drag
+  if (size !== "phone") {
+    const box = await grip("Drag test").boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, target.y + 4, { steps: 6 });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    await expect([others[1], others[0], ...others.slice(2), "Drag test"], "a cancelled drag");
+  }
+  await page.locator("#head-pending").click();
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+  await page.locator("#pending").waitFor({ state: "hidden" });
+  await expect(applied, "Discard restores the applied order");
+  await page.evaluate(() => { delete window.reorderCalls; });
+}
+
+// Firewall → App discovery: pick a network, see what would be announced, turn it on (pending);
+// add, edit and delete a custom app; switch mDNS reflection off
+async function checkDiscovery(page) {
+  await page.goto(url + "#firewall/discovery");
+  const toggle = page.getByRole("checkbox", { name: "Help apps find Jellyfin", exact: true });
+  await toggle.waitFor();
+  if (await toggle.isChecked()) throw new Error("discovery is on by default");
+  await page.getByRole("checkbox", { name: "Help apps find Emby", exact: true }).waitFor();
+  const card = page.locator(".discovery-card").filter({ hasText: "Help apps find Jellyfin" });
+  await card.getByText("Pick a network above to see what it would announce.").waitFor();
+  await card.getByRole("checkbox", { name: "Jellyfin on IoT", exact: true }).check();
+  await card.getByText("Told to pluto, charon", { exact: true }).waitFor();
+  await card.getByText("Because of rule “Allow Jellyfin”", { exact: true }).waitFor();
+  await toggle.check();
+  await card.getByText("Pending apply", { exact: true }).waitFor();
+
+  // A custom app: refused on a port the router uses, then added, edited and deleted
+  await page.getByRole("button", { name: "Add custom app", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "New discovery app" });
+  await form.getByLabel("Name", { exact: true }).fill("Media hub");
+  await form.getByLabel("UDP port the app asks on").fill("5353");
+  await form.getByLabel(/^Questions/).fill("Where is the hub?");
+  await form.getByLabel("Server ports, in order").fill("8096 http");
+  await form.getByRole("button", { name: "Add app", exact: true }).click();
+  await form.getByRole("alert").getByText(/not one the router uses/).waitFor();
+  await form.getByLabel("UDP port the app asks on").fill("9999");
+  await form.getByRole("button", { name: "Add app", exact: true }).click();
+  await form.waitFor({ state: "hidden" });
+  const custom = page.locator(".discovery-card").filter({ hasText: "Help apps find Media hub" });
+  await custom.getByText("Custom", { exact: true }).waitFor();
+  await custom.getByText("Told to pluto, charon", { exact: false }).waitFor({ state: "detached" });
+  await custom.getByRole("checkbox", { name: "Media hub on IoT", exact: true }).check();
+  await custom.getByText("Told to pluto, charon", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Edit Media hub", exact: true }).click();
+  const editForm = page.getByRole("dialog", { name: "Edit Media hub" });
+  await editForm.getByLabel("Name", { exact: true }).fill("Media hub 2");
+  await editForm.getByRole("button", { name: "Save app", exact: true }).click();
+  const renamed = page.locator(".discovery-card").filter({ hasText: "Help apps find Media hub 2" });
+  await renamed.waitFor();
+  if (!await renamed.getByRole("checkbox", { name: "Media hub 2 on IoT", exact: true }).isChecked()) throw new Error("editing an app lost its networks");
+  await page.getByRole("button", { name: "Delete Media hub 2", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete app", exact: true }).click();
+  await renamed.waitFor({ state: "hidden" });
+
+  // mDNS reflection: on by default, one switch turns it off (pending)
+  const mdns = page.getByRole("checkbox", { name: "mDNS reflection", exact: true });
+  if (!await mdns.isChecked()) throw new Error("mDNS reflection is off by default");
+  await mdns.uncheck();
+  await page.getByText("Off on every network. The ticks are kept for when you turn it back on.").waitFor();
+
+  await page.locator("#head-pending").click();
+  for (const change of ["Turn on Jellyfin discovery", "Turn off mDNS reflection"])
+    await page.locator("#pending").getByText(change, { exact: true }).waitFor();
+  await page.locator("#pending-discard").click();
+  await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+  await page.locator("#pending").waitFor({ state: "hidden" });
+  await page.goto(url + "#firewall/rules");
+  await page.goto(url + "#firewall/discovery");
+  await toggle.waitFor();
+  if (await toggle.isChecked() || !await mdns.isChecked()) throw new Error("discard left discovery changes behind");
+}
+
 async function checkFirewall(page, size) {
   const button = name => page.getByRole("button", { name, exact: true });
   const heading = name => page.getByRole("heading", { name, exact: true });
@@ -675,7 +904,7 @@ async function checkFirewall(page, size) {
     const labels = await sections.getByRole("link").allTextContents();
     if (labels.join() !== expected.join()) throw new Error(`Firewall sub-tabs: ${labels.join(", ")}`);
   };
-  const shared = ["Rules", "UPnP & Port Forwarding"];
+  const shared = ["Rules", "UPnP & Port Forwarding", "App discovery"];
   await verifySections(shared);   // Filtering lives under Networks now
   await page.goto(url + "#firewall/services");
   await page.waitForURL(current => current.hash === "#firewall/rules");
@@ -1040,6 +1269,8 @@ async function run(engine, size) {
   } catch (error) { fail(`category navigation: ${error.message}`); }
   await checkPrinting(page).catch(error => fail(`printing: ${error.message}`));
   await checkFirewall(page, size).catch(error => fail(`firewall workflow: ${error.message}`));
+  await checkRuleOrder(page, size).catch(error => fail(`firewall rule order: ${error.message}`));
+  await checkDiscovery(page).catch(error => fail(`app discovery: ${error.message}`));
   await checkDeviceMakers(page).catch(error => fail(`device makers: ${error.message}`));
   await checkAethon(page).catch(error => fail(`Aethon survey: ${error.message}`));
   try {
@@ -1060,6 +1291,7 @@ async function run(engine, size) {
   await checkMovedCards(page).catch(error => fail(`moved cards: ${error.message}`));
   await checkOverviewUpdates(page).catch(error => fail(`overview updates card: ${error.message}`));
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
+  await checkSorting(page, size).catch(error => fail(`table sorting: ${error.message}`));
   await checkLogAiPrompt(page).catch(error => fail(`Log AI prompt: ${error.message}`));
   await checkLogAiDigestAndModels(page).catch(error => fail(`Log AI digest and models: ${error.message}`));
   await checkKeyUpgrade(page).catch(error => fail(`key upgrade wizard: ${error.message}`));

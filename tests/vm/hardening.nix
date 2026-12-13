@@ -152,7 +152,7 @@ in
         router.succeed("systemctl stop logwatch.timer")
         # A busy test VM trips the guard (CPU pressure while booting), which then rightly
         # skips everything AI for hours: lift that pause, and keep it from coming back
-        # (the service too: a check already running would pause again right after the resume)
+        # Stop the service too: a run already in flight would pause again after the resume
         router.succeed("systemctl stop helios-ai-guard.timer helios-ai-guard.service && helios-ctl logwatch-resume")
         router.succeed("helios-ctl logwatch-guard --check")
         # No model yet: logwatch is skipped by an ExecCondition (which still counts as a
