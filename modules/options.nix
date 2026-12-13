@@ -444,6 +444,11 @@ in
       # nft refuses "elements = { }", so only emit the line when there is something
       nftElems = ips: lib.optionalString (ips != [ ]) "elements = { ${lib.concatStringsSep ", " ips} }";
       inherit catalog networks names byName where admins;
+      # mDNS reflection (Firewall → App discovery): networks with "mdns" access, unless
+      # state.json "mdnsReflection" turns it off everywhere
+      mdnsNetworks = if ((state.mdnsReflection or { }).enabled or true) then where (a: a.mdns) else [ ];
+      # LAN-side UDP ports the router uses itself: a custom discovery app can't take one
+      discoveryReservedPorts = [ 1812 1813 1900 3493 5351 5353 41641 51820 ] ++ dnsPorts;
       inherit drvCatalog hardware driverOn driverSettings routerPorts portNets remote on;
       upsDevices = builtins.filter (h: h.kind == "ups") hardware;
       # Interface name for a router port: switch-chip ports keep theirs, NICs get p<mac>
@@ -488,6 +493,8 @@ in
       firewallApplied = state.firewall or { };
       discoveryRelay = state.discoveryRelay or { };
       discoveryRelayCatalog = (lib.importJSON ../pkgs/discovery-relay.json).services;
+      discoveryReservedPorts = [ 1812 1813 1900 3493 5351 5353 41641 51820 ] ++ dnsPorts;
+      mdnsReflection = { enabled = (state.mdnsReflection or { }).enabled or true; };
       inherit portForwardReservedPorts;
       portForwardsApplied = portForwards;
       dns = { networkTiers = dnsNetworkTiers; networkPorts = dnsNetworkPorts; siteNetworkTiers = cfg.dns.networkTiers; tiers = dnsTiers;

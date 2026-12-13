@@ -16,12 +16,13 @@ JELLYFIN = {"id": "jellyfin", "name": "Jellyfin / Emby",
 TV, SERVER = "10.30.0.20", "10.20.0.10"
 CATALOG = json.loads((Path(relay.__file__).parent / "discovery-relay.json").read_text())["services"]
 JF = next(s for s in CATALOG if s["id"] == "jellyfin")
-QUESTION, PORT, INFO = JF["question"].encode(), JF["port"], JF["info"]
+QUESTION, PORT, INFO = JF["questions"][0].encode(), JF["port"], JF["info"]
+EMBY = next(s for s in CATALOG if s["id"] == "emby")
 
 
-def data(rules, listen=("family",)):
+def data(rules, listen=("family",), apps=("jellyfin",)):
     return {
-        "relays": [{**s, "listen": list(listen) if s["id"] == "jellyfin" else []} for s in CATALOG],
+        "relays": [{**s, "listen": list(listen) if s["id"] in apps else []} for s in CATALOG],
         "networks": [{"name": "trusted", "prefix": "10.20.0"}, {"name": "family", "prefix": "10.30.0"}],
         "devices": [{"mac": "02:00:00:00:20:10", "ip": SERVER, "vlan": "trusted", "groups": ["media"]},
                     {"mac": "02:00:00:00:30:20", "ip": TV, "vlan": "family", "groups": []}],
@@ -65,10 +66,12 @@ class Relay(unittest.TestCase):
 
     def test_exact_question_only(self):
         r = self.make()
-        for payload in (b"Who is JellyfinServer?\n", b"who is JellyfinServer?", b"Who is JellyfinServer", b"",
+        for payload in (b"Who is JellyfinServer?\n", b"WHO IS JELLYFINSERVER?", b" Who is JellyfinServer?", b"Who is JellyfinServer", b"",
                         b"Who is JellyfinServer?" * 2, b"Who is EmbyServer?"):
             self.assertEqual(r.answer("family", PORT, TV, payload), [], payload)
         self.assertEqual(self.fetched, [])
+        # Both spellings Jellyfin clients use
+        self.assertEqual(len(r.answer("family", PORT, TV, b"who is JellyfinServer?")), 1)
 
     def test_source_must_be_inside_the_network(self):
         r = self.make(rules=[rule("all", {"type": "network", "ids": ["family"]}, {"type": "group", "ids": ["media"]})])
@@ -171,15 +174,18 @@ class Catalog(unittest.TestCase):
         self.assertIn("jellyfin", relay.check_catalog(CATALOG))
 
     def test_bad_entries_are_refused(self):
-        for change in ({"port": 80}, {"question": ""}, {"servers": []}, {"servers": [{"port": 1, "scheme": "ftp"}]},
-                       {"info": {"path": "x", "id": "Id", "name": "N"}}, {"reply": {"A": 1}}, {"id": "Bad id"}):
+        for change in ({"port": 80}, {"questions": []}, {"questions": [""]}, {"questions": ["a", "a"]}, {"servers": []},
+                       {"servers": [{"port": 1, "scheme": "ftp"}]}, {"info": {"path": "x", "id": "Id", "name": "N"}},
+                       {"info": {"path": "/a b", "id": "Id", "name": "N"}}, {"info": {**INFO, "unless": {"A": 1}}},
+                       {"reply": {"A": 1}}, {"reply": {"A": "{secret}"}}, {"reply": {"A": "{0}"}}, {"reply": {"A": "{url.__class__}"}},
+                       {"reply": {}}, {"id": "Bad id"}, {"name": ""}, {"port": True}):
             with self.assertRaises(ValueError, msg=change):
                 relay.check_catalog([{**JF, **change}])
         with self.assertRaises(ValueError):
             relay.check_catalog([JF, JF])
 
     def test_a_second_service_on_the_same_port(self):
-        other = {**JF, "id": "other", "name": "Other", "question": "Who is OtherServer?",
+        other = {**JF, "id": "other", "name": "Other", "questions": ["Who is OtherServer?"],
                  "reply": {"Url": "{url}", "Who": "{name}"}}
         d = data([TV_TO_SERVER])
         d["relays"].append({**other, "listen": ["family"]})
@@ -189,6 +195,30 @@ class Catalog(unittest.TestCase):
                          {"Url": f"http://{SERVER}:8096", "Who": "Box"})
         self.assertEqual(json.loads(r.answer("family", PORT, TV, QUESTION)[0])["Name"], "Box")
         self.assertEqual(r.answer("family", PORT + 1, TV, QUESTION), [])
+
+
+    def test_reserved_ports_and_clashing_questions(self):
+        with self.assertRaisesRegex(ValueError, "used by the router"):
+            relay.check_catalog([{**JF, "port": 5353}], reserved={5353})
+        with self.assertRaisesRegex(ValueError, "already answers"):
+            relay.check_catalog([JF, {**JF, "id": "copy", "questions": [JF["questions"][1], "Who else?"]}])
+        # The same question on another port is a different app
+        relay.check_catalog([JF, {**JF, "id": "elsewhere", "port": PORT + 1}])
+
+    def test_jellyfin_and_emby_share_the_port_but_not_servers(self):
+        both = data([TV_TO_SERVER], apps=("jellyfin", "emby"))
+        pages = {"jellyfin": {"Id": "aaa", "ServerName": "Jelly", "ProductName": "Jellyfin Server"}}
+
+        def fetch(scheme, ip, port, info):
+            return relay.parse_info(json.dumps(pages["jellyfin"]), info)
+        r = relay.Relay(relay.build_table(both), fetch=fetch, log=lambda t: None)
+        self.assertEqual(r.listeners(), [("family", PORT)])
+        self.assertEqual(json.loads(r.answer("family", PORT, TV, b"who is JellyfinServer?")[0])["Name"], "Jelly")
+        self.assertEqual(r.answer("family", PORT, TV, b"who is EmbyServer?"), [], "an Emby app hears nothing of a Jellyfin server")
+        pages["jellyfin"] = {"Id": "bbb", "ServerName": "Emby box"}
+        r = relay.Relay(relay.build_table(both), fetch=fetch, log=lambda t: None)
+        reply = json.loads(r.answer("family", PORT, "10.30.0.20", b"who is MediaBrowserServer_v2?")[0])
+        self.assertEqual(reply, {"Address": f"http://{SERVER}:8096", "Id": "bbb", "Name": "Emby box"})
 
 
 class Fetch(unittest.TestCase):

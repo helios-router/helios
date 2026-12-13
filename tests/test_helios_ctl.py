@@ -299,7 +299,7 @@ class HeliosCtl(unittest.TestCase):
                              ({"enabled": True, "networks": ["family", "family"]}, "twice"),
                              ({"enabled": "yes", "networks": ["family"]}, "boolean"),
                              ({"enabled": True, "networks": "family"}, "list"),
-                             ({"service": "plex", "enabled": True, "networks": ["family"]}, "unknown discovery service")):
+                             ({"service": "plex", "enabled": True, "networks": ["family"]}, "unknown discovery app")):
             request = {"service": "jellyfin", **bad}
             self.assertIn(message, self.helios("discovery-relay-set", json.dumps(request), ok=False)["error"], bad)
         saved = self.helios("discovery-relay-set", json.dumps({"service": "jellyfin", "enabled": True, "networks": ["family", "iot"]}))
@@ -320,7 +320,56 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual(state["discoveryRelay"]["jellyfin"], {"enabled": False, "networks": []})
         state["discoveryRelay"]["plex"] = {"enabled": False, "networks": []}
         write_json(os.path.join(self.cfg, "state.json"), state)
-        self.assertIn("unknown service", self.helios("discovery-relay", ok=False)["error"])
+        self.assertIn("unknown app", self.helios("discovery-relay", ok=False)["error"])
+
+    def test_custom_discovery_apps_and_mdns_reflection(self):
+        app = {"name": "Media hub", "port": 9999, "questions": ["Where is the hub?"],
+               "servers": [{"port": 8080, "scheme": "http"}],
+               "info": {"path": "/api/info", "id": "uuid", "name": "title"},
+               "reply": {"url": "{url}", "who": "{name}", "id": "{id}", "v": None}}
+
+        def edit(ok=True, **body):
+            return self.helios("discovery-relay-set", json.dumps(body), ok=ok)
+        view = self.helios("discovery-relay")
+        self.assertEqual([a["id"] for a in view["services"]], ["jellyfin", "emby"])
+        self.assertFalse(any(a["custom"] for a in view["services"]))
+        for bad, message in (({"port": 5353}, "used by the router"), ({"port": 80}, "1025"),
+                             ({"questions": ["who is EmbyServer?"], "port": 7359}, "already answers"),
+                             ({"reply": {"x": "{password}"}}, "reply"), ({"info": {"path": "api", "id": "a", "name": "b"}}, "info page"),
+                             ({"name": " "}, "name")):
+            self.assertIn(message, edit(ok=False, operation="save-app", app={**app, **bad})["error"], bad)
+        saved = edit(operation="save-app", app=app)
+        custom = next(a for a in saved["services"] if a["custom"])
+        self.assertRegex(custom["id"], r"^app-[0-9a-f]{8}$")
+        self.assertEqual((custom["name"], custom["enabled"]), ("Media hub", False))
+        self.assertIn("Add discovery app Media hub", self.helios("pending")["changes"])
+        self.assertIn("unknown discovery app", edit(ok=False, service="nope", enabled=True, networks=["family"])["error"])
+        edit(service=custom["id"], enabled=True, networks=["family"])
+        edit(operation="save-app", app={**app, "id": custom["id"], "name": "Media hub 2"})
+        self.assertIn("Add discovery app Media hub 2", self.helios("pending")["changes"])   # still new since the last apply
+        self.assertIn("no custom", edit(ok=False, operation="save-app", app={**app, "id": "jellyfin"})["error"])
+        self.assertIn("no custom", edit(ok=False, operation="delete-app", id="jellyfin")["error"])
+        edit(operation="delete-app", id=custom["id"])
+        state = load_json(os.path.join(self.cfg, "state.json"))
+        self.assertNotIn("discoveryApps", state)
+        self.assertNotIn(custom["id"], state.get("discoveryRelay", {}))
+
+        # mDNS reflection: on by default, per-network ticks are the networks' own "mdns" access
+        mdns = self.helios("discovery-relay")["mdns"]
+        self.assertTrue(mdns["enabled"])
+        on = [n["name"] for n in mdns["networks"] if n["on"]]
+        self.assertIn("family", on)
+        self.assertNotIn("mgmt", [n["name"] for n in mdns["networks"]])
+        view = edit(operation="mdns", enabled=True, networks=[n for n in on if n != "family"] + ["strict"])
+        self.assertEqual({n["name"] for n in view["mdns"]["networks"] if n["on"]}, (set(on) - {"family"}) | {"strict"})
+        networks = {n["name"]: n for n in load_json(os.path.join(self.cfg, "state.json"))["networks"]}
+        self.assertEqual(networks["family"]["access"]["mdns"], False)
+        self.assertEqual(networks["strict"]["access"]["mdns"], True)
+        self.assertNotIn("mdns", networks["trusted"].get("access", {}), "a role default isn't copied as an override")
+        self.assertIn("mDNS reflection", edit(ok=False, operation="mdns", networks=["mgmt"])["error"])
+        edit(operation="mdns", enabled=False)
+        self.assertIn("Turn off mDNS reflection", self.helios("pending")["changes"])
+        self.assertFalse(self.helios("discovery-relay")["mdns"]["enabled"])
 
     def test_discovery_relay_table_follows_the_firewall_rules(self):
         tv = {"mac": "02:00:00:00:30:01", "name": "living-room-tv", "vlan": "family"}

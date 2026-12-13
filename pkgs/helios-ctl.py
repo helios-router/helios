@@ -1417,62 +1417,98 @@ def cmd_firewall_policy_set(a):
     out({"ok": True, "id": result_id, "policy": view})
 
 
-# ------------------------------------------------- discovery relay
-# state.json "discoveryRelay": {"<service>": {"enabled": bool, "networks": [names]}},
-# services from pkgs/discovery-relay.json. The relay (pkgs/discovery_relay.py,
-# modules/discovery-relay.nix) answers apps' discovery broadcasts (Jellyfin's
-# "Who is JellyfinServer?") on those networks, for servers the firewall rules
-# already let the asking device reach.
+# ------------------------------------------------- app discovery
+# Firewall → App discovery holds three things:
+#  - state.json "discoveryRelay": {"<app id>": {"enabled": bool, "networks": [names]}} for the
+#    built-in apps (pkgs/discovery-relay.json) and the admin's own ("discoveryApps": [app]);
+#    the relay (pkgs/discovery_relay.py, modules/discovery-relay.nix) answers those apps'
+#    discovery broadcasts for servers the firewall rules already let the asker reach;
+#  - "mdnsReflection": {"enabled": bool} (default on), the master switch for avahi's mDNS
+#    reflection between networks whose access has "mdns" (modules/lagrange.nix).
 DISCOVERY_OFF = {"enabled": False, "networks": []}
+DISCOVERY_APP_LIMIT = 16
+# UDP ports on the LAN side the router uses itself (RADIUS, SSDP, NUT, NAT-PMP, mDNS,
+# Tailscale, WireGuard); config.json adds the DNS profile ports
+DISCOVERY_RESERVED = [1812, 1813, 1900, 3493, 5351, 5353, 41641, 51820]
 
 
-def discovery_catalog():
-    import discovery_relay
-    services = CFG.get("discoveryRelayCatalog") or read_json(
+def discovery_reserved():
+    return set(CFG.get("discoveryReservedPorts") or DISCOVERY_RESERVED)
+
+
+def discovery_builtin():
+    return CFG.get("discoveryRelayCatalog") or read_json(
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "discovery-relay.json"), {"services": []})["services"]
-    discovery_relay.check_catalog(services)
-    return services
+
+
+def discovery_catalog(state):
+    """Built-in apps, then the admin's own, checked together (no two answer the same question)."""
+    import discovery_relay
+    custom = state.get("discoveryApps", [])
+    if not isinstance(custom, list) or len(custom) > DISCOVERY_APP_LIMIT:
+        fail(f"discoveryApps must be a list of at most {DISCOVERY_APP_LIMIT} apps")
+    builtin_ids = {app["id"] for app in discovery_builtin()}
+    for app in custom:
+        if isinstance(app, dict) and app.get("id") in builtin_ids:
+            fail(f"discovery app ID {app['id']!r} is a built-in app's")
+        problem = discovery_relay.catalog_problem(app, discovery_reserved())
+        if problem:
+            name = app.get("name") if isinstance(app, dict) else None
+            fail(f"discovery app {name or '?'}: {problem}")
+    apps = discovery_builtin() + [{**app, "custom": True} for app in custom]
+    try:
+        discovery_relay.check_catalog([{k: v for k, v in app.items() if k != "custom"} for app in apps])
+    except ValueError as error:
+        fail(str(error))
+    return apps
 
 
 def discovery_settings(state):
-    """The validated settings, one entry per catalog service (Nix checks the same
-    in modules/discovery-relay.nix)."""
+    """The validated settings, one entry per app (Nix checks the same in modules/discovery-relay.nix)."""
     saved = state.get("discoveryRelay", {})
-    catalog = {service["id"]: service for service in discovery_catalog()}
+    catalog = {app["id"]: app for app in discovery_catalog(state)}
     if not isinstance(saved, dict):
         fail("discoveryRelay must be an object")
     unknown = set(saved) - set(catalog)
     if unknown:
-        fail(f"discovery relay: unknown service {sorted(unknown)[0]!r}")
+        fail(f"discovery relay: unknown app {sorted(unknown)[0]!r}")
     rule_networks, _ = firewall_targets(state)
     result = {}
-    for key, service in catalog.items():
+    for key, app in catalog.items():
         settings = saved.get(key, DISCOVERY_OFF)
         if not isinstance(settings, dict) or set(settings) - {"enabled", "networks"}:
-            fail(f"{service['name']} discovery takes only enabled and networks")
+            fail(f"{app['name']} discovery takes only enabled and networks")
         enabled, networks = settings.get("enabled", False), settings.get("networks", [])
         if type(enabled) is not bool:
-            fail(f"{service['name']} discovery: enabled must be a boolean")
+            fail(f"{app['name']} discovery: enabled must be a boolean")
         if not isinstance(networks, list) or len(networks) > 16 or not all(isinstance(n, str) for n in networks):
-            fail(f"{service['name']} discovery: networks must be a list of at most 16 network names")
+            fail(f"{app['name']} discovery: networks must be a list of at most 16 network names")
         if len(set(networks)) != len(networks):
-            fail(f"{service['name']} discovery lists a network twice")
+            fail(f"{app['name']} discovery lists a network twice")
         for name in networks:
             if name not in rule_networks:
-                fail(f"{service['name']} discovery: {name!r} is not a network firewall rules can use")
+                fail(f"{app['name']} discovery: {name!r} is not a network firewall rules can use")
         if enabled and not networks:
-            fail(f"choose at least one network for {service['name']} discovery")
+            fail(f"choose at least one network for {app['name']} discovery")
         result[key] = {"enabled": enabled, "networks": list(networks)}
+    mdns = state.get("mdnsReflection", {"enabled": True})
+    if not isinstance(mdns, dict) or set(mdns) - {"enabled"} or type(mdns.get("enabled", True)) is not bool:
+        fail("mdnsReflection takes only enabled (a boolean)")
     return result
+
+
+def mdns_enabled(state):
+    return (state.get("mdnsReflection") or {}).get("enabled", True)
 
 
 def discovery_relay_input(state, listen):
     """What modules/discovery-relay.nix hands the relay, built from a state.
-    `listen`: {service id: [networks]}."""
+    `listen`: {app id: [networks]}."""
     policy = firewall_validate(state)
     networks, devices = firewall_targets(state)
     return {
-        "relays": [{**service, "listen": list(listen.get(service["id"], []))} for service in discovery_catalog()],
+        "relays": [{**app, "listen": list(listen.get(app["id"], []))} for app in discovery_catalog(state)],
+        "reservedPorts": sorted(discovery_reserved()),
         "networks": [{"name": n["name"], "prefix": n["prefix"]} for n in networks.values()],
         "devices": [{"mac": mac, "ip": d["ip"], "vlan": d["vlan"], "groups": d.get("groups", [])}
                     for mac, d in devices.items()],
@@ -1486,19 +1522,30 @@ def discovery_view(state):
     import discovery_relay
     settings = discovery_settings(state)
     networks, _ = firewall_targets(state)
-    catalog = discovery_catalog()
+    catalog = discovery_catalog(state)
     # Preview every network, so the page can say what picking one would do
-    table = discovery_relay.build_table(discovery_relay_input(state, {s["id"]: list(networks) for s in catalog}))
+    table = discovery_relay.build_table(discovery_relay_input(state, {a["id"]: list(networks) for a in catalog}))
     applied = CFG.get("discoveryRelay") or {}
     names = {d["ip"]: d["name"] for d in state["devices"] if d.get("ip") and d.get("name")}
+    applied_networks = {n["name"]: n for n in CFG.get("networks") or []}
+    lan = [n for n in state.get("networks") or CATALOG.get("defaults", []) if n.get("role") != "mgmt"]
     return {
         "networks": [{"name": n["name"], "label": n.get("label") or n["name"]} for n in networks.values()],
-        "services": [{"id": s["id"], "name": s["name"], "help": s.get("help", ""), "port": s["port"],
-                      "serverPorts": [p["port"] for p in s["servers"]], **settings[s["id"]],
-                      "applied": {**DISCOVERY_OFF, **(applied.get(s["id"]) or {})}} for s in catalog],
+        "reservedPorts": sorted(discovery_reserved()),
+        "services": [{**{k: app[k] for k in ("id", "name", "port", "questions", "servers", "info", "reply")},
+                      "help": app.get("help", ""), "custom": app.get("custom", False),
+                      **settings[app["id"]], "applied": {**DISCOVERY_OFF, **(applied.get(app["id"]) or {})}}
+                     for app in catalog],
         "announcements": [{**a, "serverName": names.get(a["server"]),
                            "clientNames": None if a["clients"] is None else [names.get(c.removesuffix("/32"), c) for c in a["clients"]]}
                           for a in discovery_relay.summary(table)],
+        "mdns": {
+            "enabled": mdns_enabled(state),
+            "applied": (CFG.get("mdnsReflection") or {}).get("enabled", True),
+            "networks": [{"name": n["name"], "label": n.get("label") or n["name"], "on": bool(resolve_access(n).get("mdns")),
+                          "applied": bool(((applied_networks.get(n["name"]) or {}).get("access") or {}).get("mdns"))
+                          if n["name"] in applied_networks else bool(resolve_access(n).get("mdns"))} for n in lan],
+        },
     }
 
 
@@ -1506,16 +1553,29 @@ def describe_discovery(old, new):
     def settings(state, key):
         value = (state.get("discoveryRelay") or {}).get(key) if isinstance(state.get("discoveryRelay"), dict) else None
         return {**DISCOVERY_OFF, **value} if isinstance(value, dict) else DISCOVERY_OFF
-    for service in discovery_catalog():
-        before, after = settings(old, service["id"]), settings(new, service["id"])
+
+    def apps(state):
+        value = state.get("discoveryApps")
+        return {a["id"]: a for a in value if isinstance(a, dict) and "id" in a} if isinstance(value, list) else {}
+    before_apps, after_apps = apps(old), apps(new)
+    for key, app in after_apps.items():
+        if before_apps.get(key) != app:
+            yield f"{'Edit' if key in before_apps else 'Add'} discovery app {app.get('name', key)}"
+    for key, app in before_apps.items():
+        if key not in after_apps:
+            yield f"Remove discovery app {app.get('name', key)}"
+    for app in discovery_builtin() + list(after_apps.values()):
+        before, after = settings(old, app["id"]), settings(new, app["id"])
         if before["enabled"] != after["enabled"]:
-            yield f"Turn {'on' if after['enabled'] else 'off'} {service['name']} discovery"
+            yield f"Turn {'on' if after['enabled'] else 'off'} {app['name']} discovery"
         elif before["networks"] != after["networks"] and after["enabled"]:
-            yield f"Change {service['name']} discovery networks"
+            yield f"Change {app['name']} discovery networks"
+    if mdns_enabled(old) != mdns_enabled(new):
+        yield f"Turn {'on' if mdns_enabled(new) else 'off'} mDNS reflection"
 
 
 def discovery_rename_network(state, old_name, new_name=None):
-    """Follow a renamed network; drop a removed one (turning a service off when none are left)."""
+    """Follow a renamed network; drop a removed one (turning an app off when none are left)."""
     saved = state.get("discoveryRelay")
     if not isinstance(saved, dict):
         return
@@ -1529,22 +1589,86 @@ def discovery_rename_network(state, old_name, new_name=None):
                     settings["enabled"] = False
 
 
+def discovery_app(payload, existing):
+    """A custom app from the page's form: the catalog fields only, with a new ID when it has none."""
+    if not isinstance(payload, dict):
+        fail("expected a discovery app object")
+    app = {k: payload[k] for k in ("name", "help", "port", "questions", "servers", "info", "reply") if k in payload}
+    if isinstance(app.get("name"), str):
+        app["name"] = app["name"].strip()
+    if isinstance(app.get("questions"), list):
+        app["questions"] = [q for q in app["questions"] if q != ""]
+    if not app.get("help"):
+        app.pop("help", None)
+    if "id" in payload:
+        if not any(a["id"] == payload["id"] for a in existing):
+            fail("no custom discovery app with that ID")
+        app["id"] = payload["id"]
+    else:
+        if len(existing) >= DISCOVERY_APP_LIMIT:
+            fail(f"at most {DISCOVERY_APP_LIMIT} custom discovery apps")
+        app["id"] = f"app-{secrets.token_hex(4)}"
+    return app
+
+
 def cmd_discovery_relay(a):
     out({"ok": True, **discovery_view(load_state())})
 
 
 def cmd_discovery_relay_set(a):
     request = parse_json_arg(a.json)
-    service = request.get("service")
+    operation = request.get("operation", "settings")
     with Lock():
         require_idle_apply()
         state = load_state()
         current = discovery_settings(state)
-        if service not in current:
-            fail("unknown discovery service")
-        settings = {"enabled": request.get("enabled", current[service]["enabled"]),
-                    "networks": request.get("networks", current[service]["networks"])}
-        state.setdefault("discoveryRelay", {})[service] = settings
+        if operation == "settings":
+            app = request.get("service")
+            if app not in current:
+                fail("unknown discovery app")
+            state.setdefault("discoveryRelay", {})[app] = {
+                "enabled": request.get("enabled", current[app]["enabled"]),
+                "networks": request.get("networks", current[app]["networks"])}
+        elif operation == "save-app":
+            custom = list(state.get("discoveryApps") or [])
+            app = discovery_app(request.get("app"), custom)
+            index = next((i for i, x in enumerate(custom) if x["id"] == app["id"]), None)
+            if index is None:
+                custom.append(app)
+            else:
+                custom[index] = app
+            state["discoveryApps"] = custom
+        elif operation == "delete-app":
+            custom = list(state.get("discoveryApps") or [])
+            if not any(x["id"] == request.get("id") for x in custom):
+                fail("no custom discovery app with that ID")
+            state["discoveryApps"] = [x for x in custom if x["id"] != request["id"]]
+            if not state["discoveryApps"]:
+                del state["discoveryApps"]
+            (state.get("discoveryRelay") or {}).pop(request["id"], None)
+        elif operation == "mdns":
+            enabled = request.get("enabled", mdns_enabled(state))
+            if type(enabled) is not bool:
+                fail("mDNS reflection: enabled must be a boolean")
+            state["mdnsReflection"] = {"enabled": enabled}
+            if "networks" in request:
+                chosen = request["networks"]
+                lan = [n for n in state_networks(state) if n.get("role") != "mgmt"]
+                if not isinstance(chosen, list) or not all(isinstance(x, str) for x in chosen) \
+                        or set(chosen) - {n["name"] for n in lan}:
+                    fail("mDNS reflection: choose networks from the list")
+                for n in lan:
+                    default = bool((ROLES.get(n.get("role")) or {}).get("access", {}).get("mdns"))
+                    access = dict(n.get("access") or {})
+                    access.pop("mdns", None)
+                    if (n["name"] in chosen) != default:
+                        access["mdns"] = n["name"] in chosen
+                    if access:
+                        n["access"] = access
+                    else:
+                        n.pop("access", None)
+        else:
+            fail("unknown discovery operation")
         discovery_settings(state)
         save_state(state)
         view = discovery_view(state)
@@ -10456,8 +10580,8 @@ def main():
     x = sub.add_parser("firewall-policy-set")
     x.add_argument("json")
     x.set_defaults(fn=cmd_firewall_policy_set)
-    sub.add_parser("discovery-relay", help="the discovery relay's services, settings and what it would announce").set_defaults(fn=cmd_discovery_relay)
-    x = sub.add_parser("discovery-relay-set", help='{"service": "jellyfin", "enabled": true, "networks": ["family"]}')
+    sub.add_parser("discovery-relay", help="App discovery: apps, settings, mDNS reflection and what the relay would announce").set_defaults(fn=cmd_discovery_relay)
+    x = sub.add_parser("discovery-relay-set", help='{"service": "jellyfin", "enabled": true, "networks": ["family"]}; operation save-app, delete-app or mdns')
     x.add_argument("json")
     x.set_defaults(fn=cmd_discovery_relay_set)
     x = sub.add_parser("firewall-media-migration")

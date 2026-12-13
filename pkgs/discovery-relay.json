@@ -1,15 +1,69 @@
 {
-  "_comment": "Services the discovery relay (pkgs/discovery_relay.py) can answer for. Each: the UDP port and exact question its apps broadcast, the server's TCP ports in order of preference (a firewall rule must allow one), the server's public info page and the fields holding its Id and name, and the reply, where {url}, {id} and {name} are filled in and null stays null.",
+  "_comment": "Built-in apps for the discovery relay (pkgs/discovery_relay.py). Each: the UDP port and exact questions its apps broadcast, the server's TCP ports in order of preference (a firewall rule must allow one), the server's public info page with the JSON fields holding its ID and name (and `unless`: skip a server whose page has one of these values), and the reply, where {url}, {id} and {name} are filled in and null stays null. Admins add their own in Photosphere (state.json discoveryApps), checked the same way.",
   "services": [
     {
       "id": "jellyfin",
       "name": "Jellyfin",
-      "help": "Jellyfin apps (Roku, Android TV, phones) find servers on other networks.",
+      "help": "Jellyfin apps (Roku, Android TV, Fire TV, phones) find a Jellyfin server on another network.",
       "port": 7359,
-      "question": "Who is JellyfinServer?",
-      "servers": [{ "port": 8096, "scheme": "http" }, { "port": 8920, "scheme": "https" }],
-      "info": { "path": "/System/Info/Public", "id": "Id", "name": "ServerName" },
-      "reply": { "Address": "{url}", "Id": "{id}", "Name": "{name}", "EndpointAddress": null }
+      "questions": [
+        "Who is JellyfinServer?",
+        "who is JellyfinServer?"
+      ],
+      "servers": [
+        {
+          "port": 8096,
+          "scheme": "http"
+        },
+        {
+          "port": 8920,
+          "scheme": "https"
+        }
+      ],
+      "info": {
+        "path": "/System/Info/Public",
+        "id": "Id",
+        "name": "ServerName"
+      },
+      "reply": {
+        "Address": "{url}",
+        "Id": "{id}",
+        "Name": "{name}",
+        "EndpointAddress": null
+      }
+    },
+    {
+      "id": "emby",
+      "name": "Emby",
+      "help": "Emby apps find an Emby server on another network. Jellyfin servers are left out.",
+      "port": 7359,
+      "questions": [
+        "who is EmbyServer?",
+        "who is MediaBrowserServer_v2?"
+      ],
+      "servers": [
+        {
+          "port": 8096,
+          "scheme": "http"
+        },
+        {
+          "port": 8920,
+          "scheme": "https"
+        }
+      ],
+      "info": {
+        "path": "/System/Info/Public",
+        "id": "Id",
+        "name": "ServerName",
+        "unless": {
+          "ProductName": "Jellyfin Server"
+        }
+      },
+      "reply": {
+        "Address": "{url}",
+        "Id": "{id}",
+        "Name": "{name}"
+      }
     }
   ]
 }

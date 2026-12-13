@@ -1,6 +1,7 @@
 # Discovery relay end to end: a TV on family broadcasts Jellyfin's question and hears
 # about a server on trusted, because a rule lets the TV reach it on 8096. With the
-# rule off it hears nothing; with the relay off UDP 7359 isn't open at all.
+# rule off it hears nothing; with the relay off UDP 7359 isn't open at all, and with
+# mDNS reflection off neither is 5353.
 # Nodes sort as media (1), router (2), tv (3): common.nodeMac gives their MACs.
 { self }:
 
@@ -43,6 +44,8 @@ let common = import ./common.nix; in
             }];
           };
           discoveryRelay.jellyfin = { enabled = relayOn; networks = if relayOn then [ "family" ] else [ ]; };
+          # The "off" specialisation also switches mDNS reflection off everywhere
+          mdnsReflection.enabled = relayOn;
         };
       in {
         imports = [ (common.router self) ];
@@ -105,6 +108,7 @@ let common = import ./common.nix; in
         assert 'iifname "family" udp dport 7359' in ruleset, ruleset
         assert 'iifname "trusted" udp dport 7359' not in ruleset
         assert 'iifname "wan" udp dport 7359' not in ruleset
+        assert 'iifname "family" udp dport 5353' in ruleset, "mDNS reflection is on by default"
         assert ask(media, "vlan20") is None, "answered on a network nobody chose"
         pid = router.succeed("systemctl show -P MainPID helios-discovery-relay.service").strip()
         user = router.succeed(f"ps -o user= -p {pid}").strip()
@@ -122,7 +126,10 @@ let common = import ./common.nix; in
     with subtest("with the relay off, the port is closed and nothing answers"):
         switch("off")
         router.fail("systemctl is-active helios-discovery-relay.service")
-        assert "dport 7359" not in router.succeed("nft list ruleset")
+        ruleset = router.succeed("nft list ruleset")
+        assert "dport 7359" not in ruleset
+        assert "dport 5353" not in ruleset, "mDNS reflection off leaves 5353 open"
+        router.succeed("grep -Eq '^allow-interfaces ?= ?lo$' /etc/avahi/avahi-daemon.conf")
         assert ask(tv, "vlan30") is None
   '';
 }

@@ -57,22 +57,43 @@ This section has separate cards for saved manual forwards and automatic UPnP lea
 
 Some apps find their server by asking every device on the network. The Jellyfin apps (Roku, Android TV, phones) broadcast "Who is JellyfinServer?" on UDP 7359. HeliOS keeps networks apart, so a TV on Family never hears a server on Trusted, even when a rule lets the TV reach it. Until now you had to type the server's address into the app.
 
-Turn on **Help apps find Jellyfin** and tick the networks it should answer on. HeliOS then answers for the server, but only when your rules already let the asking device reach it:
+### Built-in apps: Jellyfin and Emby
 
-- A server counts only when an enabled **Allow** rule names it: a device, a group, or a single IP address as **To**, with an app or port that includes 8096 or 8920 (the built-in **Jellyfin / Emby** app does). A rule to a whole network or to "any" names no particular server, so nothing is announced for it.
+Turn on **Help apps find Jellyfin** (or **Emby**) and tick the networks it should answer on. HeliOS then answers for the server, but only when your rules already let the asking device reach it:
+
+- A server counts only when an enabled **Allow** rule names it: a device, a group, or a single IP address as **To**, with an app or port that includes one of the app's server ports (8096 or 8920 for Jellyfin and Emby; the built-in **Jellyfin / Emby** app covers both). A rule to a whole network or to "any" names no particular server, so nothing is announced for it.
 - For each device that asks, the rules are checked as the firewall checks them: the first matching rule decides. A Block above the Allow keeps that device from hearing about the server. A device that no rule lets in hears nothing.
 - HeliOS reads the server's name and ID from its public info page (`/System/Info/Public`) and replies itself, from the router's address on that network, pointing at `http://<server>:8096`, or `https://<server>:8920` when the rules allow only that port. It doesn't use the server's own published address, which is often wrong in Docker or Unraid setups.
-- The card lists what HeliOS will announce, to which devices, and because of which rule. Networks with no rule yet say so.
+- Jellyfin and Emby ask on the same port. HeliOS tells Emby apps only about servers that don't say they're Jellyfin, so each app hears about its own kind of server.
+- Each card lists what HeliOS will announce, to which devices, and because of which rule. Networks with no rule yet say so.
 
-It is off by default. UDP 7359 opens on the router only on the networks you pick, and only while it's on. It never listens on WAN. The relay runs as an unprivileged, sandboxed service (`helios-discovery-relay`) and answers each device only a few times a minute.
+It is off by default. The app's UDP port opens on the router only on the networks you pick, and only while it's on. It never listens on WAN. The relay runs as an unprivileged, sandboxed service (`helios-discovery-relay`) and answers each device only a few times a minute.
 
-What it doesn't do:
+### Custom apps
+
+**Add custom app** describes another app that finds its server the same way: a fixed question on UDP and a JSON answer.
+
+| Field | What to enter |
+|---|---|
+| UDP port the app asks on | Above 1024, and not one the router uses itself (mDNS, SSDP, RADIUS, NUT, NAT-PMP, Tailscale, WireGuard, DNS profiles). |
+| Questions | The exact bytes the app sends, one per line (up to four). No other app may answer the same question on the same port. |
+| Server ports, in order | Such as `8080 http, 8443 https`. HeliOS offers the first one the rules allow. |
+| Info page, ID field, name field | A JSON page on the server (no sign-in) and the fields holding its ID and name. |
+| Reply | A JSON object. `{url}`, `{id}` and `{name}` are filled in; `null` stays `null`. |
+
+A custom app follows your rules exactly as the built-in ones do, and is staged until you apply.
+
+### mDNS reflection
+
+Printers, AirPlay, Chromecast and other devices that announce themselves with mDNS (Bonjour) can be found from every ticked network. It is on by default for the roles that allow it (each network's "mDNS" access under Networks; the ticks here are the same setting). The switch turns it off on every network at once, and keeps the ticks for when you turn it back on.
+
+Unlike the apps above, mDNS reflection isn't limited by your rules: every device on a ticked network sees the names of the others, even where a rule doesn't let it connect. It doesn't open any ports. Turning it off also hides the router's shared printers from other networks.
+
+### What it doesn't do
 
 - An app that saved an old server address keeps using it. Remove the server in the app, then search again.
-- It doesn't relay Plex, Emby or DLNA/SSDP discovery. Those use other protocols. You can still connect them by address.
-- It doesn't open any port to the server. Add the Allow rule first; the card links to the rules.
-
-The relay's services are listed in `pkgs/discovery-relay.json`. A service whose apps ask the same way (a fixed UDP question, a JSON info page, a JSON reply) needs only an entry there.
+- SSDP and DLNA (Plex, Sonos, smart-TV remote apps) aren't relayed between networks yet. Plex apps usually find servers through your Plex account instead. You can still connect them by address.
+- It doesn't open any port to the server. Add the Allow rule first; the Rules page has it.
 
 ## Order and what happens when nothing matches
 

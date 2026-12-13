@@ -9,13 +9,19 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Added
 - **Firewall → App discovery**: HeliOS can help apps find a server on another network.
-  Turn on **Help apps find Jellyfin** and pick the networks to answer on. A Jellyfin app
-  (Roku, Android TV, phones) searching from one of them then finds a Jellyfin server on
+  Turn on **Help apps find Jellyfin** (or **Emby**) and pick the networks to answer on. A
+  Jellyfin app (Roku, Android TV, phones) searching from one of them then finds a server on
   another network, so you no longer type its address by hand. It never opens access by
   itself: HeliOS announces a server only to the devices your firewall rules already let
-  reach it on Jellyfin's port (first match wins, as in the rules), and stays quiet
-  otherwise. Off by default; UDP 7359 opens only on the networks you pick, and only while
-  it's on. More services can be added to its catalog (`pkgs/discovery-relay.json`).
+  reach it on the app's port (first match wins, as in the rules), and stays quiet
+  otherwise. Off by default; its UDP port opens only on the networks you pick, and only
+  while it's on.
+- **Custom discovery apps**: add your own app on the same page (**Add custom app**) for
+  anything that finds its server with a fixed UDP question and a JSON answer. Its port
+  can't be one the router uses, and it follows your rules the same way.
+- **mDNS reflection** (printers, AirPlay, Chromecast) now has its own card on App
+  discovery: one switch turns it off everywhere, and the network ticks are the same as each
+  network's "mDNS" access. It stays on by default, so nothing changes until you switch it.
 
 ### Changed
 - **Reordering firewall rules works by drag on phones too.** Each rule has a grip you can

@@ -7,10 +7,11 @@ keeps its networks apart, so a TV on one network never hears from a server on
 another, even when a firewall rule lets the TV reach it. This relay listens only
 on the networks the admin picks and answers on the server's behalf.
 
-The services it knows are data (pkgs/discovery-relay.json): the UDP port and
-exact question, the server's TCP ports in order of preference, the server's
-public info page, and a reply template. A service with the same shape (UDP
-question, JSON info page, JSON reply) needs only a new entry there.
+The apps it knows are data: the built-in catalog (pkgs/discovery-relay.json)
+plus the admin's own (state.json "discoveryApps"), each with its UDP port and
+exact questions, the server's TCP ports in order of preference, the server's
+public info page, and a reply template. Any app with that shape (a UDP
+question, a JSON info page, a JSON reply) needs only an entry.
 
 It never widens access. It announces a server only when the firewall's own
 rules (state.json "firewall", first match wins) already let the asking device
@@ -29,6 +30,7 @@ import re
 import select
 import socket
 import ssl
+import string
 import sys
 import time
 
@@ -42,23 +44,85 @@ ID_RE = re.compile(r"[a-z][a-z0-9-]{0,31}\Z")
 
 
 # ------------------------------------------------------------------ the catalog
-def check_catalog(services):
-    """Refuse a catalog entry the relay can't serve safely. Returns the services by id."""
-    by_id = {}
+PLACEHOLDERS = {"url", "id", "name"}
+FIELD_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
+PATH_RE = re.compile(r"/[A-Za-z0-9._~/-]{0,199}\Z")
+
+
+def _text(value, limit):
+    return isinstance(value, str) and 0 < len(value) <= limit and value.isprintable()
+
+
+def _template(value):
+    """A reply value: null, or text whose {placeholders} are only url, id and name."""
+    if value is None:
+        return True
+    if not isinstance(value, str) or len(value) > 200 or not value.isprintable():
+        return False
+    try:
+        fields = [name for _, name, spec, conv in string.Formatter().parse(value) if name is not None]
+    except ValueError:
+        return False
+    return all(name in PLACEHOLDERS for name in fields)
+
+
+def catalog_problem(s, reserved=()):
+    """Why a catalog entry (built-in or custom) can't be served, or None."""
+    if not isinstance(s, dict):
+        return "an app must be an object"
+    if not (isinstance(s.get("id"), str) and ID_RE.fullmatch(s["id"])):
+        return "app ID: lowercase letters, digits and dashes"
+    if not _text(s.get("name"), 60):
+        return "app name: 1–60 characters"
+    if not (s.get("help") is None or isinstance(s.get("help"), str) and len(s["help"]) <= 200):
+        return "app description: at most 200 characters"
+    port = s.get("port")
+    if not isinstance(port, int) or isinstance(port, bool) or not 1024 < port <= 65535:
+        return "UDP port: 1025–65535"
+    if port in reserved:
+        return f"UDP port {port} is used by the router itself"
+    questions = s.get("questions")
+    if not (isinstance(questions, list) and 0 < len(questions) <= 4
+            and all(_text(q, 200) for q in questions) and len(set(questions)) == len(questions)):
+        return "questions: 1–4 different texts of up to 200 characters"
+    servers = s.get("servers")
+    if not (isinstance(servers, list) and 0 < len(servers) <= 4 and all(
+            isinstance(p, dict) and set(p) <= {"port", "scheme"} and isinstance(p.get("port"), int)
+            and not isinstance(p["port"], bool) and 0 < p["port"] <= 65535
+            and p.get("scheme") in ("http", "https") for p in servers)
+            and len({p["port"] for p in servers}) == len(servers)):
+        return "server ports: 1–4 different ports, each http or https"
+    info = s.get("info")
+    if not (isinstance(info, dict) and set(info) <= {"path", "id", "name", "unless"}
+            and isinstance(info.get("path"), str) and PATH_RE.fullmatch(info["path"])
+            and all(isinstance(info.get(k), str) and FIELD_RE.fullmatch(info[k]) for k in ("id", "name"))):
+        return "info page: a path such as /System/Info/Public and the JSON fields holding the server's ID and name"
+    unless = info.get("unless", {})
+    if not (isinstance(unless, dict) and len(unless) <= 4 and all(
+            isinstance(k, str) and FIELD_RE.fullmatch(k) and _text(v, 100) for k, v in unless.items())):
+        return "info page: skip rules must map a field to a text"
+    reply = s.get("reply")
+    if not (isinstance(reply, dict) and 0 < len(reply) <= 16 and all(
+            isinstance(k, str) and FIELD_RE.fullmatch(k) and _template(v) for k, v in reply.items())):
+        return "reply: up to 16 JSON fields, each null or text using only {url}, {id} and {name}"
+    return None
+
+
+def check_catalog(services, reserved=()):
+    """Refuse a catalog the relay can't serve safely. Returns the services by id."""
+    by_id, asked = {}, set()
     for s in services:
-        ok = (isinstance(s, dict) and isinstance(s.get("id"), str) and ID_RE.fullmatch(s["id"])
-              and isinstance(s.get("name"), str) and s["name"]
-              and isinstance(s.get("port"), int) and 1024 < s["port"] <= 65535
-              and isinstance(s.get("question"), str) and 0 < len(s["question"].encode()) <= 256
-              and isinstance(s.get("servers"), list) and s["servers"]
-              and all(isinstance(p, dict) and isinstance(p.get("port"), int) and 0 < p["port"] <= 65535
-                      and p.get("scheme") in ("http", "https") for p in s["servers"])
-              and isinstance(s.get("info"), dict) and str(s["info"].get("path", "")).startswith("/")
-              and all(isinstance(s["info"].get(k), str) for k in ("id", "name"))
-              and isinstance(s.get("reply"), dict) and s["reply"]
-              and all(v is None or isinstance(v, str) for v in s["reply"].values()))
-        if not ok or s["id"] in by_id:
-            raise ValueError(f"discovery relay catalog: bad or duplicate entry {s.get('id') if isinstance(s, dict) else s!r}")
+        problem = catalog_problem(s, reserved)
+        if problem is None and s["id"] in by_id:
+            problem = "app IDs must be unique"
+        if problem is None:
+            clash = {(s["port"], q) for q in s["questions"]} & asked
+            if clash:
+                problem = f"another app already answers {sorted(clash)[0][1]!r} on UDP {s['port']}"
+        if problem:
+            name = s.get("name") or s.get("id") if isinstance(s, dict) else s
+            raise ValueError(f"discovery app {name!r}: {problem}")
+        asked |= {(s["port"], q) for q in s["questions"]}
         by_id[s["id"]] = s
     return by_id
 
@@ -185,7 +249,8 @@ def build_table(data):
     and per server port the ordered rule matches on that path. A client gets an
     answer when the first match for its address is an Allow, as in Heliopause."""
     policy = _Policy(data)
-    catalog = check_catalog([{k: v for k, v in r.items() if k != "listen"} for r in data.get("relays") or []])
+    catalog = check_catalog([{k: v for k, v in r.items() if k not in ("listen", "custom")} for r in data.get("relays") or []],
+                            set(data.get("reservedPorts") or []))
     table = {}
     for relay in data.get("relays") or []:
         service = catalog[relay["id"]]
@@ -303,6 +368,8 @@ def parse_info(body, info):
         return None
     if not isinstance(page, dict):
         return None
+    if any(page.get(field) == value for field, value in (info.get("unless") or {}).items()):
+        return None     # another app's server on the same port (Emby vs Jellyfin)
     server_id, name = page.get(info["id"]), page.get(info["name"])
     if not isinstance(server_id, str) or not SERVER_ID_RE.fullmatch(server_id):
         return None
@@ -341,7 +408,7 @@ class Relay:
     def __init__(self, table, fetch=fetch_info, clock=time.monotonic, log=None):
         self.table, self.fetch, self.clock = table, fetch, clock
         self.log = log or (lambda text: print(text, flush=True))
-        self.questions = {(s["port"], s["question"].encode()): s for s in table.values()}
+        self.questions = {(s["port"], q.encode()): s for s in table.values() for q in s["questions"]}
         self.sources = {}
         self.overall = Bucket(*self.OVERALL, clock())
         self.cache = {}
