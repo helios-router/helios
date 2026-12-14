@@ -2,12 +2,13 @@
 # (fixed ones for named devices, from state.json via Photosphere → Devices),
 # and every named device answers as <name>.<domain> from any network.
 # Named after Galileo, who named Jupiter's moons (and the probe that visited them).
-{ config, lib, ... }:
+{ config, lib, utils, ... }:
 
 let
   cfg = config.helios;
   I = cfg.internal;
   lans = I.byName;
+  lanDevices = map (n: "${utils.escapeSystemdPath "/sys/subsystem/net/devices/${n}"}.device") (lib.attrNames lans);
 in
 {
   # ---------------------------------------------------------------- DHCP
@@ -37,6 +38,17 @@ in
         }) (builtins.filter (d: d.vlan == name) I.withIp);
       }) (lib.attrNames lans);
     };
+  };
+
+  # Kea rejects its whole config while a VLAN it serves is missing, and on a busy
+  # boot udev can hold the VLANs back for minutes: its restarts run out, with a
+  # false alert and no DHCP until helios-recover retries. So its start waits for
+  # the VLANs' device units. wants, not bindsTo: a VLAN that goes away must not
+  # stop a running Kea, and one that never appears only delays the start until the
+  # device job times out, after which Kea fails and alerts as before.
+  systemd.services.kea-dhcp4-server = {
+    after = lanDevices;
+    wants = lanDevices;
   };
 
   # ----------------------------------------------------------- local names

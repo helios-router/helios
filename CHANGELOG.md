@@ -407,6 +407,9 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Fixed
 - Photosphere: layout that depended on inline styles (widths, spacing, progress bars)
+- DHCP no longer gives up during a slow start. If the network interfaces took minutes to
+  appear at boot, the DHCP server used up its restarts, sent an alert and handed out no
+  addresses until a retry about 10 minutes later. It now waits for the interfaces.
   was dropped on the router, because Cockpit's page policy blocks style attributes.
   The demo has no such policy, so it looked fine there. Styles are now set in a way the
   policy allows, so text boxes such as Log AI's instructions are full width again, and
