@@ -89,6 +89,9 @@
       "reason": "ntfy's periodic server statistics: Podman files a container's stderr as errors, and its counters are named *_failure." },
     { "id": "adguard-udp-short", "unit": "adguardhome(-[A-Za-z#_.-]+)?(\\.service)?",
       "message": "dnsproxy: unpacking udp packet err=\"dns: buffer size too small\"", "action": "ignore",
-      "reason": "A device sent AdGuard Home a malformed or cut-off DNS packet; it's dropped, the device's doing, not the router's." }
+      "reason": "A device sent AdGuard Home a malformed or cut-off DNS packet; it's dropped, the device's doing, not the router's." },
+    { "id": "adguard-dhcp-off", "unit": "adguardhome(-[A-Za-z#_.-]+)?(\\.service)?",
+      "message": "dhcpd: warning: creating dhcpv# server err=\"dhcpv#: invalid IP is not an IPv# address\"", "action": "ignore",
+      "reason": "AdGuard Home's DHCP server is off in HeliOS (Kea hands out leases); it logs this at every start anyway." }
   ]
 }
