@@ -42,6 +42,9 @@ track `main` through the flake, and the commit hash is the version.
   up by itself: HeliOS restarts CUPS when one appears, so you no longer restart it by
   hand. It waits for jobs that are printing to finish first; a job still waiting for
   its printer doesn't count.
+- Log AI: AdGuard Home's "creating dhcpv6 server" warning at every start is muted (its
+  DHCP server is off; Kea hands out leases), and the daily summary no longer repeats an
+  example from its own instructions as a finding ("Nix daemon refuses its user" on 2026-12-13).
 - The weekly **vulnerability scan reported build tools** that never run on the router
   (a Go bootstrap compiler, Ruby, ShellCheck, ...): vulnix followed every package's build
   inputs. It now scans only what's installed in the running system (`vulnix --closure`),
