@@ -178,6 +178,34 @@ let
     };
   };
   avahiUnits = [ "helios-cups-avahi.service" "helios-cups-avahi-worker.service" ];
+  # Restart CUPS for a new USB printer, but not under a job that is printing.
+  usbRestart = pkgs.writeShellApplication {
+    name = "helios-cups-usb-restart";
+    runtimeInputs = [ cups pkgs.coreutils pkgs.gawk config.systemd.package ];
+    text = ''
+      export CUPS_SERVER=/run/cups/cups.sock LC_ALL=C
+      # A job is healthy if its printer is printing and the USB backend is not
+      # still looking for, or opening, the device.
+      busy() {
+        status=$(timeout 10 lpstat -l -p) || return 1
+        awk '
+          function check() { if (printing && !hung) busy = 1 }
+          /^printer / { check(); printing = / now printing /; hung = 0 }
+          /Waiting for printer to become available|connecting-to-device/ { hung = 1 }
+          END { check(); exit !busy }
+        ' <<<"$status"
+      }
+      # Give a job already waiting for this printer time to find it.
+      sleep 15
+      # Wait up to 30 minutes, so a stuck job cannot block detection for good.
+      for _ in $(seq 180); do
+        busy || break
+        sleep 10
+      done
+      # try-restart: a stopped print server stays stopped.
+      systemctl --no-block try-restart cups.service
+    '';
+  };
   argsFor = x: [
     "-p" x.name "-E" "-v" x.deviceUri "-m" x.model
     "-D" (x.description or x.name) "-L" (x.location or "") "-o" "printer-is-shared=true"
@@ -214,6 +242,17 @@ lib.mkMerge [ (lib.mkIf (cfg.internal.on "printing") {
   services.ipp-usb.enable = p.ippUsb;
   services.avahi.publish = { enable = true; userServices = true; };
   services.udev.packages = hostUdevDrivers;
+  # CUPS in the container can miss a USB printer switched on after it started.
+  # Restart it from the host when one appears (USB printer class 07/01).
+  # SYSTEMD_WANTS fires when the device shows up, not when udev rules reload.
+  services.udev.extraRules = ''
+    ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ENV{ID_USB_INTERFACES}=="*:0701*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="helios-cups-usb.service"
+  '';
+  systemd.services.helios-cups-usb = {
+    description = "Restart CUPS for a new USB printer";
+    after = [ "cups.service" ];
+    serviceConfig = { Type = "oneshot"; ExecStart = lib.getExe usbRestart; };
+  };
   users.users.cups = {
     isSystemUser = true;
     uid = config.ids.uids.cups;

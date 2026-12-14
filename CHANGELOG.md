@@ -38,6 +38,10 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- A USB printer switched on or plugged in after the print server started is now picked
+  up by itself: HeliOS restarts CUPS when one appears, so you no longer restart it by
+  hand. It waits for jobs that are printing to finish first; a job still waiting for
+  its printer doesn't count.
 - Log AI: AdGuard Home's "creating dhcpv6 server" warning at every start is muted (its
   DHCP server is off; Kea hands out leases), and the daily summary no longer repeats an
   example from its own instructions as a finding ("Nix daemon refuses its user" on 2026-12-13).

@@ -83,7 +83,7 @@ Choose **Driverless** for printers that support IPP Everywhere. For other printe
 
 ## Networks and the firewall
 
-Printing is shared only with networks that have the Printing access option. The router allows TCP port 631 from those networks (not the admin network, which already has access to everything). Discovery across networks needs the mDNS access option on the network too (see [Networks](Page-Networks)). The router announces printers over mDNS (Avahi). Driverless USB printers use `ipp-usb` (on by default, `helios.printing.ippUsb`).
+Printing is shared only with networks that have the Printing access option. The router allows TCP port 631 from those networks (not the admin network, which already has access to everything). Discovery across networks needs the mDNS access option on the network too (see [Networks](Page-Networks)). The router announces printers over mDNS (Avahi). Driverless USB printers use `ipp-usb` (on by default, `helios.printing.ippUsb`). When a USB printer is switched on or plugged in, the router restarts CUPS so it finds it. It first waits for jobs that are printing to finish (at most 30 minutes, after which they start again). A job still waiting for its printer doesn't hold the restart up.
 
 ## State
 
