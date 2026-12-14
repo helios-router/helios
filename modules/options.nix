@@ -358,7 +358,7 @@ in
       default = "${pkgs.vulnix}/bin/vulnix";
       defaultText = lib.literalExpression ''"''${pkgs.vulnix}/bin/vulnix"'';
       description = ''
-        The scanner helios-vulnix runs (with --system --json --cache-dir). The VM tests
+        The scanner helios-vulnix runs (with --system --closure --json --cache-dir). The VM tests
         swap in a stand-in that asks the Nix daemon the same questions but needs no
         internet for the NVD feed.
       '';

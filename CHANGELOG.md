@@ -38,6 +38,10 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- The weekly **vulnerability scan reported build tools** that never run on the router
+  (a Go bootstrap compiler, Ruby, ShellCheck, ...): vulnix followed every package's build
+  inputs. It now scans only what's installed in the running system (`vulnix --closure`),
+  so the list and the "new critical/high" notification are about the router itself.
 - On a phone, the Hardware page was wider than the screen, cutting off text and the
   Set up buttons. Cards now fit the screen and wide tables scroll inside them; this also
   fixes the same overflow on the Services page.
