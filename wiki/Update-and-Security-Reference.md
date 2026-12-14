@@ -29,7 +29,7 @@ Notes:
 * Changes made in Photosphere are applied with confirm-or-rollback; see [How It Works](How-It-Works).
 * The router's nixpkgs follows `nixos-25.11` through your own `flake.lock` (the template sets `helios.inputs.nixpkgs.follows = "nixpkgs"`).
 * Most updates take effect at once. A new kernel needs a reboot: `helios-reboot-check` runs daily and notifies once, [Overview](Page-Overview) shows a banner, and the optional reboot window on the [Updates](Page-Updates) page reboots at a time you choose, only if needed, never during an apply.
-* A weekly vulnerability scan (`vulnix`, against the NVD) covers everything in the running system; new findings are sent as a notification and listed in the Security scan card on the [Hardware](Page-Hardware) page. Updating HeliOS usually clears them.
+* A weekly vulnerability scan (`vulnix`, against the NVD) covers every package installed in the running system (its runtime closure, not the tools used to build it); new findings are sent as a notification and listed in the Security scan card on the [Hardware](Page-Hardware) page. Updating HeliOS usually clears them.
 
 ## How the repository is kept current
 
