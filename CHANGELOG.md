@@ -7,12 +7,47 @@ track `main` through the flake, and the commit hash is the version.
 
 ## [Unreleased]
 
+### Added
+- Sort by column in Photosphere. On Devices, click a header (Device, Maker, Network,
+  Address, DNS Profile, Firewall groups, Seen) to sort, click again to reverse, and a
+  third time for the usual order; on a phone, use **Sort by** above the list. Addresses
+  sort by number, so `.9` comes before `.10`. The Mutes table, UPnP open ports and the
+  Hardware tab's "Found on your network" list sort too. Your browser remembers each
+  choice. Firewall rules aren't sortable: their order is the order they're checked in.
+- **Firewall → App discovery**: HeliOS can help apps find a server on another network.
+  Turn on **Help apps find Jellyfin** (or **Emby**) and pick the networks to answer on. A
+  Jellyfin app (Roku, Android TV, phones) searching from one of them then finds a server on
+  another network, so you no longer type its address by hand. It never opens access by
+  itself: HeliOS announces a server only to the devices your firewall rules already let
+  reach it on the app's port (first match wins, as in the rules), and stays quiet
+  otherwise. Off by default; its UDP port opens only on the networks you pick, and only
+  while it's on.
+- **Custom discovery apps**: add your own app on the same page (**Add custom app**) for
+  anything that finds its server with a fixed UDP question and a JSON answer. Its port
+  can't be one the router uses, and it follows your rules the same way.
+- **mDNS reflection** (printers, AirPlay, Chromecast) now has its own card on App
+  discovery: one switch turns it off everywhere, and the network ticks are the same as each
+  network's "mDNS" access. It stays on by default, so nothing changes until you switch it.
+
+### Changed
+- Firewall rules: the order controls are tidier. The drag grip sits beside the position
+  number, centred, with the up and down arrows directly beneath the number.
+- **Reordering firewall rules works by drag on phones too.** Each rule has a grip you can
+  drag with a mouse, finger or pen, with a line showing where it lands and the page
+  scrolling at the edges. It also works while the list is filtered to one device. Type a
+  number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
+
 ### Fixed
 - Log AI no longer lists routine print-server lines as new warnings: CUPS's HTTP access
   log (print jobs, the admin page, adding a printer), a browser refusing the CUPS page's
   self-signed certificate, CUPS looking for colord (which the print server doesn't run),
   and its notice that PPD printer drivers are deprecated. Failed sign-ins to the CUPS
   admin page still show up. All are default mutes under System → Mutes.
+- On a phone, the Hardware page was wider than the screen, cutting off text and the
+  Set up buttons. Cards now fit the screen and wide tables scroll inside them; this also
+  fixes the same overflow on the Services page.
+- On a phone, the Printing, Networks and System → Mutes pages scrolled sideways. Their
+  wide tables now scroll inside their cards.
 - Log AI no longer reports two harmless lines as warnings: ntfy's periodic "Server stats"
   line (its counters are named `*_failure`, and Podman files it as an error) and AdGuard
   Home dropping a malformed DNS packet from a device ("buffer size too small"). Both are
@@ -106,6 +141,11 @@ track `main` through the flake, and the commit hash is the version.
   encrypted. The shipped presets and the default are unchanged.
 
 ### Changed
+- Notifications (ntfy) now run from an image built from nixpkgs instead of the pinned
+  official Docker Hub image, so ntfy updates with the weekly `flake.lock` bump instead of
+  waiting for a hand-edited digest. HeliOS uses the newer of stable and unstable
+  nixpkgs' `ntfy-sh`, and never older than 2.38.3, the version routers already run.
+  Settings, users, tokens and message history in `/var/lib/ntfy-sh` are kept.
 - Demo credentials and network identifiers use explicitly synthetic placeholders.
 - Log AI: llama.cpp pinned to release v1.1.1 (`pkgs/llama-cpp.json`, with the
   architectures it knows; `tests/update-llama-cpp.sh` bumps it), for newer model
@@ -372,6 +412,9 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Fixed
 - Photosphere: layout that depended on inline styles (widths, spacing, progress bars)
+- DHCP no longer gives up during a slow start. If the network interfaces took minutes to
+  appear at boot, the DHCP server used up its restarts, sent an alert and handed out no
+  addresses until a retry about 10 minutes later. It now waits for the interfaces.
   was dropped on the router, because Cockpit's page policy blocks style attributes.
   The demo has no such policy, so it looked fine there. Styles are now set in a way the
   policy allows, so text boxes such as Log AI's instructions are full width again, and

@@ -257,7 +257,8 @@ let
     ++ inp (where (a: !a.admin && a.printing)) "tcp dport 631" "printing"
     ++ inp (where (a: !a.admin && a.upnp)) "udp dport { 1900, 5351 }" "UPnP SSDP, NAT-PMP"
     ++ inp (where (a: !a.admin && a.upnp)) "tcp dport 5000" "miniupnpd control"
-    ++ inp (where (a: !a.admin && a.mdns)) "udp dport 5353" "mDNS"
+    ++ inp (builtins.filter (n: !I.byName.${n}.access.admin) I.mdnsNetworks) "udp dport 5353" "mDNS"
+    ++ lib.concatMap (r: inp r.networks "udp dport ${toString r.port}" "discovery relay") (I.discoveryRelayPorts or [ ])
     ++ inp (builtins.filter (n: !I.byName.${n}.access.admin) (I.nutServerNets or [ ])) "tcp dport 3493" "UPS status for other machines (NUT)"
     ++ lib.optionals ts (inp [ "wan" ] "udp dport 41641" "Tailscale direct");
   allIn = quarantineIn ++ deviceIn ++ inputRules;
