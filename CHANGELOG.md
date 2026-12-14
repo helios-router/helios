@@ -42,6 +42,18 @@ track `main` through the flake, and the commit hash is the version.
   (a Go bootstrap compiler, Ruby, ShellCheck, ...): vulnix followed every package's build
   inputs. It now scans only what's installed in the running system (`vulnix --closure`),
   so the list and the "new critical/high" notification are about the router itself.
+- Log AI turned one AdGuard Home upstream outage into dozens of "new" warnings: each
+  DNS-over-HTTPS error quotes its own query, so every name looked up was a pattern of its
+  own (29 in one hour on 2026-12-12, too many for the daily summary's model to answer).
+  The query is now replaced with `...`, so one outage is one pattern per AdGuard instance.
+- The daily summary could give a successful run as the reason a HeliOS tool failed
+  ("log check failed: {"ok":true,...}"). It now quotes only an error line, or else how
+  the unit ended (for example "it ended with result 'timeout'").
+- Log AI no longer lists routine print-server lines as new warnings: CUPS's HTTP access
+  log (print jobs, the admin page, adding a printer), a browser refusing the CUPS page's
+  self-signed certificate, CUPS looking for colord (which the print server doesn't run),
+  and its notice that PPD printer drivers are deprecated. Failed sign-ins to the CUPS
+  admin page still show up. All are default mutes under System → Mutes.
 - On a phone, the Hardware page was wider than the screen, cutting off text and the
   Set up buttons. Cards now fit the screen and wide tables scroll inside them; this also
   fixes the same overflow on the Services page.

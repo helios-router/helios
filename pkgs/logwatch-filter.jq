@@ -35,4 +35,9 @@ def keep:
   prio <= 2
   or ((msg | tag_level) as $t | $t == null or ($t | quiet | not) or (msg | reports_problem));
 
-select(keep) | (unit + ": " + msg)
+# A DNS-over-HTTPS GET carries the query itself, base64url (RFC 8484): AdGuard Home's
+# upstream errors quote it, so one outage became a pattern per name looked up. Same
+# line, same pattern: the query is replaced with "...".
+def dns_query: gsub("(?<k>[?&]dns=)[A-Za-z0-9_-]+=*"; "\(.k)...");
+
+select(keep) | (unit + ": " + (msg | dns_query))
