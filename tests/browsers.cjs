@@ -563,6 +563,64 @@ async function checkDeviceMakers(page) {   // and their IPv4 + IPv6 addresses
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 }
 
+// Sort-by-column: Devices (headers on a desktop, the "Sort by" drop-down on a phone),
+// numeric address order, the choice surviving a reload, then the UPnP table
+async function checkSorting(page, size) {
+  await page.goto(url + "#overview");
+  await page.goto(url + "#devices");
+  const rows = page.locator(".devices-table tbody tr");
+  await rows.first().waitFor();
+  const addresses = () => page.locator('.devices-table td[data-label="Address"]').evaluateAll(cells =>
+    cells.map(td => [...td.children].map(el => el.textContent).find(t => /^\d+\.\d+\.\d+\.\d+$/.test(t)) || ""));
+  const num = ip => ip.split(".").reduce((n, octet) => n * 256 + Number(octet), 0);
+  const check = async dir => {
+    const got = await addresses(), want = [...got].sort((a, b) => dir * (num(a) - num(b)));
+    if (got.join() !== want.join()) throw new Error(`addresses not ${dir > 0 ? "ascending" : "descending"}: ${got.join(" ")}`);
+  };
+  const unsorted = (await addresses()).join();
+  const select = page.getByRole("combobox", { name: "Sort by" });
+  const direction = page.getByRole("button", { name: "Sort direction" });
+  const header = page.getByRole("columnheader", { name: /^Address/ });
+  if (size === "phone") {
+    await select.selectOption("address");
+    await check(1);
+    await direction.click();
+    await check(-1);
+  } else {
+    if (await select.isVisible()) throw new Error("the phone drop-down shows on a desktop");
+    await header.getByRole("button").click();
+    await check(1);
+    if (await header.getAttribute("aria-sort") !== "ascending") throw new Error("no aria-sort on Address");
+    await header.getByRole("button").press("Enter");
+    await check(-1);
+    if (await header.getAttribute("aria-sort") !== "descending") throw new Error("aria-sort didn't flip");
+  }
+  const sorted = (await addresses()).join();
+  await page.reload();
+  await page.goto(url + "#devices");
+  await rows.first().waitFor();
+  if ((await addresses()).join() !== sorted) throw new Error("the sort didn't survive a reload");
+  // Sorting combines with the search
+  await page.getByPlaceholder(/Search name, IP, MAC, maker/).fill("10.201.");
+  await check(-1);
+  await page.getByPlaceholder(/Search name, IP, MAC, maker/).fill("");
+  // Back to the default order: a third click, or "Default order"
+  if (size === "phone") await select.selectOption(""); else await header.getByRole("button").click();
+  if ((await addresses()).join() !== unsorted) throw new Error("default order didn't come back");
+  // Rows without a value stay last in both directions
+  const order = await page.evaluate(() => ["asc", "desc"].map(dir =>
+    sortRows(["10.0.0.10", null, "10.0.0.9"], ipKey, dir).map(String).join(" ")));
+  if (order.join("|") !== "10.0.0.9 10.0.0.10 null|10.0.0.10 10.0.0.9 null") throw new Error(`blank addresses: ${order.join("|")}`);
+  // Another table: UPnP open ports by public port
+  await page.goto(url + "#upnp");
+  const port = page.getByRole("columnheader", { name: /^Public port/ }).getByRole("button");
+  await port.click();
+  const ports = await page.locator("#view table").filter({ has: port }).locator("tbody tr td:nth-child(3)").allTextContents();
+  if (ports.join() !== "88,3074,8443,27036") throw new Error(`UPnP ports: ${ports.join()}`);
+  await port.click();
+  await port.click();
+}
+
 // Firewall rule order: drag by the grip with a real pointer (mouse on desktops, a touch
 // pointer sequence on phones), "Move to position", and one reorder-rules call per drop
 async function checkRuleOrder(page, size) {
@@ -1233,6 +1291,7 @@ async function run(engine, size) {
   await checkMovedCards(page).catch(error => fail(`moved cards: ${error.message}`));
   await checkOverviewUpdates(page).catch(error => fail(`overview updates card: ${error.message}`));
   await checkMutes(page).catch(error => fail(`mutes page: ${error.message}`));
+  await checkSorting(page, size).catch(error => fail(`table sorting: ${error.message}`));
   await checkLogAiPrompt(page).catch(error => fail(`Log AI prompt: ${error.message}`));
   await checkLogAiDigestAndModels(page).catch(error => fail(`Log AI digest and models: ${error.message}`));
   await checkKeyUpgrade(page).catch(error => fail(`key upgrade wizard: ${error.message}`));

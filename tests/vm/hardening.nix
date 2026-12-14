@@ -152,7 +152,8 @@ in
         router.succeed("systemctl stop logwatch.timer")
         # A busy test VM trips the guard (CPU pressure while booting), which then rightly
         # skips everything AI for hours: lift that pause, and keep it from coming back
-        router.succeed("systemctl stop helios-ai-guard.timer && helios-ctl logwatch-resume")
+        # Stop the service too: a run already in flight would pause again after the resume
+        router.succeed("systemctl stop helios-ai-guard.timer helios-ai-guard.service && helios-ctl logwatch-resume")
         router.succeed("helios-ctl logwatch-guard --check")
         # No model yet: logwatch is skipped by an ExecCondition (which still counts as a
         # run, so its timer keeps going), not by a Condition (which would leave it stuck)
@@ -220,10 +221,13 @@ in
     with subtest("Log AI: a large batch reaches the container whole"):
         # No model here, so drop the unit's model checks, and the report that consumes the record
         dropin = "/run/systemd/system/logwatch.service.d"
-        router.succeed("systemctl stop logwatch.timer")
+        # A run the timer started earlier may still be going (slow VM): "start" below would
+        # just join it, with the old unit settings, and no cursor would be set
+        router.succeed("systemctl stop logwatch.timer logwatch.service")
         router.succeed(f"mkdir -p {dropin} && printf '[Service]\\nExecCondition=\\nExecStartPre=\\nExecStopPost=\\n' > {dropin}/test.conf")
         router.succeed("systemctl daemon-reload && rm -f /var/lib/logwatch/journal.cursor")
         router.succeed("systemctl start logwatch.service")   # the first run only sets the cursor
+        router.succeed("test -s /var/lib/logwatch/journal.cursor")
         # Far more than a pipe holds
         router.succeed("for i in $(seq 2000); do echo \"batch test warning $i $(printf 'x%.0s' $(seq 200))\"; done"
                        " | systemd-cat -t batchtest -p warning && journalctl --sync")

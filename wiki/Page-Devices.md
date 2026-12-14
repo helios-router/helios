@@ -62,6 +62,21 @@ The footer shows "N of M devices - K online". Your filter settings are remembere
 
 On a phone, each device is a card with the same information, labelled per field.
 
+### Sorting
+
+Click a column header to sort by it, again to reverse, and a third time to return to the usual order (unnamed devices first, then by name). The **Device** header also has a **Maker** button. On a phone, use **Sort by** and the direction button above the list. Sorting works together with the network chips, New only and Search, and your browser remembers it.
+
+| Sort by | Order |
+| --- | --- |
+| Device name | Alphabetical, with numbers compared as numbers. Unnamed devices sort by what is shown for them. |
+| Maker | Alphabetical. |
+| Network | The same order as on the Networks page. |
+| Address | By IPv4 number (`.9` before `.10`), using the current address or else the fixed one. |
+| DNS Profile / Firewall groups | Alphabetical by the names shown. |
+| Seen | Online devices first, then the most recent. |
+
+Devices with no value for the column (no IPv4 address, no groups, a private Wi-Fi address for Maker) stay at the end either way.
+
 ### Badges
 
 | Badge | Meaning |

@@ -8,6 +8,12 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- Sort by column in Photosphere. On Devices, click a header (Device, Maker, Network,
+  Address, DNS Profile, Firewall groups, Seen) to sort, click again to reverse, and a
+  third time for the usual order; on a phone, use **Sort by** above the list. Addresses
+  sort by number, so `.9` comes before `.10`. The Mutes table, UPnP open ports and the
+  Hardware tab's "Found on your network" list sort too. Your browser remembers each
+  choice. Firewall rules aren't sortable: their order is the order they're checked in.
 - **Firewall → App discovery**: HeliOS can help apps find a server on another network.
   Turn on **Help apps find Jellyfin** (or **Emby**) and pick the networks to answer on. A
   Jellyfin app (Roku, Android TV, phones) searching from one of them then finds a server on
@@ -399,6 +405,9 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Fixed
 - Photosphere: layout that depended on inline styles (widths, spacing, progress bars)
+- DHCP no longer gives up during a slow start. If the network interfaces took minutes to
+  appear at boot, the DHCP server used up its restarts, sent an alert and handed out no
+  addresses until a retry about 10 minutes later. It now waits for the interfaces.
   was dropped on the router, because Cockpit's page policy blocks style attributes.
   The demo has no such policy, so it looked fine there. Styles are now set in a way the
   policy allows, so text boxes such as Log AI's instructions are full width again, and
