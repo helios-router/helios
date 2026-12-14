@@ -55,7 +55,7 @@ jobs:
         with:
           extra_nix_config: "system-features = nixos-test benchmark big-parallel kvm"
       - uses: ./.github/actions/nix-build-cache
-      - run: nix build .#vmTests.router .#vmTests.hardening .#vmTests.passkey .#vmTests.admin-session --print-build-logs --no-link
+      - run: nix build .#vmTests.router .#vmTests.hardening .#vmTests.passkey .#vmTests.admin-session .#vmTests.discovery-relay --print-build-logs --no-link
         if: matrix.suite == 'router and sign-in'
       - name: Aethon and FreeRADIUS in isolated VMs
         if: matrix.suite == 'Aethon'
@@ -105,6 +105,7 @@ jobs:
         with: { python-version: "3.13" }
       - run: pip install --require-hashes -r tests/ci/requirements.txt
       - run: python tests/test_helios_ctl.py
+      - run: python tests/test_discovery_relay.py
       - run: python tests/test_aethon.py
       - run: python tests/test_aethon_invariants.py
       # Heliopause's conntrack ordering against the real kernel, in throwaway namespaces

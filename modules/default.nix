@@ -21,6 +21,7 @@
     ./photosphere.nix    # Cockpit pages + helios-ctl + timers
     ./radius.nix         # Optional EAP-TLS service
     ./voyager.nix        # Voyager: QoS and UPnP
+    ./discovery-relay.nix # apps finding servers on other networks, e.g. Jellyfin (optional)
     ./hubble.nix         # Hubble: watchdog and traffic stats
     ./pioneer.nix        # Pioneer: print server (optional)
     ./discovery.nix      # Discovery: AI log triage (optional)
