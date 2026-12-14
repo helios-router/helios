@@ -38,6 +38,13 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Log AI turned one AdGuard Home upstream outage into dozens of "new" warnings: each
+  DNS-over-HTTPS error quotes its own query, so every name looked up was a pattern of its
+  own (29 in one hour on 2026-12-12, too many for the daily summary's model to answer).
+  The query is now replaced with `...`, so one outage is one pattern per AdGuard instance.
+- The daily summary could give a successful run as the reason a HeliOS tool failed
+  ("log check failed: {"ok":true,...}"). It now quotes only an error line, or else how
+  the unit ended (for example "it ended with result 'timeout'").
 - Log AI no longer lists routine print-server lines as new warnings: CUPS's HTTP access
   log (print jobs, the admin page, adding a printer), a browser refusing the CUPS page's
   self-signed certificate, CUPS looking for colord (which the print server doesn't run),

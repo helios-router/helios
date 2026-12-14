@@ -4639,13 +4639,17 @@ def lw_day_counters(day, label=None):
     up = _lw_journal(["-t", "helios-ctl", "--since", since, "--until", until, "-o", "cat", "-g", '"state": ?"down"'])
     if up:
         c["uplinkDown"] = len(up.splitlines())
-    fails = {}
+    fails, results = {}, {}
     for line in _lw_journal(["--since", since, "--until", until, "-o", "cat", "-g", "Failed with result"]).splitlines():
         u = line.split(":")[0].strip()[:60]
         fails[u] = fails.get(u, 0) + 1
+        m = re.search(r"Failed with result '([a-z-]+)'", line)
+        if m:
+            results[u] = m.group(1)
     if fails:
         c["unitFailures"] = sorted(fails.items(), key=lambda x: -x[1])[:5]
-        c["unitErrors"] = {u: lw_unit_last_error(u, since, until) for u, _ in c["unitFailures"]}
+        c["unitErrors"] = {u: lw_unit_last_error(u, since, until) or (f"it ended with result '{results[u]}'" if u in results else "")
+                           for u, _ in c["unitFailures"]}
         tooling = {u: LW_TOOLING_UNITS[u.removesuffix(".service")] for u, _ in c["unitFailures"]
                    if u.removesuffix(".service") in LW_TOOLING_UNITS}
         if tooling:
@@ -4690,8 +4694,10 @@ def lw_unit_last_error(unit, since, until):
             return _clip(f"the scan couldn't run: {sm['reason']}", 200)
     lines = [l.strip() for l in _lw_journal(["-u", unit, "--since", since, "--until", until, "-o", "cat", "-n", "40"]).splitlines()]
     lines = [l for l in lines if l and not LW_UNIT_NOISE.search(l)]
-    pick = next((l for l in reversed(lines) if re.search(r"(?i)error|fail|couldn't|cannot|denied|refused|exception|exit status", l)),
-                lines[-1] if lines else "")
+    # Only a line that reports a problem: the last line can be a run that went fine
+    # (helios-ctl's {"ok":true,...}), which then read as the failure's reason
+    pick = next((l for l in reversed(lines) if re.search(r"(?i)error|fail|couldn't|cannot|denied|refused|exception|exit status", l)
+                 and not re.search(r'"ok"\s*:\s*true', l)), "")
     m = re.search(r'\{.*"error"\s*:\s*"((?:[^"\\]|\\.)*)"', pick)        # helios-ctl's JSON answer: its error
     if m:
         try:
