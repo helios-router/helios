@@ -51,6 +51,80 @@ function h(tag, attrs, ...kids) {
   }
   return el;
 }
+// Sort-by-column for long tables and lists. A column's value() may return a string, a
+// number or an array of numbers; null, "" and [] mean "none" and sort last in both
+// directions. Ties, and no chosen column, keep the order the rows came in. The choice
+// is remembered per table in localStorage.
+function sortRows(rows, value, dir = "asc") {
+  const sign = dir === "desc" ? -1 : 1;
+  const none = v => v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length);
+  const cmp = (a, b) => {
+    if (Array.isArray(a)) {
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i];
+      return 0;
+    }
+    if (typeof a === "number") return a < b ? -1 : a > b ? 1 : 0;
+    return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+  };
+  return rows.map(row => [row, value(row)]).sort(([, a], [, b]) =>
+    none(a) || none(b) ? none(a) - none(b) : sign * cmp(a, b)).map(([row]) => row);
+}
+const ipKey = ip => ip ? String(ip).split(".").map(Number) : null;
+// columns: [{ id, label, value(row) }]; redraw() is called after the user changes the order
+function sortableTable(name, columns, redraw) {
+  const key = `photosphere-sort-${name}`;
+  let state = { col: "", dir: "asc" };
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (columns.some(c => c.id === saved?.col)) state = { col: saved.col, dir: saved.dir === "desc" ? "desc" : "asc" };
+  } catch (e) { /* storage blocked or unreadable */ }
+  const buttons = [], selects = [];
+  const sync = () => {
+    for (const { id, button } of buttons) {
+      if (state.col === id) button.dataset.dir = state.dir; else delete button.dataset.dir;
+    }
+    for (const th of new Set(buttons.map(b => b.button.parentNode))) {
+      const on = buttons.find(b => b.button.parentNode === th && b.id === state.col);
+      if (on) th.setAttribute("aria-sort", state.dir === "desc" ? "descending" : "ascending"); else th.removeAttribute("aria-sort");
+    }
+    for (const { select, order } of selects) {
+      select.value = state.col;
+      order.textContent = state.dir === "desc" ? "▼ Descending" : "▲ Ascending";
+      order.disabled = !state.col;
+    }
+  };
+  const set = (col, dir) => {
+    state = { col, dir };
+    try { col ? localStorage.setItem(key, JSON.stringify(state)) : localStorage.removeItem(key); } catch (e) { /* storage blocked */ }
+    sync(); redraw();
+  };
+  const column = id => columns.find(c => c.id === id);
+  return {
+    rows: rows => state.col ? sortRows(rows, column(state.col).value, state.dir) : rows,
+    // A header cell with a button per column id (usually one). Ascending, descending, off.
+    th(ids, attrs) {
+      const list = [].concat(ids).map(id => {
+        const button = h("button", { type: "button", class: "th-sort", onclick: () =>
+          state.col !== id ? set(id, "asc") : state.dir === "asc" ? set(id, "desc") : set("", "asc") }, column(id).label);
+        buttons.push({ id, button });
+        return button;
+      });
+      const th = h("th", attrs, list);
+      sync();
+      return th;
+    },
+    // The same choice as a drop-down plus direction, where there are no headers to click
+    select(className = "") {
+      const select = h("select", { "aria-label": "Sort by", onchange: ev => set(ev.target.value, "asc") },
+        h("option", { value: "" }, "Default order"), columns.map(c => h("option", { value: c.id }, c.label)));
+      const order = h("button", { type: "button", class: "btn btn-secondary btn-sm", "aria-label": "Sort direction",
+        onclick: () => set(state.col, state.dir === "asc" ? "desc" : "asc") });
+      selects.push({ select, order });
+      sync();
+      return h("span", { class: "sort-select " + className }, h("span", { class: "muted small" }, "Sort by"), select, order);
+    },
+  };
+}
 const svgNS = "http://www.w3.org/2000/svg";
 function s(tag, attrs, ...kids) {
   const el = document.createElementNS(svgNS, tag);
@@ -753,21 +827,32 @@ function viewDevices(root) {
   const printingHint = h("p", { class: "muted small", id: "printing-hint" }, "Want to share a printer? Turn on the print server under ",
     h("a", { href: "#services" }, "System → Services"), " (Advanced).");
   printingHint.hidden = !printingHintWanted();
-  root.append(restrictBox, h("section", { class: "card" },
-    h("div", { class: "toolbar" }, chipsBox, h("span", { class: "spacer" }), newToggle, search),
-    h("div", { class: "table-wrap" }, h("table", { class: "devices-table" },
-      h("thead", {}, h("tr", {}, h("th", { class: "pause-col", "aria-label": "Pause" }), h("th", {}, "Device"), h("th", {}, "Network"), h("th", {}, "Address"),
-        h("th", {}, "DNS Profile"), h("th", {}, "Firewall groups"), h("th", {}, "Seen"), h("th", { class: "actions" }, ""))),
-      body)),
-    h("div", { class: "card-foot" }, countEl,
-      h("span", { class: "muted small" }, "Name a device to give it a fixed IP and a ", h("span", { class: "mono" }, `name.${DOMAIN}`), " address."))), printingHint);
   let devices = [];
   let firewallGroups = [], mediaMigrated = false;
   let dns = {};
+  const shownName = d => d.known ? d.name : d.hostname || d.vendor || "Unknown device";
+  const groupList = d => (d.groups || []).map(id => firewallGroups.find(g => g.id === id)?.name || id);
+  const sorter = sortableTable("devices", [
+    { id: "name", label: "Device name", value: shownName },
+    { id: "maker", label: "Maker", value: d => d.private ? "" : d.vendor },
+    { id: "network", label: "Network", value: d => { const i = NETWORKS.findIndex(n => n.name === (d.lease_vlan || d.vlan)); return i < 0 ? null : i; } },
+    { id: "address", label: "Address", value: d => ipKey(d.current_ip || d.ip) },
+    { id: "dns", label: "DNS Profile", value: d => deviceDnsTierLabel(dns, effectiveDeviceDnsTier(dns, d.vlan || d.lease_vlan, d.dnsTier)) },
+    { id: "groups", label: "Firewall groups", value: d => groupList(d).join(", ") },
+    // Online first, then whoever was seen most recently
+    { id: "seen", label: "Seen", value: d => d.online ? -Infinity : d.lease_since ? -d.lease_since : null },
+  ], () => draw());
+  root.append(restrictBox, h("section", { class: "card" },
+    h("div", { class: "toolbar" }, chipsBox, h("span", { class: "spacer" }), sorter.select("phone-only"), newToggle, search),
+    h("div", { class: "table-wrap" }, h("table", { class: "devices-table" },
+      h("thead", {}, h("tr", {}, h("th", { class: "pause-col", "aria-label": "Pause" }), sorter.th(["name", "maker"]), sorter.th("network"), sorter.th("address"),
+        sorter.th("dns"), sorter.th("groups"), sorter.th("seen"), h("th", { class: "actions" }, ""))),
+      body)),
+    h("div", { class: "card-foot" }, countEl,
+      h("span", { class: "muted small" }, "Name a device to give it a fixed IP and a ", h("span", { class: "mono" }, `name.${DOMAIN}`), " address."))), printingHint);
 
   const draw = () => {
     const advanced = advancedOn();
-    const groupNames = new Map(firewallGroups.map(group => [group.id, group.name]));
     const visibleNetworks = NETWORKS.filter(n => advanced || n.role !== "mgmt").map(n => n.name);
     const visibleDevices = devices.filter(d => advanced || (netInfo(d.vlan).role !== "mgmt" && netInfo(d.lease_vlan).role !== "mgmt"));
     if (devFilter.vlan !== "all" && !visibleNetworks.includes(devFilter.vlan)) devFilter.vlan = "all";
@@ -788,13 +873,13 @@ function viewDevices(root) {
       return true;
     });
     countEl.textContent = `${rows.length} of ${visibleDevices.length} devices · ${visibleDevices.filter(d => d.online).length} online`;
-    body.replaceChildren(...rows.map(d => {
+    body.replaceChildren(...sorter.rows(rows).map(d => {
       const v = d.lease_vlan || d.vlan;
       const mismatch = d.known && d.lease_vlan && d.lease_vlan !== d.vlan;
       const dnsNetwork = d.vlan || v;
       const tier = effectiveDeviceDnsTier(dns, dnsNetwork, d.dnsTier);
       const dnsDetails = (d.dnsTier ? "Device override" : "Inherited") + (d.directDns === "block" ? " · Direct DNS blocked" : d.directDns === "block-encrypted" ? " · Direct DNS and DoT/DoQ blocked" : "");
-      const groups = (d.groups || []).map(id => groupNames.get(id) || id);
+      const groups = groupList(d);
       return h("tr", {},
         // Pause/resume: its own narrow column right before the name
         // Shows the current state (green ▶ running, red ❚❚ paused); a click switches it
@@ -1116,6 +1201,15 @@ function viewUpnp(root, advanced, onLeaseChange) {
   const host = h("div", { class: "grid" });
   root.append(host);
   let devices = [];
+  let drawMaps = () => {};
+  const sorter = sortableTable("upnp", [
+    { id: "device", label: "Device", value: m => m.device },
+    { id: "proto", label: "Protocol", value: m => m.proto },
+    { id: "public", label: "Public port", value: m => Number(m.ext_port) },
+    advanced ? { id: "port", label: "Device port", value: m => Number(m.int_port) } : null,
+    advanced ? { id: "desc", label: "Requested by", value: m => m.desc } : null,
+    advanced ? { id: "expires", label: "Expires", value: m => m.expires || null } : null,
+  ].filter(Boolean), () => drawMaps());
   const act = (p, okMsg) => p.then(r => {
     toast(okMsg(r)); refreshPending(); load(); onLeaseChange?.();
   }).catch(e => toast(e.message, true));
@@ -1126,7 +1220,7 @@ function viewUpnp(root, advanced, onLeaseChange) {
   const load = () => Promise.all([api("upnp"), advanced ? api("devices").catch(() => null) : null, loadNetworks().catch(() => {})]).then(([r, dv]) => {
     devices = (dv?.devices || []).filter(d => d.known && d.ip);
     const enabled = r.enabled, nets = (r.networks || []).map(n => netInfo(n).label);
-    const rows = r.mappings.map(m => h("tr", {},
+    const mapRow = m => h("tr", {},
       h("td", {}, h("div", { class: "name-cell" }, h("div", { class: "primary" }, m.device || h("span", { class: "unnamed" }, "Unnamed device"),
         m.blocked ? h("span", { class: "badge paused", title: m.blocked + " — closes when you apply" }, "blocked") : null),
         advanced ? h("div", { class: "secondary mono" }, m.ip) : null)),
@@ -1139,7 +1233,11 @@ function viewUpnp(root, advanced, onLeaseChange) {
         h("button", { class: "btn btn-secondary btn-sm", title: "Close it now. The app may ask for it again.",
           onclick: () => act(api("upnp-close", m.proto, String(m.ext_port)), () => `${m.proto} ${m.ext_port} closed`) }, "Close"),
         advanced && m.device ? h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", title: `Stop ${m.device} opening ports`, onclick: () => block({ device: m.device }) }, "Block device") : null,
-        advanced ? h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", title: `Stop any device opening public port ${m.ext_port}`, onclick: () => block({ port: String(m.ext_port) }) }, "Block port") : null)));
+        advanced ? h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", title: `Stop any device opening public port ${m.ext_port}`, onclick: () => block({ port: String(m.ext_port) }) }, "Block port") : null));
+    const mapBody = h("tbody");
+    drawMaps = () => mapBody.replaceChildren(...(r.mappings.length ? sorter.rows(r.mappings).map(mapRow)
+      : [h("tr", {}, h("td", { colspan: advanced ? 7 : 4 }, h("div", { class: "empty" }, enabled ? "No open ports right now." : "UPnP is off.")))]));
+    drawMaps();
     const mapCard = h("section", { class: "card" },
       h("div", { class: "toolbar" },
         h("label", { class: "switch" }, h("input", { type: "checkbox", checked: enabled, onchange: ev => api("settings-set", "--upnp", ev.target.checked ? "on" : "off")
@@ -1150,10 +1248,10 @@ function viewUpnp(root, advanced, onLeaseChange) {
           onclick: () => confirmDialog("Close all UPnP ports?", "Every open port mapping is removed. Apps that still need one will ask again within a few minutes.", "Close all", true)
             .then(ok => ok && act(api("upnp-clear"), x => `${x.removed} port${x.removed === 1 ? "" : "s"} closed`)) }, "Close all")),
       h("div", { class: "table-wrap" }, h("table", {},
-        h("thead", {}, h("tr", {}, h("th", {}, "Device"), h("th", {}, "Protocol"), h("th", { style: "text-align:right" }, "Public port"),
-          advanced ? h("th", { style: "text-align:right" }, "Device port") : null,
-          advanced ? [h("th", {}, "Requested by"), h("th", {}, "Expires")] : null, h("th", { class: "actions" }, ""))),
-        h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: advanced ? 7 : 4 }, h("div", { class: "empty" }, enabled ? "No open ports right now." : "UPnP is off.")))))));
+        h("thead", {}, h("tr", {}, sorter.th("device"), sorter.th("proto"), sorter.th("public", { style: "text-align:right" }),
+          advanced ? sorter.th("port", { style: "text-align:right" }) : null,
+          advanced ? [sorter.th("desc"), sorter.th("expires")] : null, h("th", { class: "actions" }, ""))),
+        mapBody)));
     if (!advanced) { host.replaceChildren(mapCard); return; }
     // Block list
     const sel = hwSelect([["", "Pick a device…"], ...devices.filter(d => !r.blockedDevices.includes(d.name)).map(d => [d.name, `${d.name} (${netInfo(d.vlan).label})`])], "", () => {});
@@ -1605,10 +1703,10 @@ function viewNetworks(root) {
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Network"), h("th", {}, "VLAN"), h("th", {}, "Subnet"), h("th", {}, "Role"),
           h("th", {}, "Access"), h("th", {}, "DNS Profile"), h("th", { class: "num" }, "Devices"), h("th", { class: "actions" }, ""))), h("tbody", {}, ...rows)))),
       card("Who can reach whom", h("span", { class: "muted small" }, "rows open connections to columns"),
-        h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "From ↓  To →"), ...visibleNetworks.map(n => h("th", { style: "text-align:center" }, vlanPill(n.name))),
+        h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "From ↓  To →"), ...visibleNetworks.map(n => h("th", { style: "text-align:center" }, vlanPill(n.name))),
           h("th", { style: "text-align:center" }, "Internet"))),
           h("tbody", {}, ...visibleNetworks.map(f => h("tr", {}, h("td", {}, vlanPill(f.name)), ...visibleNetworks.map(t => cell(f, t)),
-            h("td", { style: "text-align:center" }, f.access.internet ? h("span", { style: "color:var(--ok)" }, "✓") : h("span", { class: "muted" }, "—")))))),
+            h("td", { style: "text-align:center" }, f.access.internet ? h("span", { style: "color:var(--ok)" }, "✓") : h("span", { class: "muted" }, "—"))))))),
         h("div", { class: "muted small", style: "margin-top:8px" }, "Replies always flow back. Admin networks and Tailscale can also manage the router. Manage service access in Firewall."))));
   };
   load();
@@ -1965,18 +2063,27 @@ function viewHardware(root) {
     } }, "Scan again");
     const title = sg => sg.kind === "ups" ? "UPS" : sg.driver === "local-ports" ? "Router ports"
       : `${(sg.device || {}).label || "Device"} (${(HW_KIND[sg.device && sg.device.kind] || "device").toLowerCase()})`;
-    const items = hw.suggestions.map(sg => h("li", {},
+    const list = h("ul", { class: "list" });
+    const sorter = sortableTable("gear", [
+      { id: "name", label: "Name", value: sg => title(sg) },
+      { id: "type", label: "Type", value: sg => HW_KIND[sg.device && sg.device.kind] || sg.kind },
+      { id: "address", label: "Address", value: sg => ipKey((/\b(?:\d{1,3}\.){3}\d{1,3}\b/.exec(sg.reason) || [])[0]) },
+    ], () => drawList());
+    const item = sg => h("li", {},
       h("span", { class: "lhs" }, h("span", { class: "dot warn" }), h("span", {}, h("strong", {}, title(sg)), h("div", { class: "muted small" }, sg.reason))),
       sg.guess
         // Network gear of unknown kind: let the user say which
         ? h("span", {}, h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up as switch"), " ",
             h("button", { class: "btn btn-secondary btn-sm", onclick: () => setUp({ ...sg, device: { ...sg.device, kind: "ap", ssids: [],
               ports: [{ port: "uplink", mode: "access", network: sg.network }] } }, hw) }, "as access point"))
-        : h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up")));
+        : h("button", { class: "btn btn-primary btn-sm", onclick: () => setUp(sg, hw) }, "Set up"));
+    const drawList = () => list.replaceChildren(...sorter.rows(hw.suggestions).map(item));
+    drawList();
     return card("Found on your network", scan,
       h("div", { class: "muted small", style: "margin-bottom:8px" }, det && det.time ? `Last scan ${fmtAgo(det.time)} (${fmtTime(det.time)}).` : "The scan hasn't run yet — press “Scan again”."),
       det && det.lldpError ? h("div", { class: "alert alert-bad" }, `LLDP query failed. ${det.lldpError}`) : null,
-      items.length ? h("ul", { class: "list" }, items)
+      hw.suggestions.length > 1 ? h("div", {}, sorter.select()) : null,
+      hw.suggestions.length ? list
         : h("div", { class: "empty" }, det ? "No new hardware suggestions." : "No scan results yet."));
   }
   function setUp(sg, hw) {
@@ -3022,12 +3129,21 @@ function allMutesCard(r, reload) {
       : h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", "aria-label": `Remove ${x.id}`, onclick: () =>
           confirmDialog("Remove this mute?", "Lines like this can alert again from Log AI's next check.", "Remove", true)
             .then(ok => ok && api("logwatch-mute-remove", x.id).then(r2 => { done(r2, "Mute removed"); reload(); }).catch(e => toast(e.message, true))) }, "Remove")));
+  const sorter = sortableTable("mutes", [
+    { id: "source", label: "Source", value: x => x.default ? 1 : 0 },
+    { id: "unit", label: "Unit", value: x => x.unit },
+    { id: "pattern", label: "Pattern", value: x => x.message },
+    { id: "action", label: "Action", value: x => x.action === "aurora" ? "Aurora" : "Ignore" },
+    { id: "reason", label: "Reason", value: x => x.reason },
+    { id: "last", label: "Last matched", value: x => x.hits ? -x.hits.last : null },   // most recent first
+    { id: "on", label: "On", value: x => x.default && !x.enabled ? 1 : 0 },
+  ], () => draw());
   const draw = () => {
     const q = muteFilter.q.toLowerCase();
     const shown = rows.filter(x => (muteFilter.source === "all" || (muteFilter.source === "default") === x.default)
       && (muteFilter.state === "all" || (muteFilter.state === "on") === x.enabled)
       && (!q || [x.id, x.unit, x.message, x.reason].some(v => (v || "").toLowerCase().includes(q))));
-    body.replaceChildren(...(shown.length ? shown.map(row) : [h("tr", {}, h("td", { colspan: 7, class: "muted small" }, "No mutes match."))]));
+    body.replaceChildren(...(shown.length ? sorter.rows(shown).map(row) : [h("tr", {}, h("td", { colspan: 7, class: "muted small" }, "No mutes match."))]));
     count.textContent = `${shown.length} of ${rows.length} · yours: ${r.mutes.length} of ${r.limits.userMutes}`;
   };
   const select = (key, label, opts) => h("select", { "aria-label": label, onchange: ev => { muteFilter[key] = ev.target.value; draw(); } },
@@ -3043,7 +3159,7 @@ function allMutesCard(r, reload) {
       h("input", { type: "search", placeholder: "Search unit, pattern, reason…", "aria-label": "Search mutes", value: muteFilter.q,
         oninput: ev => { muteFilter.q = ev.target.value; draw(); } })),
     h("div", { class: "table-wrap" }, h("table", { class: "small mutes-table" },
-      h("thead", {}, h("tr", {}, ...["Source", "Unit", "Pattern", "Action", "Reason", "Last matched", "On"].map(c => h("th", {}, c)))), body)),
+      h("thead", {}, h("tr", {}, ["source", "unit", "pattern", "action", "reason", "last", "on"].map(id => sorter.th(id)))), body)),
     h("details", {}, h("summary", { class: "small" }, "Add a mute by hand"), muteForm({}, reload)));
 }
 // Shadow mode: would the model have routed Flare well? Its per-pattern routes, compared
@@ -3064,8 +3180,8 @@ function shadowCard(s) {
     list("Misses (it said Aurora)", s.examples.misses, () => "It went to Flare and is still unmuted."),
     s.models.length ? h("p", { class: "muted small" }, `Model: ${s.models.join(", ")}.`) : null,
     Object.keys(s.digest || {}).length ? h("div", {}, h("h3", {}, "Daily summary findings you marked"),
-      h("table", { class: "table small" }, h("thead", {}, h("tr", {}, ...["Model", "Days", "Findings", "Useful", "Wrong", "Wrong, led to a fix"].map(c => h("th", {}, c)))),
-        h("tbody", {}, Object.entries(s.digest).map(([m, t]) => h("tr", {}, h("td", { class: "mono" }, m), ...[t.days, t.findings, t.useful, t.wrong, t.led || 0].map(v => h("td", {}, String(v)))))))) : null);
+      h("div", { class: "table-wrap" }, h("table", { class: "table small" }, h("thead", {}, h("tr", {}, ...["Model", "Days", "Findings", "Useful", "Wrong", "Wrong, led to a fix"].map(c => h("th", {}, c)))),
+        h("tbody", {}, Object.entries(s.digest).map(([m, t]) => h("tr", {}, h("td", { class: "mono" }, m), ...[t.days, t.findings, t.useful, t.wrong, t.led || 0].map(v => h("td", {}, String(v))))))))) : null);
 }
 function viewMutes(root) {
   const host = h("div", { class: "grid" });
@@ -3245,25 +3361,25 @@ function viewPrinting(root) {
           x.live.state === "paused" ? "Resume" : "Pause") : null,
         h("button", { class: "btn btn-link btn-sm", onclick: () => editPrinter(x) }, "Edit")));
     const printers = card("Printers", h("button", { class: "btn btn-primary btn-sm", onclick: () => editPrinter(null) }, "Add printer"),
-      data.printers.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Printer"), advanced ? h("th", {}, "Driver") : null, h("th", {}, "Status"), h("th", { class: "actions" }, ""))),
-        h("tbody", {}, ...data.printers.map(prow))) : h("div", { class: "empty" }, "No printers yet. Plug one in by USB or connect it to your network, then add it below."));
+      data.printers.length ? h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Printer"), advanced ? h("th", {}, "Driver") : null, h("th", {}, "Status"), h("th", { class: "actions" }, ""))),
+        h("tbody", {}, ...data.printers.map(prow)))) : h("div", { class: "empty" }, "No printers yet. Plug one in by USB or connect it to your network, then add it below."));
     const found = card("Found on your network", h("button", { class: "btn btn-link btn-sm", onclick: load }, "Look again"),
       data.discovered.length ? h("ul", { class: "list" }, data.discovered.map(d => h("li", {},
         h("div", { class: "name-cell" }, h("div", { class: "primary" }, d.label || d.uri, d.driverless ? h("span", { class: "badge", style: "margin-left:6px" }, "driverless") : null),
           h("div", { class: "secondary mono small" }, d.uri)),
         h("button", { class: "btn btn-secondary btn-sm", onclick: () => editPrinter(null, d) }, "Add"))))
         : h("div", { class: "muted small" }, data.running ? "Nothing new. USB printers show up when plugged in; network printers when they're on and announce themselves." : "CUPS isn't running."));
-    const queue = card("Print queue", null, data.jobs.length ? h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Size"), h("th", {}, "Sent"), h("th", { class: "actions" }, ""))),
+    const queue = card("Print queue", null, data.jobs.length ? h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Size"), h("th", {}, "Sent"), h("th", { class: "actions" }, ""))),
       h("tbody", {}, ...data.jobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer, j.status ? h("div", { class: "secondary small" }, j.status) : null), h("td", {}, j.user), h("td", {}, j.size ? fmtBytes(j.size) : "—"), h("td", { class: "muted" }, j.submitted),
-        h("td", { class: "actions" }, h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => act(api("print-cancel", j.id), `${j.id} cancelled`) }, "Cancel"))))))
+        h("td", { class: "actions" }, h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => act(api("print-cancel", j.id), `${j.id} cancelled`) }, "Cancel")))))))
       : h("div", { class: "muted small" }, "Nothing waiting."));
     // Jobs CUPS gave up on, with the reason its filters or backend reported.
     const failedJobs = data.failed || [];
     const failed = failedJobs.length ? card("Failed jobs", null,
       h("p", { class: "muted small", style: "margin-top:0" }, advanced ? "The most recent jobs that did not print. Open CUPS for the full log." : "The most recent jobs that did not print."),
-      h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Sent"), h("th", {}, "Error"))),
+      h("div", { class: "table-wrap" }, h("table", { class: "small" }, h("thead", {}, h("tr", {}, h("th", {}, "Job"), h("th", {}, "Printer"), h("th", {}, "From"), h("th", {}, "Sent"), h("th", {}, "Error"))),
         h("tbody", {}, ...failedJobs.map(j => h("tr", {}, h("td", { class: "mono" }, j.id), h("td", {}, j.printer), h("td", {}, j.user), h("td", { class: "muted" }, j.submitted),
-          h("td", { style: "color:var(--bad)" }, j.status || "Stopped by CUPS")))))) : null;
+          h("td", { style: "color:var(--bad)" }, j.status || "Stopped by CUPS"))))))) : null;
     root.replaceChildren(h("div", { class: "grid" }, server, printers, found, queue, failed, advanced ? drivers : null));
   };
   function editPrinter(x, found) {
