@@ -3884,6 +3884,28 @@ def journal(msg, prio=3, unit="adguardhome.service"):
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
+class LogwatchUnitErrors(unittest.TestCase):
+    """The reason the daily summary gives for a failed unit."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("helios_ctl_unit_errors", CTL)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def reason(self, journal_lines):
+        self.mod._lw_journal = lambda args, timeout=30: "\n".join(journal_lines)
+        return self.mod.lw_unit_last_error("logwatch.service", "2026-12-12 00:00:00", "2026-12-12 23:59:59")
+
+    def test_a_run_that_went_fine_is_not_the_reason(self):
+        # 2026-12-12: "HeliOS's log check failed: {"ok":true,"sent":true,...}"
+        self.assertEqual(self.reason(['{"ok":true,"sent":true,"title":"sol Log AI: 1 new pattern, likely harmless"}']), "")
+        self.assertEqual(self.reason(['{"ok":true,"failed":0}']), "")
+
+    def test_an_error_line_is_the_reason(self):
+        self.assertEqual(self.reason(["starting", '{"ok": false, "error": "model unreachable"}', '{"ok":true}']), "model unreachable")
+        self.assertEqual(self.reason(["curl: (7) Failed to connect"]), "curl: (7) Failed to connect")
+
+
 class LogwatchFilter(unittest.TestCase):
     """pkgs/logwatch-filter.jq: which journal lines reach Flare's log triage."""
 
@@ -3897,6 +3919,17 @@ class LogwatchFilter(unittest.TestCase):
 
     def test_adguard_error_line_kept(self):
         self.assertEqual(self.kept(journal(ADGUARD_ERROR)), ["adguardhome.service: " + ADGUARD_ERROR])
+
+    def test_doh_queries_dont_split_a_pattern(self):
+        # Every DNS-over-HTTPS query quoted its own base64url payload: one upstream outage
+        # was 29 patterns (2026-12-12)
+        line = ('2026/12/12 11:{} [error] dnsproxy: response received upstream_type=service addr=https://family.adguard-dns.com:443/dns-query '
+                'proto=tcp status="requesting https://family.adguard-dns.com:443/dns-query: Get \\"https://family.adguard-dns.com:443/dns-query?dns={}\\": '
+                'dial tcp: i/o timeout"')
+        out = self.kept(journal(line.format("02:01.1", "AAABAAABAAAAAAAABDJhZGMEYj-_x")), journal(line.format("03:07.4", "AAABAAABAAAAAAAABGM5MjQEYm==")))
+        self.assertEqual(len(out), 2)
+        self.assertTrue(all("dns-query?dns=...\\\": dial tcp: i/o timeout" in o for o in out), out)
+        self.assertEqual({re.sub(r"[0-9]+", "#", o) for o in out}.__len__(), 1)
 
     def test_negations_dont_count_as_problems(self):
         for msg in ("[info] sync done: 0 errors", "level=info msg=\"check finished without any failures\"",
