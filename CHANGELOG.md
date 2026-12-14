@@ -39,8 +39,13 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Fixed
 - A USB printer switched on or plugged in after the print server started is now picked
-  up by itself: HeliOS restarts CUPS when one appears, so you no longer restart it by hand. It waits for jobs that are printing to finish
-  first; a job still waiting for its printer doesn't count.
+  up by itself: HeliOS restarts CUPS when one appears, so you no longer restart it by
+  hand. It waits for jobs that are printing to finish first; a job still waiting for
+  its printer doesn't count.
+- The weekly **vulnerability scan reported build tools** that never run on the router
+  (a Go bootstrap compiler, Ruby, ShellCheck, ...): vulnix followed every package's build
+  inputs. It now scans only what's installed in the running system (`vulnix --closure`),
+  so the list and the "new critical/high" notification are about the router itself.
 - Log AI turned one AdGuard Home upstream outage into dozens of "new" warnings: each
   DNS-over-HTTPS error quotes its own query, so every name looked up was a pattern of its
   own (29 in one hour on 2026-12-12, too many for the daily summary's model to answer).
