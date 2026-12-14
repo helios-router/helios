@@ -38,6 +38,9 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- A USB printer switched on or plugged in after the print server started is now picked
+  up by itself: HeliOS restarts CUPS when one appears, so you no longer restart it by hand. It waits for jobs that are printing to finish
+  first; a job still waiting for its printer doesn't count.
 - Log AI turned one AdGuard Home upstream outage into dozens of "new" warnings: each
   DNS-over-HTTPS error quotes its own query, so every name looked up was a pattern of its
   own (29 in one hour on 2026-12-12, too many for the daily summary's model to answer).
