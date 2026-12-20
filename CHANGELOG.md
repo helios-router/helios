@@ -30,6 +30,9 @@ track `main` through the flake, and the commit hash is the version.
   network's "mDNS" access. It stays on by default, so nothing changes until you switch it.
 
 ### Changed
+- The Aethon controller connection is tested to negotiate the post-quantum key exchange
+  X25519MLKEM768 with agents that support it, and to keep working with older agents that
+  only offer classical key exchange. Nothing to do; the pinned certificate check is unchanged.
 - Firewall rules: the order controls are tidier. The drag grip sits beside the position
   number, centred, with the up and down arrows directly beneath the number.
 - **Reordering firewall rules works by drag on phones too.** Each rule has a grip you can

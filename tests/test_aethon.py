@@ -4,6 +4,9 @@ import http.server
 import importlib.util
 import json
 import os
+import re
+import socket
+import time
 from pathlib import Path
 import ssl
 import subprocess
@@ -157,6 +160,87 @@ class SimulatedAP(unittest.TestCase):
             path.chmod(0o644)
             with self.assertRaises(ValueError):
                 aethon.private_read(path)
+
+
+class KeyExchangeGroup(unittest.TestCase):
+    """The controller offers X25519MLKEM768 first and still talks to classical-only agents.
+
+    The stand-in agent is `openssl s_server` restricted to a group list. Python's ssl
+    module cannot report the negotiated group, so the server's handshake trace is the witness.
+    """
+
+    def serve(self, tmp, groups, extra=()):
+        cert, key = Path(tmp) / "cert.pem", Path(tmp) / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=simulated-ap",
+                        "-days", "1", "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+        root = Path(tmp) / "www"
+        (root / "v1").mkdir(parents=True)
+        (root / "v1/capabilities").write_text('{"api": 1}')
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = subprocess.Popen(["openssl", "s_server", "-accept", f"127.0.0.1:{port}", "-cert", str(cert), "-key", str(key),
+                                   "-WWW", "-trace", "-naccept", "2", "-groups", groups, *extra], cwd=root,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(server.kill)
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+        return server, {"address": "127.0.0.1", "port": port, "token": "a" * 64, "pin": pin}
+
+    def negotiated(self, groups, extra=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                server, config = self.serve(tmp, groups, extra)
+            except PermissionError:
+                self.skipTest("sandbox blocks socket creation")
+            self.assertEqual(aethon.get(config, "capabilities"), {"api": 1})
+            # -naccept 2: the readiness probe in serve() is the first connection, so the
+            # server exits (and flushes its trace) after the real handshake.
+            output = server.communicate(timeout=10)[0]
+        # The group the server chose is the key_share in its last ServerHello (a
+        # HelloRetryRequest is also a ServerHello and precedes the final one).
+        hellos = output.split("ServerHello, Length=")[1:]
+        self.assertTrue(hellos, "no ServerHello in server trace")
+        match = re.search(r"key_share\(51\).*?NamedGroup: (\S+)", hellos[-1], re.S)
+        self.assertIsNotNone(match, hellos[-1][:500])
+        return match.group(1)
+
+    def setUp(self):
+        groups = subprocess.run(["openssl", "list", "-tls-groups"], capture_output=True, text=True).stdout
+        if "X25519MLKEM768" not in groups:
+            self.skipTest("openssl CLI cannot act as a post-quantum stand-in agent")
+
+    def test_prefers_hybrid_post_quantum_group(self):
+        # Same offer as an agent built from aethon feat/aws-lc-rs-pq.
+        self.assertEqual(self.negotiated("X25519MLKEM768:secp384r1:X25519:secp256r1"), "X25519MLKEM768")
+
+    def test_falls_back_to_classical_group(self):
+        # Agents built with ring offer only classical groups.
+        # The trace names X25519 "ecdh_x25519"; either way it is not a hybrid group.
+        self.assertIn(self.negotiated("secp384r1:X25519:secp256r1"), ("ecdh_x25519", "X25519", "secp384r1", "secp256r1"))
+        self.assertIn(self.negotiated("secp256r1"), ("secp256r1", "P-256"))
+
+    def test_falls_back_on_tls12(self):
+        # No TLS 1.3 group is negotiated on 1.2; the handshake must still succeed.
+        with tempfile.TemporaryDirectory() as tmp:
+            server, config = self.serve(tmp, "X25519MLKEM768:X25519", ("-tls1_2",))
+            self.addCleanup(server.kill)
+            self.assertEqual(aethon.get(config, "capabilities"), {"api": 1})
+
+    def test_client_context_keeps_verification_pin_only(self):
+        # Offering post-quantum groups must not relax anything else: exactly one SSLContext, no CA or name checks.
+        with patch("aethon.socket.create_connection"), patch("aethon.ssl.SSLContext") as ctx:
+            ctx.return_value.wrap_socket.return_value.__enter__.return_value.getpeercert.return_value = b"x"
+            with self.assertRaisesRegex(ValueError, "pin mismatch"):
+                aethon.get({"address": "10.99.0.2", "port": 8443, "pin": "0" * 64, "token": "a" * 64}, "capabilities")
+        ctx.assert_called_once_with(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.return_value.set_ecdh_curve.assert_not_called()
+        self.assertEqual(ctx.return_value.minimum_version, ssl.TLSVersion.TLSv1_2)
 
 
 class SetupCommand(unittest.TestCase):

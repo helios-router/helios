@@ -52,6 +52,17 @@ every request. There are no proxies, redirects or hostname resolution. The exact
 leaf pin is the trust anchor, not public CA/name or certificate-expiration
 validation. Re-pair explicitly on renewal.
 
+Key exchange: the client uses the system OpenSSL defaults (Python 3.13 with
+OpenSSL 3.6 on the pinned nixpkgs), which offer the hybrid post-quantum group
+X25519MLKEM768 first and the classical groups after it, over TLS 1.2 or 1.3. An
+agent that supports it (built with aws-lc-rs) negotiates the hybrid group; an
+agent built with ring negotiates X25519 or P-256. Post-quantum is never
+required, there is no plaintext fallback, and the pin check is unchanged.
+`tests/test_aethon.py` (`KeyExchangeGroup`) asserts both outcomes against a
+stand-in agent. Python 3.13 cannot report the negotiated group to the client, so
+it is not in the pairing diagnostics; an older OpenSSL would silently lose the
+hybrid group, which that test catches.
+
 Survey shows model, firmware, interfaces, SSID slots, associated MACs,
 AP isolation flags, bridges, VLAN links and carrier as observations,
 never an instruction or permission. Missing capability keys mean no writes.
