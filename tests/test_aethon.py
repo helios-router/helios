@@ -198,6 +198,7 @@ class KeyExchangeGroup(unittest.TestCase):
                 server, config = self.serve(tmp, groups, extra)
             except PermissionError:
                 self.skipTest("sandbox blocks socket creation")
+                return
             self.assertEqual(aethon.get(config, "capabilities"), {"api": 1})
             # -naccept 2: the readiness probe in serve() is the first connection, so the
             # server exits (and flushes its trace) after the real handshake.
