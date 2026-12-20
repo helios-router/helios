@@ -4762,6 +4762,20 @@ class LogAi(unittest.TestCase):
         self.assertEqual(S("<think>secret plan</think>\n{\"a\": 1}"), '{"a": 1}')
         self.assertEqual(S("answer <think>never closed"), "answer")
         self.assertEqual(self.mod.lw_last_json('blah {"x": {"y": 1}} more {"verdict": "quiet"} end'), {"verdict": "quiet"})
+        # 2026-12-16: a real quote from F1 under a title copied from an old feedback note
+        texts = {"F1": "firewall: 0 admin-port traps, 5 web knocks; knocks on port 80 all internal",
+                 "P1": 'adguardhome-family.service: [error] dnsproxy: responding request proto=udp err="sendmsg: operation not permitted"'}
+        nix = {"what": "Nix daemon refusing its user during vulnerability scan", "evidence": ["F1"],
+               "fact": "firewall: 0 admin-port traps, 5 web knocks", "cause": "?", "action": "none", "confidence": "medium"}
+        udp = {"what": "AdGuard Home UDP reply refused", "evidence": ["P1"], "fact": "sendmsg: operation not permitted",
+               "cause": "?", "action": "none", "confidence": "high"}
+        dropped = []
+        d = V({"verdict": "act now", "findings": [nix, udp]}, texts, dropped)
+        self.assertEqual([f["what"] for f in d["findings"]], [udp["what"]])
+        self.assertEqual(dropped[0]["why"], "its title names nothing in the inputs it cites")
+        dropped = []
+        d = V({"verdict": "worth a look", "findings": [udp]}, texts, dropped, {self.mod._lw_norm(udp["what"])})
+        self.assertEqual((d["findings"], dropped[0]["why"]), ([], "repeats a finding the admin marked wrong"))
         self.assertTrue(self.mod.lw_looping("I should check. " * 40))
         self.assertFalse(self.mod.lw_looping("A normal and varied answer about the router's day. " + "x" * 10))
 
@@ -4811,6 +4825,10 @@ class LogAi(unittest.TestCase):
         self.helios("logwatch-digest-feedback", day, "0", "useful")
         r = self.helios("logwatch-digests")
         self.assertEqual((r["latest"]["day"], r["latest"]["feedback"]), (day, {"0": "useful"}))
+        # Marked wrong, its title is in the next prompt's feedback notes: a copy of it is dropped
+        self.helios("logwatch-digest-feedback", day, "0", "wrong")
+        ModelSite.llm = [("", json.dumps(answer), "stop")]
+        self.assertEqual(self.helios("logwatch-digest")["findings"], 0)
 
     def test_digest_act_now_goes_to_flare_only_by_day(self):
         day = self.digest_setup()

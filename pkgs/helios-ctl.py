@@ -4919,12 +4919,46 @@ def lw_quote_ok(fact, texts):
     return len(words) >= 2 and len(hits) >= 0.75 * len(words)
 
 
-def lw_digest_validate(answer, ids, dropped=None):
+LW_GENERIC_WORDS = frozenset("the and for with from into its during not are was has have been this that their there than then "
+                              "after before about over under issue issues problem problems error errors failed failing failure "
+                              "fails warning warnings unit units service services check checks log logs line lines".split())
+
+
+def lw_topic_ok(what, texts):
+    """Does the finding's title name something in the inputs it cites? A small model can
+    quote a real line as its fact and still title the finding with a diagnosis from
+    elsewhere (on 2026-12-16, "Nix daemon refusing its user" resting on the firewall fact)."""
+    words = [w for w in re.findall(r"[a-z0-9]{3,}", str(what or "").lower()) if w not in LW_GENERIC_WORDS]
+    src = " ".join(_lw_norm(t) for t in texts)
+    return any(w in src for w in words)
+
+
+def lw_digest_wrong_titles(days=14):
+    """Titles of past findings the admin marked wrong (or wrong, but led to a fix): their
+    feedback notes go into the prompt, and a small model can copy such a title back."""
+    out = set()
+    for d in lw_digest_list(days):
+        fb = d.get("feedback") if isinstance(d.get("feedback"), dict) else {}
+        findings = (d.get("model") or {}).get("findings") if isinstance(d.get("model"), dict) else []
+        for idx_s, mark in fb.items():
+            try:
+                idx = int(idx_s)
+            except ValueError:
+                continue
+            if mark in ("wrong", "led") and isinstance(findings, list) and 0 <= idx < len(findings) \
+                    and isinstance(findings[idx], dict) and _lw_norm(findings[idx].get("what")):
+                out.add(_lw_norm(findings[idx].get("what")))
+    return out
+
+
+def lw_digest_validate(answer, ids, dropped=None, wrong=()):
     """The model's answer, checked: verdict from the list, at most 5 findings, each citing
     at least one id from the input (unknown ids dropped; a finding left with none is
     dropped). ids: {id: that input's text} enforces the evidence rule as well: the finding's
     fact must quote what it cites, and security words (breach, attack...) need a cited input
-    that supports them. dropped: a list that collects why findings were dropped.
+    that supports them, and its title must name something in what it cites. wrong: titles
+    (normalized) of past findings the admin marked wrong; a repeat of one is dropped.
+    dropped: a list that collects why findings were dropped.
     Returns the clean digest or None."""
     if not isinstance(answer, dict) or answer.get("verdict") not in LW_DIGEST_VERDICTS:
         return None
@@ -4935,6 +4969,9 @@ def lw_digest_validate(answer, ids, dropped=None):
         if not isinstance(f, dict):
             continue
         what = _clip(f.get("what") or "", 200)
+        if _lw_norm(what) and _lw_norm(what) in wrong:
+            dropped.append({"what": what, "why": "repeats a finding the admin marked wrong"})
+            continue
         ev = f.get("evidence") if isinstance(f.get("evidence"), list) else []
         cited = []
         for e in ev:
@@ -4949,6 +4986,9 @@ def lw_digest_validate(answer, ids, dropped=None):
             src = [texts[x] for x in cited]
             if not lw_quote_ok(fact, src):
                 dropped.append({"what": what, "why": "no quoted fact from the inputs it cites"})
+                continue
+            if not lw_topic_ok(what, src):
+                dropped.append({"what": what, "why": "its title names nothing in the inputs it cites"})
                 continue
             said = " ".join(str(f.get(k) or "") for k in ("what", "cause", "action"))
             if LW_SPECULATIVE_RE.search(said) and not any(LW_SECURITY_SUPPORT_RE.search(t) for t in src):
@@ -5091,12 +5131,13 @@ def lw_digest_ask(st, text, ids):
     think = bool(dg.get("thinking", True))
     max_tokens = int(dg.get("maxTokens") or 1500)
     meta = {"model": name, "thinking": mode, "fallback": None, "looped": False}
+    wrong = lw_digest_wrong_titles()
 
     def check(content):
         """Validate one answer; remember whether it had findings and which were thrown away."""
         ans = lw_last_json(lw_strip_reasoning(content))
         dropped = []
-        d = lw_digest_validate(ans, ids, dropped)
+        d = lw_digest_validate(ans, ids, dropped, wrong)
         if d is not None:
             meta["gaveFindings"] = bool(isinstance(ans.get("findings"), list) and ans["findings"])
             meta["dropped"] = dropped[:5]

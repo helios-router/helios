@@ -38,6 +38,10 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Log AI's daily summary drops a finding whose title names nothing in the lines it cites,
+  or that repeats a finding you marked wrong. On 2026-12-16 the model copied "Nix daemon
+  refusing its user" from the feedback note on an earlier wrong finding and pinned it on
+  the firewall fact.
 - A USB printer switched on or plugged in after the print server started is now picked
   up by itself: HeliOS restarts CUPS when one appears, so you no longer restart it by
   hand. It waits for jobs that are printing to finish first; a job still waiting for
