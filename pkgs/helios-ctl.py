@@ -9787,13 +9787,13 @@ def totp_ok(secret, code, at=None):
     return any(hmac.compare_digest(totp_code(secret, step + d), code) for d in (-1, 0, 1))
 
 
-def write_private(path, text, owner=None):
+def write_private(path, text, mode=0o600, owner=None):
     """Root-only file (or `owner`'s, see give_to), written atomically (a fresh temp file,
     never followed through a link). The owner is set before the file takes the name, so
     a service watching it never sees it unreadable."""
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     try:
         # Owner through the descriptor: the folder may be the owner's own (Authelia's
         # 0700 state dir), and chown by name would follow a link it swapped in
