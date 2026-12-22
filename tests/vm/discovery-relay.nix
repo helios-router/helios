@@ -50,6 +50,9 @@ let common = import ./common.nix; in
       in {
         imports = [ (common.router self) ];
         helios.state = lib.mkOverride 40 (stateWith { });
+        # No WAN in this test, so wait-online always runs into its timeout, and Kea starts
+        # only after that: with the default 120 s the leases came at the very end of lease()'s 180 s
+        systemd.network.wait-online.timeout = 15;
         specialisation = {
           norule.configuration.helios.state = lib.mkOverride 30 (stateWith { ruleOn = false; });
           off.configuration.helios.state = lib.mkOverride 30 (stateWith { relayOn = false; });
