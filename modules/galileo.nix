@@ -15,7 +15,14 @@ in
   services.kea.dhcp4 = {
     enable = true;
     settings = {
-      interfaces-config.interfaces = lib.attrNames lans;
+      interfaces-config = {
+        interfaces = lib.attrNames lans;
+        # Kea opens no socket on a network without carrier or address, and by default
+        # never looks again: after a power cut, a switch that boots slower than the
+        # router would leave DHCP dead. Try again every 10 s, in effect forever.
+        service-sockets-retry-wait-time = 10000;
+        service-sockets-max-retries = 1000000;
+      };
       lease-database = { type = "memfile"; persist = true; name = "/var/lib/kea/dhcp4.leases"; };
       valid-lifetime = 7200;
       subnet4 = map (name: let v = lans.${name}; in {
@@ -46,9 +53,20 @@ in
   # the VLANs' device units. wants, not bindsTo: a VLAN that goes away must not
   # stop a running Kea, and one that never appears only delays the start until the
   # device job times out, after which Kea fails and alerts as before.
+  #
+  # mkForce drops nixpkgs' network-online.target: that includes the WAN, so with the
+  # modem down or slow the LAN got no addresses until wait-online gave up (120 s).
+  # time-sync.target is nixpkgs' own; chronyd reaches it without internet.
   systemd.services.kea-dhcp4-server = {
-    after = lanDevices;
-    wants = lanDevices;
+    after = lib.mkForce ([ "time-sync.target" ] ++ lanDevices);
+    wants = lib.mkForce lanDevices;
+    # The links exist now; give networkd a moment to set their addresses, and the
+    # trunk to get carrier (without it no client could ask anyway). "-": if that takes
+    # longer, start regardless and let the socket retries above pick the networks up.
+    serviceConfig.ExecStartPre = [
+      ("-${config.systemd.package}/lib/systemd/systemd-networkd-wait-online --timeout=30 "
+        + lib.concatMapStringsSep " " (n: "-i ${n}:routable") (lib.attrNames lans))
+    ];
   };
 
   # ----------------------------------------------------------- local names

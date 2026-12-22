@@ -45,6 +45,10 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Devices on your networks get their addresses soon after the router starts, even when the
+  internet is down or the modem is slow. DHCP used to wait up to two minutes for the
+  internet connection first. It also picks up by itself when the switch starts more slowly
+  than the router, as after a power cut.
 - Log AI's daily summary drops a finding whose title names nothing in the lines it cites,
   or that repeats a finding you marked wrong. On 2026-12-16 the model copied "Nix daemon
   refusing its user" from the feedback note on an earlier wrong finding and pinned it on

@@ -92,9 +92,18 @@ let common = import ./common.nix; in
 
     start_all()
     router.wait_for_unit("nftables.service")
+
+    # Nothing plays the ISP here, so wait-online runs until its timeout (120 s)
+    with subtest("without a WAN, DHCP serves the LAN while the router still waits to be online"):
+        router.wait_for_unit("kea-dhcp4-server.service")
+        state = router.succeed("systemctl show -P ActiveState systemd-networkd-wait-online.service").strip()
+        assert state == "activating", f"Kea started only once wait-online was {state}"
+        lease(media, "vlan20", "10.20.0")
+        lease(tv, "vlan30", "10.30.0")
+
+    # Let boot finish, so the switches below don't run into its pending jobs
+    router.wait_until_succeeds("systemctl show -P ActiveState systemd-networkd-wait-online.service | grep -qvx activating", timeout=180)
     router.wait_for_unit("helios-discovery-relay.service")
-    lease(media, "vlan20", "10.20.0")
-    lease(tv, "vlan30", "10.30.0")
     media.wait_for_unit("fake-jellyfin.service")
     media.wait_for_open_port(8096)
     router.wait_until_succeeds("journalctl -u helios-discovery-relay | grep -q 'family: listening on UDP 7359'", timeout=60)
