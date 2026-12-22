@@ -24,7 +24,7 @@
 @@ -32,5 +32,9 @@
           */
          const handleClickOutside = (ev: Event) => {
--            if ((ev.target as Element).id == "nav-system-item")
+-            if ((ev.target as Element).id === "nav-system-item")
 +            const target = ev.target;
 +            if (target instanceof Element && (
 +                target.closest("#nav-system-item") ||

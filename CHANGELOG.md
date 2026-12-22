@@ -30,6 +30,10 @@ track `main` through the flake, and the commit hash is the version.
   network's "mDNS" access. It stays on by default, so nothing changes until you switch it.
 
 ### Changed
+- HeliOS now builds on NixOS 26.11. The 25.11 release stopped getting security fixes at the
+  end of June 2026. New installs use 26.11 automatically. On an existing router, change
+  `nixpkgs.url` in `/etc/nixos/flake.nix` to `github:NixOS/nixpkgs/nixos-26.11`, run
+  `nix flake update nixpkgs`, then update from Photosphere. Your data and settings carry over.
 - The Aethon controller connection is tested to negotiate the post-quantum key exchange
   X25519MLKEM768 with agents that support it, and to keep working with older agents that
   only offer classical key exchange. Nothing to do; the pinned certificate check is unchanged.
