@@ -45,6 +45,10 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Devices on your networks get their addresses soon after the router starts, even when the
+  internet is down or the modem is slow. DHCP used to wait up to two minutes for the
+  internet connection first. It also picks up by itself when the switch starts more slowly
+  than the router, as after a power cut.
 - Remote access through an upstream proxy (SOCKS5 or HTTP) works again on NixOS 26.11. Its
   newer `tun2socks` refused the options HeliOS started it with, so the tunnel never came up.
   HeliOS also turns down its logging, because the new version logs the proxy's password.
