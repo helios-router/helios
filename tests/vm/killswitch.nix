@@ -277,8 +277,10 @@ in
         isp.wait_until_succeeds(f"grep -q ' {tag}-tcp-' /tmp/dest.log && grep -q ' {tag}-udp-' /tmp/dest.log", timeout=30)
         udp_before = heard(f"{tag}-udp")
         assert wan_ip not in heard(f"{tag}-tcp") | udp_before, f"{mode}: sessions not through the tunnel"
-        # Everything the phone could send in clear on the WAN
-        router.succeed(f"(tcpdump -ni wan -U -w /tmp/{tag}.pcap 'host {DEST} or (host 8.8.8.8 and port 53)' >/dev/null 2>&1 &)")
+        # Everything the phone could send in clear on the WAN, from any source address.
+        # Only what goes out: the destination may still be closing a connection that the
+        # control run (kill switch off) made over the WAN, and its late FIN isn't a leak.
+        router.succeed(f"(tcpdump -ni wan -U -w /tmp/{tag}.pcap 'dst host {DEST} or (dst host 8.8.8.8 and dst port 53)' >/dev/null 2>&1 &)")
         time.sleep(2)
         isp.succeed("echo MARK >> /tmp/dest.log")
         container(f"systemctl stop {unit}")

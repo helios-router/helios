@@ -87,6 +87,8 @@ rec {
     def lease(m, iface, prefix):
         m.wait_until_succeeds(f"ip -4 -o addr show dev {iface} | grep -q 'inet {prefix}\\.'", timeout=180)
         out = m.succeed(f"ip -4 -o addr show dev {iface}")
-        return re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", out).group(1)
+        found = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", out)
+        assert found, f"no IPv4 address on {iface}: {out}"
+        return found.group(1)
   '';
 }

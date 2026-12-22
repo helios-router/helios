@@ -108,8 +108,12 @@ let common = import ./common.nix; in
         # The failure handler is loaded (OnFailure= references it) but must never have run
         ran = router.succeed("systemctl show -p ExecMainStartTimestampMonotonic --value 'helios-unit-failed@miniupnpd.service.service'").strip()
         assert ran in ("", "0"), f"helios-unit-failed ran for miniupnpd (started at {ran})"
-        # ...and the old symptom never appears in miniupnpd's log
-        router.fail("journalctl -b --no-pager -o cat -u miniupnpd.service | grep -Eqi 'is down|valid interface name'")
+        # ...and it never missed a LAN interface or its address. Its lines about "ext interface
+        # wan" are fine: the WAN may still be coming up, and miniupnpd follows its address.
+        lan_trouble = r"""error getting address for interface|interface "[^"]+" (has no|is down|is not configured)|can't parse "[^"]*" as a valid|Cannot get index for network interface"""
+        log = router.succeed("journalctl -b --no-pager -o cat -u miniupnpd.service")
+        missed = [line for line in log.splitlines() if re.search(lan_trouble, line)]
+        assert not missed, f"miniupnpd started before its LAN interfaces were ready: {missed}"
 
     with subtest("WAN DHCP doesn't rename the router (ISP lease carries a hostname)"):
         assert router.succeed("hostname").strip() == "router"

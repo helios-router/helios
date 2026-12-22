@@ -204,7 +204,7 @@ def policy_rules(mode, proxy_main_rule=True):
             sh(f"ip {fam}rule add lookup main suppress_prefixlength 0 priority 190")
             sh(f"ip {fam}rule add not fwmark 51820 lookup 100 priority 200")
     elif mode == "proxy":
-        # tun2socks -tun-post-up in modules/heliosphere.nix (the main-table rule is
+        # tun2socks --tun-post-up in modules/heliosphere.nix (the main-table rule is
         # what lets replies reach WireGuard / OpenVPN clients)
         for fam in ("", "-6 "):
             if proxy_main_rule:

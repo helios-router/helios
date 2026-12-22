@@ -101,7 +101,7 @@ can set a socket mark only with CAP_NET_ADMIN, and only the root daemons below d
 |---|---|---|
 | conntrack 0x1 | `mark_in` (prerouting): a **new** connection arriving on eth0, that is, to the container itself: WireGuard/OpenVPN transport the host forwards from the WAN, proxy users at home | Copied to the packet mark (below) for the container's replies on those connections |
 | packet 0x1 | `mark_out` (route hook), from conntrack 0x1 | Rule 90 sends the reply back via `main` (eth0), past any tunnel; the kill switch (output) lets it out. A proxy user's *outgoing* proxied connection is a new connection of the container's own, without the mark, so it still takes the tunnel |
-| packet 0x2 | OpenVPN's `mark 2` (egress config) and tun2socks' `-fwmark 2`, on their own transport sockets | tun2socks' rule 200 (`not fwmark 0x2`) keeps its transport out of table 100; the kill switch lets it out on eth0 |
+| packet 0x2 | OpenVPN's `mark 2` (egress config) and tun2socks' `--fwmark 2`, on their own transport sockets | tun2socks' rule 200 (`not fwmark 0x2`) keeps its transport out of table 100; the kill switch lets it out on eth0 |
 | packet 51820 (0xca6c) | wg-quick, on its own UDP socket | wg-quick's `not fwmark 51820` rule; the kill switch lets it out on eth0 |
 | packet 0x80000 (mask 0xff0000) | tailscaled, on its own transport | Tailscale's own routing rules; the kill switch lets it out on eth0. Clients' exit-node traffic is forwarded, not tailscaled's own, so it goes through the forward chain and its kill switch, which accepts no mark |
 | conntrack 0x8xxxxxxx | each accepting rule in `forward` (`tagOf`) | The rule that allowed a connection; replies and ICMP errors pass only while it's still in the ruleset |
@@ -183,7 +183,7 @@ readable later by a quantum computer that breaks the classical key exchange.
 
 - **Hybrid key exchange.** The server sets `tls-groups
   X25519MLKEM768:X25519:secp256r1`, so a TLS 1.3 client that offers
-  X25519MLKEM768 (OpenVPN 2.6 built with OpenSSL 3.5+, which nixos-25.11's
+  X25519MLKEM768 (OpenVPN 2.6 built with OpenSSL 3.5+, which nixos-25.11 and newer's
   OpenSSL 3.6 and OpenVPN 2.6.19 are) agrees on the hybrid group; others fall
   back to X25519, and TLS 1.2 clients to ECDHE on X25519 or P-256 (also the
   curve of the certificates). The data channel's keys come from that TLS

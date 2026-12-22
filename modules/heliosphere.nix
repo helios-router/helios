@@ -284,9 +284,11 @@ lib.mkIf (cfg.internal.on "remote") {
             p=$(jq -r '.password // empty | @uri' ${dir}/egress/proxy.json)
             [ -n "$u" ] && creds="$u:$p@"
           fi
-          exec ${pkgs.tun2socks}/bin/tun2socks -device tun://tun-out -interface eth0 -fwmark 2 \
-            -proxy "${eg.proxy.type or "socks5"}://''${creds}${eg.proxy.host or ""}:${toString (eg.proxy.port or 1080)}" \
-            -tun-post-up ${pkgs.writeShellScript "tun-out-up" ''
+          # Two dashes: 2.7.0 reads "-device" as a row of one-letter options and exits.
+          # warn: at info it logs the proxy's address with the password in it.
+          exec ${pkgs.tun2socks}/bin/tun2socks --loglevel warn --device tun://tun-out --interface eth0 --fwmark 2 \
+            --proxy "${eg.proxy.type or "socks5"}://''${creds}${eg.proxy.host or ""}:${toString (eg.proxy.port or 1080)}" \
+            --tun-post-up ${pkgs.writeShellScript "tun-out-up" ''
               # tun2socks runs this without a shell, so it's a script of its own
               ${ip} addr replace 198.18.0.1/15 dev tun-out
               ${ip} link set tun-out up
