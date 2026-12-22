@@ -183,7 +183,7 @@ readable later by a quantum computer that breaks the classical key exchange.
 
 - **Hybrid key exchange.** The server sets `tls-groups
   X25519MLKEM768:X25519:secp256r1`, so a TLS 1.3 client that offers
-  X25519MLKEM768 (OpenVPN 2.6 built with OpenSSL 3.5+, which nixos-25.11's
+  X25519MLKEM768 (OpenVPN 2.6 built with OpenSSL 3.5+, which nixos-25.11 and newer's
   OpenSSL 3.6 and OpenVPN 2.6.19 are) agrees on the hybrid group; others fall
   back to X25519, and TLS 1.2 clients to ECDHE on X25519 or P-256 (also the
   curve of the certificates). The data channel's keys come from that TLS

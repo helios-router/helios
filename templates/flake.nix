@@ -4,7 +4,7 @@
 # `nixos-rebuild switch` (which Photosphere runs) picks it up.
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     helios.url = "github:helios-router/helios";
     helios.inputs.nixpkgs.follows = "nixpkgs";
   };

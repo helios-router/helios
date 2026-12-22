@@ -3,7 +3,7 @@
 
   # nixpkgs is only used for the installer ISO and CI checks; your router's
   # flake brings its own (templates/flake.nix sets helios.inputs.nixpkgs.follows).
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
   # Only for packages whose security fixes stable doesn't have yet (Authelia,
   # see modules/gate.nix). Everything else comes from the router's nixpkgs.
   inputs.nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
