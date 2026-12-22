@@ -111,8 +111,8 @@ let common = import ./common.nix; in
         # ...and it never missed a LAN interface or its address. Its lines about "ext interface
         # wan" are fine: the WAN may still be coming up, and miniupnpd follows its address.
         lan_trouble = r"""error getting address for interface|interface "[^"]+" (has no|is down|is not configured)|can't parse "[^"]*" as a valid|Cannot get index for network interface"""
-        log = router.succeed("journalctl -b --no-pager -o cat -u miniupnpd.service")
-        missed = [line for line in log.splitlines() if re.search(lan_trouble, line)]
+        journal = router.succeed("journalctl -b --no-pager -o cat -u miniupnpd.service")
+        missed = [line for line in journal.splitlines() if re.search(lan_trouble, line)]
         assert not missed, f"miniupnpd started before its LAN interfaces were ready: {missed}"
 
     with subtest("WAN DHCP doesn't rename the router (ISP lease carries a hostname)"):
