@@ -10,7 +10,7 @@ let
     # Cloudflare: your own domain on Cloudflare (an API token for its DNS)
     cloudflare = { plugin = "github.com/caddy-dns/cloudflare@v0.2.4"; hash = "sha256-rpvV/CHi6aqTqJbMtoSDuOUIENkhOdXwbOiXtOkJEmw="; };
     # deSEC: free names (yourname.dedyn.io) or your own domain, from a non-profit DNS host
-    desec = { plugin = "github.com/caddy-dns/desec@v1.1.0"; hash = "sha256-YiJYSM6JLgPlQ3MOtD0EqM5Tdr3RzsyC2L4RMPf42PI="; };
+    desec = { plugin = "github.com/caddy-dns/desec@v1.1.0"; hash = "sha256-Ha0Rmc9946Er9rT1qc0FxlglIjjYutDOras0LzKUf2M="; };
   };
   p = providers.${provider};
 in
