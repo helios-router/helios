@@ -49,6 +49,9 @@ track `main` through the flake, and the commit hash is the version.
   internet is down or the modem is slow. DHCP used to wait up to two minutes for the
   internet connection first. It also picks up by itself when the switch starts more slowly
   than the router, as after a power cut.
+- Remote access through an upstream proxy (SOCKS5 or HTTP) works again on NixOS 26.11. Its
+  newer `tun2socks` refused the options HeliOS started it with, so the tunnel never came up.
+  HeliOS also turns down its logging, because the new version logs the proxy's password.
 - Log AI's daily summary drops a finding whose title names nothing in the lines it cites,
   or that repeats a finding you marked wrong. On 2026-12-16 the model copied "Nix daemon
   refusing its user" from the feedback note on an earlier wrong finding and pinned it on
