@@ -31,7 +31,7 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Changed
 - HeliOS now builds on NixOS 26.11. The 25.11 release stopped getting security fixes at the
-  end of June 2026. New installs use 26.05 automatically. On an existing router, change
+  end of June 2026. New installs use 26.11 automatically. On an existing router, change
   `nixpkgs.url` in `/etc/nixos/flake.nix` to `github:NixOS/nixpkgs/nixos-26.11`, run
   `nix flake update nixpkgs`, then update from Photosphere. Your data and settings carry over.
 - The Aethon controller connection is tested to negotiate the post-quantum key exchange
