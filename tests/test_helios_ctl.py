@@ -1477,6 +1477,243 @@ class HeliosCtl(unittest.TestCase):
         self.assertFalse(self.helios("update-status")["supported"])
         self.assertIn("no flake.lock", self.helios("update", "--check", ok=False)["error"])
 
+    # ------------------------------------------------- NixOS releases
+    def setup_release(self, current="25.11", target="26.11", new_helios=True, supported=None, flake=None):
+        """setup_update, plus a real nixpkgs input, HeliOS sources that name a release, and two systems."""
+        self.setup_update(new=new_helios)
+        nixpkgs = {"type": "github", "owner": "NixOS", "repo": "nixpkgs"}
+        flake_nix = flake or ('{\n  inputs = {\n    # nixpkgs.url = "github:NixOS/nixpkgs/nixos-24.05";\n'
+                              f'    nixpkgs.url = "github:NixOS/nixpkgs/nixos-{current}";\n'
+                              '    helios.url = "github:helios-router/helios";\n    helios.inputs.nixpkgs.follows = "nixpkgs";\n  };\n'
+                              '  outputs = _: { };\n}\n')
+        write_file(os.path.join(self.cfg, "flake.nix"), flake_nix)
+        for path in (self.lock_path, os.path.join(self.tmp, "new-flake.lock")):
+            lock = load_json(path)
+            lock["nodes"]["nixpkgs"] = {"locked": {**nixpkgs, "rev": "c" * 40, "narHash": "sha256-old", "lastModified": 1000},
+                                        "original": {**nixpkgs, "ref": f"nixos-{current}"}}
+            write_json(path, lock)
+        self.old_lock, self.old_flake = read_file(self.lock_path), flake_nix
+        self.tested = {**nixpkgs, "rev": "d" * 40, "narHash": "sha256-new", "lastModified": 2000}
+        for rev in (self.OLD_REV, self.NEW_REV):
+            src = os.path.join(self.tmp, "src", rev)
+            os.makedirs(os.path.join(src, "pkgs"))
+            write_json(os.path.join(src, "pkgs", "nixos-release.json"),
+                       {"release": target, "supported": supported or [target], "eol": {current: "2020-06-30", target: "2099-06-30"}})
+            write_json(os.path.join(src, "flake.lock"), {"version": 7, "root": "root", "nodes": {
+                "root": {"inputs": {"nixpkgs": "nixpkgs"}},
+                "nixpkgs": {"locked": self.tested, "original": {**nixpkgs, "ref": f"nixos-{target}"}}}})
+        self.systems = {}
+        for name, version in (("old", current), ("new", target)):
+            system = self.systems[name] = os.path.join(os.path.realpath(self.tmp), f"system-{name}")
+            os.makedirs(os.path.join(system, "bin"))
+            os.makedirs(os.path.join(system, "etc"))
+            write_file(os.path.join(system, "nixos-version"), "my-label")   # site.nix can set any label
+            write_file(os.path.join(system, "etc", "os-release"), f'ID=nixos\nVERSION="{version} (Test)"\nVERSION_ID="{version}"\n')
+            stc = os.path.join(system, "bin", "switch-to-configuration")
+            write_file(stc, f'#!/bin/sh\necho "{name} switch-to-configuration $*" >> "$STUB_LOG"\n[ -z "$STUB_STC_FAIL" ] || exit 1\n'
+                            f'echo {system} > "$STUB_BOOT_DEFAULT"\n')
+            os.chmod(stc, 0o700)
+        self.profile = os.path.join(self.tmp, "profiles", "system")
+        os.makedirs(os.path.dirname(self.profile))
+        os.symlink(self.systems["old"], self.profile + "-7-link")
+        os.symlink("system-7-link", self.profile)
+        self.booted, self.boot_default = os.path.join(self.tmp, "booted"), os.path.join(self.tmp, "boot-default")
+        self.current = os.path.join(self.tmp, "current")
+        write_file(self.boot_default, self.systems["old"])
+        self.root = os.path.join(self.tmp, "gcroot")
+        self.env.update(HELIOS_SYSTEM_PROFILE=self.profile, HELIOS_BOOTED_SYSTEM=self.booted, HELIOS_CURRENT_SYSTEM=self.current,
+                        HELIOS_RELEASE_ROOT=self.root, HELIOS_NIX_STORE=self.tmp, STUB_BOOT_DEFAULT=self.boot_default,
+                        STUB_NEW_SYSTEM=self.systems["new"], STUB_BUILT=os.path.join(self.tmp, "built"))
+        self.boot("old")
+        self.adguard = os.path.join(self.fake, "var/lib/helios-adguard/default/AdGuardHome.yaml")
+        os.makedirs(os.path.dirname(self.adguard))
+        write_file(self.adguard, "schema_version: 33\n")
+
+    def boot(self, name):
+        for link in (self.booted, self.current):
+            if os.path.lexists(link):
+                os.unlink(link)
+            os.symlink(self.systems[name], link)
+
+    def build_release(self):
+        self.helios("update", "--check")
+        r = self.helios("release-upgrade", "--to", "26.11", "--accept-risks", "--on-site")
+        self.assertEqual(r["changes"], ["Upgrade NixOS 25.11 → 26.11"])
+        return self.wait_apply("ready")
+
+    def assert_site_untouched(self):
+        self.assertEqual(read_file(os.path.join(self.cfg, "flake.nix")), self.old_flake)
+        self.assertEqual(read_file(self.lock_path), self.old_lock)
+        self.assertEqual(os.path.realpath(self.profile), self.systems["old"])
+        self.assertEqual(read_file(self.boot_default).strip(), self.systems["old"])
+
+    def test_release_is_a_separate_upgrade_with_its_support_dates(self):
+        self.setup_release()
+        rel = self.helios("update-status")["release"]
+        self.assertEqual((rel["current"], rel["support"]), ("25.11", "ended"))
+        self.assertEqual(rel["target"], {"release": "26.11", "eol": "2027-06-30", "checked": False})
+        r = self.helios("update", "--check")
+        for private in ("upgrade", "releases", "lock", "fromFlakeHash"):
+            self.assertNotIn(private, r)
+        self.assertTrue(r["blocked"])                      # the new HeliOS isn't tested on 25.11
+        st = self.helios("update-status")
+        self.assertTrue(st["release"]["target"]["checked"])
+        self.assertIn("upgrade NixOS first", self.helios("update", ok=False)["error"])
+        self.assertIn("Read the risks", self.helios("release-upgrade", "--to", "26.11", ok=False)["error"])
+        self.assertIn("--on-site", self.helios("release-upgrade", "--to", "26.11", "--accept-risks", ok=False)["error"])
+        self.assertIn("not 27.05", self.helios("release-upgrade", "--to", "27.05", "--accept-risks", "--on-site", ok=False)["error"])
+        self.assert_site_untouched()
+
+    def test_a_supported_older_release_still_gets_regular_updates(self):
+        self.setup_release(supported=["25.11", "26.11"])
+        self.assertFalse(self.helios("update", "--check")["blocked"])
+        self.helios("update")
+        self.wait_apply("confirm")
+        self.assertEqual(load_json(self.lock_path)["nodes"]["nixpkgs"]["locked"]["rev"], "c" * 40)   # 26.11's packages stay out
+
+    def test_release_upgrade_restarts_once_and_is_kept(self):
+        self.setup_release()
+        self.build_release()
+        self.assert_site_untouched()                       # built from a copy
+        self.assertEqual(os.readlink(self.root), self.systems["new"])
+        built = read_file(os.path.join(self.tmp, "built.nix"))
+        self.assertIn('nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11"', built)
+        self.assertIn("nixos-24.05", built)                # the comment isn't touched
+        lock = load_json(os.path.join(self.tmp, "built.lock"))
+        self.assertEqual(lock["nodes"]["nixpkgs"]["locked"], self.tested)
+        self.assertEqual(lock["nodes"]["nixpkgs"]["original"]["ref"], "nixos-26.11")
+        self.assertEqual(lock["nodes"]["helios"]["locked"]["rev"], self.NEW_REV)
+        self.assertIn("release upgrade is in progress", self.helios("apply-start", ok=False)["error"])
+        self.helios("release-restart")
+        self.assert_site_untouched()                       # the old release is still the default
+        log = self.stub_log()
+        self.assertIn("old switch-to-configuration boot", log)
+        self.assertNotIn("switch-to-configuration test", log)
+        self.assertLess(log.index("bootctl set-oneshot nixos-generation-8.conf"), log.index("systemctl reboot"))
+        self.boot("new")
+        write_file(self.adguard, "schema_version: 35\n")
+        self.assertEqual(self.helios("release-boot")["action"], "started")
+        self.assertEqual(self.helios("update-status")["release"]["progress"], {"state": "confirm", "from": "25.11", "to": "26.11"})
+        self.assertEqual(self.helios("release-notice")["sent"], True)
+        self.assertEqual(self.helios("release-notice")["sent"], False)
+        self.assertIn("being applied", self.helios("reboot", ok=False)["error"])
+        self.helios("confirm")
+        self.assertEqual(os.path.realpath(self.profile), self.systems["new"])
+        self.assertEqual(read_file(self.boot_default).strip(), self.systems["new"])
+        self.assertEqual(self.helios("history")["commits"][0]["subject"], "Upgrade NixOS 25.11 → 26.11")
+        self.assertEqual(self.committed_lock(), read_file(os.path.join(self.tmp, "built.lock")))
+        self.assertEqual(read_file(os.path.join(self.cfg, "flake.nix")), built)
+        self.assertEqual(read_file(self.adguard), "schema_version: 35\n")
+        self.assertFalse(os.path.lexists(self.root))
+        self.assertEqual(self.helios("release-boot")["action"], "none")
+        rel = self.helios("update-status")["release"]
+        self.assertEqual((rel["current"], rel["target"]), ("26.11", None))
+
+    def test_release_goes_back_by_choice_or_by_any_restart(self):
+        self.setup_release()
+        for by_choice in (True, False):
+            self.build_release()
+            self.helios("release-restart")
+            self.boot("new")
+            self.helios("release-boot")
+            write_file(self.adguard, "schema_version: 35\n")
+            if by_choice:
+                self.assertEqual(self.helios("rollback")["state"], "returning")
+            self.boot("old")
+            self.assertEqual(self.helios("release-boot")["action"], "returned")
+            self.assertEqual(read_file(self.adguard), "schema_version: 33\n")
+            st = self.helios("apply-status")["apply"]
+            self.assertEqual(st["state"], "rolledback")
+            self.assertIn("Went back to NixOS 25.11" if by_choice else "wasn't kept before a restart", st["message"])
+            self.assert_site_untouched()
+            self.assertIn("nothing waiting", self.helios("confirm", ok=False)["error"])
+
+    def test_release_that_never_starts_leaves_the_old_one(self):
+        self.setup_release()
+        self.build_release()
+        self.helios("release-restart")
+        self.assertEqual(self.helios("release-boot")["action"], "returned")   # booted is still the old system
+        self.assertIn("didn't start", self.helios("apply-status")["apply"]["message"])
+        self.assert_site_untouched()
+
+    def test_release_restart_is_called_off_when_anything_is_wrong(self):
+        self.setup_release()
+        self.build_release()
+        for var, error in (("STUB_ESP_FULL", "boot menu entry"), ("STUB_STC_FAIL", "boot menu"), ("STUB_REBOOT_DENIED", "refused")):
+            self.env[var] = "1"
+            self.assertIn(error, self.helios("release-restart", ok=False)["error"])
+            del self.env[var]
+            self.assertEqual(self.helios("apply-status")["apply"]["state"], "ready")
+            self.assert_site_untouched()
+            self.assertFalse(os.path.lexists(self.profile + "-8-link"))
+            self.assertIn("bootctl set-oneshot \n", self.stub_log())
+        write_file(os.path.join(self.cfg, "configuration.nix"), "{ changed = true; }\n")
+        self.assertIn("settings changed", self.helios("release-restart", ok=False)["error"])
+        self.assertEqual(self.helios("rollback")["state"], "rolledback")
+        self.assertFalse(os.path.lexists(self.root))
+
+    def test_release_build_failures_change_nothing(self):
+        self.setup_release()
+        self.env["STUB_NO_SYSTEMD_BOOT"] = "1"
+        self.assertIn("systemd-boot", self.helios("release-upgrade", "--to", "26.11", "--accept-risks", "--on-site", ok=False)["error"])
+        del self.env["STUB_NO_SYSTEMD_BOOT"]
+        self.env.update(STUB_FAIL="1", STUB_SLOW="1")
+        self.helios("release-upgrade", "--to", "26.11", "--accept-risks", "--on-site")
+        self.assertIn("wait for the rebuild", self.helios("rollback", ok=False)["error"])
+        self.assertIn("still building", self.helios("confirm", ok=False)["error"])
+        self.assertNotIn("systemctl reboot", self.stub_log())
+        self.assertIn("Nothing on the router changed", self.wait_apply("failed")["message"])
+        del self.env["STUB_FAIL"]
+        write_file(os.path.join(self.systems["new"], "etc", "os-release"), 'VERSION_ID="25.11"\n')
+        self.helios("release-upgrade", "--to", "26.11", "--accept-risks", "--on-site")
+        self.assertIn("instead of 26.11", self.wait_apply("failed")["message"])
+        self.assert_site_untouched()
+        self.assertEqual([n for n in os.listdir(self.data) if n.startswith(".release-")], [])
+
+    def test_release_keep_refuses_an_edited_flake(self):
+        self.setup_release()
+        self.build_release()
+        self.helios("release-restart")
+        self.boot("new")
+        self.helios("release-boot")
+        write_file(os.path.join(self.cfg, "flake.nix"), self.old_flake + "# mine\n")
+        self.assertIn("edited during the upgrade", self.helios("confirm", ok=False)["error"])
+        self.assertEqual(os.path.realpath(self.profile), self.systems["old"])
+
+    def test_a_custom_nixpkgs_is_left_alone(self):
+        self.setup_release(flake='{ inputs.nixpkgs.url = "github:me/nixpkgs/nixos-25.11"; outputs = _: { }; }\n')
+        self.assertNotIn("nixpkgs", self.helios("update", "--check"))
+        rel = self.helios("update-status")["release"]
+        self.assertIsNone(rel["current"])
+        self.assertIn("template", rel["reason"])
+        self.assertIn("by hand", self.helios("release-upgrade", "--to", "26.11", "--accept-risks", "--on-site", ok=False)["error"])
+
+    def test_regular_update_brings_the_nixos_packages_helios_was_tested_with(self):
+        self.setup_release(current="26.11", new_helios=False)
+        r = self.helios("update", "--check")
+        self.assertEqual((r["nixpkgs"]["from"]["rev"], r["nixpkgs"]["to"]["rev"]), ("c" * 40, "d" * 40))
+        self.assertEqual(r["available"], r["current"])     # the same HeliOS
+        r = self.helios("update", "--rev", self.OLD_REV)
+        self.assertEqual(r["changes"], ["Update NixOS packages ccccccc → ddddddd"])
+        self.wait_apply("confirm")
+        self.assertEqual(load_json(self.lock_path)["nodes"]["nixpkgs"]["locked"], self.tested)
+
+    def test_the_release_helios_names_is_the_one_it_is_built_with(self):
+        repo = os.path.dirname(HERE)
+        release = load_json(os.path.join(repo, "pkgs", "nixos-release.json"))
+        ref = f"nixos-{release['release']}"
+        self.assertEqual(load_json(os.path.join(repo, "flake.lock"))["nodes"]["nixpkgs"]["original"]["ref"], ref)
+        self.assertIn(f"NixOS/nixpkgs/{ref}\"", read_file(os.path.join(repo, "templates", "flake.nix")))
+        self.assertIn(release["release"], release["supported"])
+        self.assertIn(release["release"], release["eol"])
+
+    def test_nixos_packages_never_move_backwards(self):
+        self.setup_release(current="26.11", new_helios=False)
+        lock = load_json(self.lock_path)
+        lock["nodes"]["nixpkgs"]["locked"]["lastModified"] = 3000
+        write_json(self.lock_path, lock)
+        self.assertIsNone(self.helios("update", "--check")["available"])
+
     def test_block_is_instant_and_committed(self):
         self.helios("device-set", json.dumps({"mac": "aa:aa:aa:00:00:01", "name": "ceres", "vlan": "family"}))
         self.helios("apply-start")

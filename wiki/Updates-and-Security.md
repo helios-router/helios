@@ -12,6 +12,18 @@ Use Photosphere to review and install updates on a router set up with the HeliOS
 
 If the dashboard says your router is updated by hand, see the [update and security reference](Update-and-Security-Reference#updating-a-router). [Update controls and reboot scheduling](Page-Updates)
 
+## Upgrade to a new NixOS release
+
+NixOS is the system under HeliOS. Each release gets security fixes for about seven months, so plan on upgrading twice a year. **Overview** warns you 60 days before the fixes stop. This is a bigger step than a regular update: do it when you are home and nobody needs the internet.
+
+1. In **System → Updates**, select **Check for updates**.
+2. In **NixOS release upgrade**, read the risks, tick both boxes and select **Build NixOS …**. Building changes nothing and can run in the background.
+3. When it is ready, select **Restart into NixOS …**. Everyone loses internet for a few minutes.
+4. Sign in again. Check the internet, DNS filtering, remote access and printing.
+5. Select **Keep NixOS …**, or **Go back to …** if something is wrong.
+
+If you can't reach the router after the restart, turn its power off and on. It starts the old release. [What happens underneath](Update-and-Security-Reference#how-a-nixos-release-upgrade-works)
+
 ## Get back in after a problem
 
 - If access drops during an apply or update, give HeliOS time to finish rebuilding and then wait for the two-minute confirmation window to expire. Reconnect your computer to its usual network and try again.

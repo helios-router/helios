@@ -37,12 +37,14 @@ in
   # helios-ctl as root for the admin while signed in to Cockpit (admin-session.nix)
   helios.admin.session = { user = cfg.admin.user; command = "${helios-ctl}/bin/helios-ctl"; };
 
-  environment.systemPackages = [ helios-ctl photosphere ];
+  environment.systemPackages = [ helios-ctl ];
   systemd.tmpfiles.rules = [ "d /var/lib/helios 0750 root root -" ];
 
   # Cockpit: https://<trusted gateway>:9090 — reachable from admin networks and Tailscale only
   services.cockpit = {
     enable = true;
+    # Since NixOS 26.11 Cockpit only finds pages listed here, not in systemPackages
+    plugins = [ photosphere ];
     package = lib.mkDefault (pkgs.callPackage ../pkgs/cockpit-theme/package.nix {
       heliosIcon = ../pkgs/photosphere/helios-icon.png;
     });
@@ -109,6 +111,28 @@ in
   systemd.timers.helios-uplink = {
     wantedBy = [ "timers.target" ];
     timerConfig = { OnBootSec = "1min"; OnUnitActiveSec = "30s"; AccuracySec = "1s"; };
+  };
+
+  # NixOS release upgrades restart into the new release once (helios-ctl release-restart).
+  # At boot: note which release came up, and give AdGuard its old settings back, before it
+  # starts, when it's the old one. A few minutes later, say so on Solar Wind.
+  systemd.services.helios-release = {
+    description = "HeliOS: result of a NixOS release upgrade";
+    wantedBy = [ "multi-user.target" ];
+    before = map (tier: if tier == "default" then "adguardhome.service" else "adguardhome-${tier}.service")
+      (builtins.attrNames cfg.internal.adguardTiers);
+    after = [ "systemd-tmpfiles-setup.service" ];
+    # Only at boot: a rebuild must not run it against a half-switched system
+    restartIfChanged = false;
+    serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = "${helios-ctl}/bin/helios-ctl release-boot"; };
+  };
+  systemd.services.helios-release-notice = {
+    description = "HeliOS: announce the result of a NixOS release upgrade";
+    serviceConfig = { Type = "oneshot"; ExecStart = "${helios-ctl}/bin/helios-ctl release-notice"; };
+  };
+  systemd.timers.helios-release-notice = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnBootSec = "3min";
   };
 
   # Nightly snapshot of settings that live outside Nix (AdGuard's UI changes),

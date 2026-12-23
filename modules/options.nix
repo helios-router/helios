@@ -487,6 +487,7 @@ in
       recovery = { units = cfg.internal.recoveryUnits or [ ]; cooldownMin = 30; maxPerDay = 6; };
       serviceCatalog = svcCatalog;
       inherit serviceDefaults;
+      nixosReleases = lib.importJSON ../pkgs/nixos-release.json;
       profileCatalog = lib.importJSON ../pkgs/profiles.json;
       firewallCatalog = lib.importJSON ../pkgs/firewall-catalog.json;
       firewallPolicy = true;

@@ -183,6 +183,59 @@ async function checkUpdate(page) {
   if (await updates.getByRole("button", { name: "Install update" }).count()) throw new Error("Install update still offered after confirming");
 }
 
+// NixOS release upgrade (System → Updates): a card of its own, with the risks and two
+// acknowledgements → build → restart → go back, then again → keep. Overview warns meanwhile
+async function checkReleaseUpgrade(page) {
+  await page.goto(url + "#devices");
+  await page.goto(url + "#overview");
+  await page.reload();   // a router that never checked
+  const notice = page.locator("#release-notice");
+  await notice.getByText(/NixOS 26\.05 stops getting security fixes on/).waitFor();
+  await notice.getByRole("link", { name: "See the upgrade" }).click();
+  const box = page.locator("#release section");
+  await box.getByText("This is a major upgrade, not a regular update.").waitFor();
+  await box.getByRole("heading", { name: "If you upgrade", exact: true }).waitFor();
+  await box.getByRole("heading", { name: "If you stay on 26.05", exact: true }).waitFor();
+  await box.getByText("Check for updates first.").waitFor();
+  if (await box.getByRole("button").count()) throw new Error("the upgrade is offered before a check");
+  await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+  const build = box.getByRole("button", { name: "Build NixOS 26.11", exact: true });
+  await build.waitFor();
+  const risks = box.getByLabel(/I've read the risks/), onSite = box.getByLabel(/reach the router in person/);
+  if (await build.isEnabled()) throw new Error("Build is on before the risks are acknowledged");
+  await risks.check();
+  if (await build.isEnabled()) throw new Error("Build is on with one of two acknowledgements");
+  await onSite.check();
+  const start = async () => {
+    await build.click();
+    await box.getByText(/Nothing on the router has changed/).waitFor();
+    if (await page.locator("#apply-modal").count()) throw new Error("the apply dialog opened for a release upgrade");
+    await box.getByRole("button", { name: "Restart into NixOS 26.11", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Restart into NixOS 26.11?" });
+    await dialog.getByRole("button", { name: "Restart now", exact: true }).click();
+    await box.getByText(/is running, but not kept yet/).waitFor();
+  };
+  await start();
+  await page.goto(url + "#overview");
+  await notice.getByText(/NixOS 26\.11 is running, but not kept yet/).waitFor();
+  await notice.getByRole("link", { name: "Keep or go back" }).click();
+  await box.getByRole("button", { name: "Go back to 26.05", exact: true }).click();
+  await page.getByRole("dialog", { name: "Go back to NixOS 26.05?" }).getByRole("button", { name: "Restart and go back", exact: true }).click();
+  await box.getByText("Went back to NixOS 26.05.").waitFor();
+  await box.getByRole("button", { name: "Close", exact: true }).click();
+  // The page was left in between, so the ticks are asked for again
+  await risks.check();
+  await onSite.check();
+  await start();
+  await box.getByRole("button", { name: "Keep NixOS 26.11", exact: true }).click();
+  await box.getByText("Current release", { exact: true }).waitFor();
+  if (await box.getByRole("button").count()) throw new Error("an upgrade is still offered after keeping it");
+  await page.goto(url + "#overview");
+  await page.locator("#view section").first().waitFor();
+  if (await notice.count()) throw new Error("Overview still warns after the upgrade");
+  await page.reload();
+}
+
 // Key upgrade: Overview offers it for the demo's laptop-1 (WireGuard, made before preshared
 // keys) and tablet-1 (OpenVPN, made before tls-crypt-v2); the wizard makes each new setup
 // (a QR code, then a .ovpn file to import), asks that it's added, applies; then nothing is left
@@ -1300,6 +1353,7 @@ async function run(engine, size) {
   adminPage.setDefaultTimeout(10000);
   await checkAdminTailscale(adminPage, size).catch(error => fail(`Admin Tailscale: ${error.message}`));
   await adminPage.close();
+  await checkReleaseUpgrade(page).catch(error => fail(`release upgrade: ${error.message}`));
   await checkUpdate(page).catch(error => fail(`update workflow: ${error.message}`));
   // Last: it leaves pending changes (the gate turned on), which hold back Install update
   await checkPasskeyName(page).catch(error => fail(`passkey sign-in name: ${error.message}`));

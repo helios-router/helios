@@ -1,4 +1,23 @@
-#!/bin/sh
-echo "  41   2026-11-20 09:12:44"
-echo "  42   2026-11-24 21:03:10"
-echo "  43   2026-11-25 10:41:02   (current)"
+#!/usr/bin/env python3
+# nix-env: lists fixed generations; with -p, keeps real profile links like the real one
+# (release upgrades: --set, --switch-generation, --delete-generations).
+import glob, os, sys
+
+args = sys.argv[1:]
+if "-p" in args and not {"--set", "--switch-generation", "--delete-generations"}.isdisjoint(args):
+    with open(os.environ["STUB_LOG"], "a") as f:
+        f.write("nix-env " + " ".join(args) + "\n")
+    profile = args[args.index("-p") + 1]
+    def point(generation):
+        os.unlink(profile)
+        os.symlink(f"{os.path.basename(profile)}-{generation}-link", profile)
+    if "--set" in args:
+        generation = max(int(link.split("-")[-2]) for link in glob.glob(profile + "-*-link")) + 1
+        os.symlink(args[-1], f"{profile}-{generation}-link")
+        point(generation)
+    elif "--switch-generation" in args:
+        point(args[-1])
+    else:
+        os.unlink(f"{profile}-{args[-1]}-link")
+else:
+    print("  41   2026-11-20 09:12:44\n  42   2026-11-24 21:03:10\n  43   2026-11-25 10:41:02   (current)")

@@ -21,15 +21,36 @@ An update goes through the same confirm-or-rollback window as Apply:
 
 `nix flake update helios` followed by `nixos-rebuild switch` still works, but that path has no confirm window: a broken update becomes the boot default at once, and only the boot menu or `nixos-rebuild switch --rollback` gets you back.
 
+### NixOS packages in an update
+
+Most security fixes come from nixpkgs, not from HeliOS itself. When the check finds that the newest HeliOS was tested with newer nixpkgs than yours, on the same NixOS release, the update moves `nixpkgs` in `flake.lock` to that revision too. It never moves it back, and it leaves `nixpkgs` alone when `flake.nix` doesn't name it as the template does (`github:NixOS/nixpkgs/nixos-YY.MM`, followed by `helios`).
+
+### How a NixOS release upgrade works
+
+`pkgs/nixos-release.json` names the release HeliOS is built on, the releases it still supports, and when each stops getting fixes. When the newest HeliOS is built on a newer release than the router's, the check offers a release upgrade. Over SSH:
+
+| Step | Command | What happens |
+|---|---|---|
+| Check | `sudo helios-ctl update --check` | As for an update. |
+| Build | `sudo helios-ctl release-upgrade --to 26.11 --accept-risks --on-site` | Builds a copy of `/etc/nixos` that has the new release and the newest HeliOS. The real files don't change. Needs systemd-boot and 8 GB free. |
+| Restart | `sudo helios-ctl release-restart` | Copies AdGuard's settings to `/var/lib/helios/release-adguard`, adds the new system to the boot menu, chooses it for the next start only (`bootctl set-oneshot`) and restarts. It stops if the old system isn't still the default. |
+| Decide | `sudo helios-ctl confirm` or `sudo helios-ctl rollback` | `confirm` makes the new system the boot default and commits `flake.nix` and `flake.lock`. `rollback` restarts into the old one. |
+
+The router restarts instead of switching live because some parts, such as the D-Bus daemon, can't be replaced under a running system. There is no countdown: the new release runs until you decide, but any restart before that goes back.
+
+When the old release starts again, `helios-release.service` puts AdGuard's settings back before AdGuard starts. A newer AdGuard converts its settings to a format an older one refuses to read, which would leave the router without DNS. Other services' data isn't restored. After you keep a release, the older entries in the boot menu may have no DNS for the same reason; the copy in `/var/lib/helios/release-adguard` is from just before the upgrade.
+
+With a customised `nixpkgs` input, or another boot loader, change the release in `flake.nix` by hand, run `sudo nix flake update nixpkgs helios` in `/etc/nixos`, then `sudo nixos-rebuild boot`, commit both files and restart. Back up `/var/lib/helios-adguard` first.
+
 Notes:
 
 * If you once ran `nix flake update helios` by hand, `flake.lock` has uncommitted changes and the check refuses until you commit them (when the router already runs them) or throw them away; the error gives both commands.
 * The input must be called `helios` in `flake.lock` (the installer and the template do this). Otherwise the card says the router is updated by hand.
 * The check needs the internet and can take a few minutes the first time. What Nix is doing goes to `/var/lib/helios/update-check.log` (shown live in the card; `helios-ctl update --check` over SSH prints it as it goes), and `helios-ctl update-status` reports the check's state.
 * Changes made in Photosphere are applied with confirm-or-rollback; see [How It Works](How-It-Works).
-* The router's nixpkgs follows `nixos-26.11` through your own `flake.lock` (the template sets `helios.inputs.nixpkgs.follows = "nixpkgs"`).
+* The router's nixpkgs follows a NixOS release such as `nixos-26.11` through your own `flake.lock` (the template sets `helios.inputs.nixpkgs.follows = "nixpkgs"`).
 * Most updates take effect at once. A new kernel needs a reboot: `helios-reboot-check` runs daily and notifies once, [Overview](Page-Overview) shows a banner, and the optional reboot window on the [Updates](Page-Updates) page reboots at a time you choose, only if needed, never during an apply.
-* A weekly vulnerability scan (`vulnix`, against the NVD) covers every package installed in the running system (its runtime closure, not the tools used to build it); new findings are sent as a notification and listed in the Security scan card on the [Hardware](Page-Hardware) page. Updating HeliOS usually clears them.
+* A weekly vulnerability scan (`vulnix`, against the NVD) covers every package installed in the running system (its runtime closure, not the tools used to build it); new findings are sent as a notification and listed in the Security scan card on the [Hardware](Page-Hardware) page. Installing a HeliOS update clears the ones NixOS has fixed, once HeliOS has been tested with those packages.
 
 ## How the repository is kept current
 
