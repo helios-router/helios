@@ -69,6 +69,16 @@ in
     def apply_state():
         return ctl("apply-status")["apply"]
 
+    def restarting():
+        # Every restart takes its own line off the console, so a later one can't match an old line
+        router.wait_for_console_text("reboot: Restarting system", timeout=180)
+
+    def ctl_restarts(args):
+        # The restart can cut the shell off before the answer arrives, so don't wait for one:
+        # it goes to the console, and so into the test log if the restart is refused
+        router.execute(f"({CTL} {args}) > /dev/console 2>&1 &")
+        restarting()
+
     def booted():
         router.connected = False
         router.wait_for_unit("multi-user.target")
@@ -89,7 +99,7 @@ in
         assert status["apply"]["state"] == "ready", status
 
     def restart_into_it():
-        print(ctl("release-restart"))
+        ctl_restarts("release-restart")
         assert booted() == "new", "the one-time start didn't boot the new system"
         st = apply_state()
         assert st["state"] == "confirm", st
@@ -122,13 +132,14 @@ in
         check_and_build()
         restart_into_it()
         router.reboot()
+        restarting()
         went_back("wasn't kept before a restart")
 
     with subtest("Go back does the same"):
         ctl("apply-dismiss")
         check_and_build()
         restart_into_it()
-        assert ctl("rollback")["state"] == "returning"
+        ctl_restarts("rollback")
         went_back("Went back to")
 
     with subtest("Keep makes it the default and commits the change"):
@@ -142,6 +153,7 @@ in
         # This AdGuard is still the old version: give it settings it can read
         router.succeed(f"cp /var/lib/helios/release-adguard/default/AdGuardHome.yaml {YAML}")
         router.reboot()
+        restarting()
         assert booted() == "new", "the kept release isn't the boot default"
         assert apply_state()["state"] == "done"
   '';
