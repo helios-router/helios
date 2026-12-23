@@ -2950,7 +2950,7 @@ def remove_link(link):
     try:
         os.unlink(link)
     except FileNotFoundError:
-        pass
+        pass   # already gone, which is what the caller wants
 
 
 def copy_private(src, dest):

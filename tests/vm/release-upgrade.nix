@@ -28,6 +28,8 @@ in
       environment.etc."machine-id".text = "1234567890abcdef1234567890abcdef\n";
       systemd.timers.helios-uplink.wantedBy = lib.mkForce [ ];
       specialisation.next.configuration.environment.etc."helios-next".text = "next\n";
+      # On this disk image only what the system itself refers to exists
+      environment.etc."site-state.json".source = ../../templates/state.json;
       environment.etc."fake-rebuild".source = pkgs.writeShellScript "fake-rebuild" ''
         [ "$1" = build ] || exit 1
         ln -s "$(readlink -f /run/current-system/specialisation/next)" result
@@ -105,7 +107,7 @@ in
 
     with subtest("a router on the old release"):
         assert booted() == "old"
-        router.succeed("mkdir -p /etc/nixos", "cp ${../../templates/state.json} /etc/nixos/state.json", "chmod u+w /etc/nixos/state.json")
+        router.succeed("mkdir -p /etc/nixos", "cp -L --no-preserve=mode /etc/site-state.json /etc/nixos/state.json")
         put("/etc/nixos/flake.nix", flake(FROM))
         put("/etc/nixos/flake.lock", lock(pin(FROM, "c", 1000)))
         router.succeed("git -C /etc/nixos init -q", "git -C /etc/nixos add -A",
