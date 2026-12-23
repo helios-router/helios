@@ -2923,9 +2923,10 @@ def release_run():
         system = os.path.realpath(os.path.join(result, "result"))
         if code or not os.path.isdir(system):
             raise RuntimeError(f"the build failed (exit {code})")
-        version = read_source(system, "nixos-version").strip()
-        if not version.startswith(rel["to"]):
-            raise RuntimeError(f"the build gave NixOS {version or '(unknown)'} instead of {rel['to']}")
+        # Not the nixos-version file: that is a label, which site.nix can change (system.nixos.label, tags)
+        built = re.search(r'^VERSION_ID="?([\w.]+)', read_source(system, "etc/os-release"), re.M)
+        if not built or built[1] != rel["to"]:
+            raise RuntimeError(f"the build gave NixOS {built[1] if built else '(unknown)'} instead of {rel['to']}")
         with Lock():
             replace_link(system, RELEASE_ROOT)   # or a garbage collection could delete it before the restart
             write_json(RELEASE_RUN, {**rel, "system": system})

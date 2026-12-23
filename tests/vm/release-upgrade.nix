@@ -84,7 +84,9 @@ in
             "releases": {"release": TO, "supported": [TO], "eol": {}},
             "upgrade": {"release": TO, "flake": flake(TO), "lock": lock(pin(TO, "d", 2000))}}) + "\n")
         print(ctl(f"release-upgrade --to {TO} --accept-risks --on-site"))
-        router.wait_until_succeeds(f"{CTL} apply-status | grep -q '\"state\":\"ready\"'", timeout=120)
+        router.wait_until_fails(f"{CTL} apply-status | grep -q '\"state\":\"running\"'", timeout=120)
+        status = ctl("apply-status")
+        assert status["apply"]["state"] == "ready", status
 
     def restart_into_it():
         print(ctl("release-restart"))

@@ -1506,7 +1506,9 @@ class HeliosCtl(unittest.TestCase):
         for name, version in (("old", current), ("new", target)):
             system = self.systems[name] = os.path.join(os.path.realpath(self.tmp), f"system-{name}")
             os.makedirs(os.path.join(system, "bin"))
-            write_file(os.path.join(system, "nixos-version"), f"{version}.20261220.abcdef\n")
+            os.makedirs(os.path.join(system, "etc"))
+            write_file(os.path.join(system, "nixos-version"), "my-label")   # site.nix can set any label
+            write_file(os.path.join(system, "etc", "os-release"), f'ID=nixos\nVERSION="{version} (Test)"\nVERSION_ID="{version}"\n')
             stc = os.path.join(system, "bin", "switch-to-configuration")
             write_file(stc, f'#!/bin/sh\necho "{name} switch-to-configuration $*" >> "$STUB_LOG"\n[ -z "$STUB_STC_FAIL" ] || exit 1\n'
                             f'echo {system} > "$STUB_BOOT_DEFAULT"\n')
@@ -1662,7 +1664,7 @@ class HeliosCtl(unittest.TestCase):
         self.assertNotIn("systemctl reboot", self.stub_log())
         self.assertIn("Nothing on the router changed", self.wait_apply("failed")["message"])
         del self.env["STUB_FAIL"]
-        write_file(os.path.join(self.systems["new"], "nixos-version"), "25.11.1\n")
+        write_file(os.path.join(self.systems["new"], "etc", "os-release"), 'VERSION_ID="25.11"\n')
         self.helios("release-upgrade", "--to", "26.11", "--accept-risks", "--on-site")
         self.assertIn("instead of 26.11", self.wait_apply("failed")["message"])
         self.assert_site_untouched()
