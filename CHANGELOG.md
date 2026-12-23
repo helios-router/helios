@@ -31,9 +31,14 @@ track `main` through the flake, and the commit hash is the version.
 
 ### Changed
 - HeliOS now builds on NixOS 26.11. The 25.11 release stopped getting security fixes at the
-  end of June 2026. New installs use 26.11 automatically. On an existing router, change
-  `nixpkgs.url` in `/etc/nixos/flake.nix` to `github:NixOS/nixpkgs/nixos-26.11`, run
-  `nix flake update nixpkgs`, then update from Photosphere. Your data and settings carry over.
+  end of June 2026. New installs use 26.11 automatically. On an existing router, do
+  this over SSH, not from Photosphere: it needs a restart, and going back to 25.11 stops
+  DNS unless you restore AdGuard's settings.
+  1. Back them up: `sudo cp -a /var/lib/helios-adguard /var/lib/helios-adguard.before-26.11`
+  2. In `/etc/nixos/flake.nix`, change `nixpkgs.url` to `github:NixOS/nixpkgs/nixos-26.11`.
+  3. `cd /etc/nixos && sudo nix flake update nixpkgs helios && sudo nixos-rebuild boot`
+  4. `sudo git -C /etc/nixos -c user.name=helios -c user.email=helios@localhost commit -m "Move to NixOS 26.11" -- flake.nix flake.lock`
+  5. `sudo reboot`
 - The Aethon controller connection is tested to negotiate the post-quantum key exchange
   X25519MLKEM768 with agents that support it, and to keep working with older agents that
   only offer classical key exchange. Nothing to do; the pinned certificate check is unchanged.
@@ -45,6 +50,9 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Photosphere shows up in Cockpit again on NixOS 26.11. After the move to 26.11, signing in
+  only showed Cockpit's own pages and Photosphere was "not found". The router itself
+  and `helios-ctl` over SSH were not affected.
 - Devices on your networks get their addresses soon after the router starts, even when the
   internet is down or the modem is slow. DHCP used to wait up to two minutes for the
   internet connection first. It also picks up by itself when the switch starts more slowly
