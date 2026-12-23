@@ -102,6 +102,15 @@
     { release: "Unreleased", section: "Fixed", text: "miniupnpd waits longer for the network on slow boots." },
     { release: "Unreleased", section: "Security", text: "Heliopause checks source addresses before connection tracking." }];
   let heliosUpdate = { current: { rev: "4f1c2e98b7a6d5c4e3f2a1b0c9d8e7f6a5b4c3d2", date: Math.floor(T0) - 86400 * 20 }, available: null, checked: null, entries: [] };
+  // A NixOS release whose support ends in 40 days, and the next one
+  const dayFrom = n => new Date((T0 + n * 86400) * 1000).toISOString().slice(0, 10);
+  let nixos = { current: "26.05", reason: null, eol: dayFrom(40), daysLeft: 40, support: "soon", blocked: false,
+    target: { release: "26.11", eol: dayFrom(220), checked: false } };
+  const releaseStep = (state, message, then, ms = 2500) => {
+    apply = { ...apply, state, message };
+    if (then) setTimeout(() => { apply = { ...apply, ...then }; }, ms);
+    return { ok: true, state };
+  };
   // Roles + default networks: the real pkgs/networks.json (demo.sh serves it next to the page)
   const CAT = (() => { const x = new XMLHttpRequest(); x.open("GET", "../networks.json", false); x.send(); return JSON.parse(x.responseText); })();
   let networks = CAT.defaults.map((n, i) => ({ ...n, prefix: "10." + (200 + i) + ".0" })), networks0 = JSON.parse(JSON.stringify(networks));
@@ -1035,7 +1044,10 @@
         return { ok: true };
       case "apply-status": {
         const warning = "warning: Git tree '/etc/nixos' is dirty";
-        const log = apply.kind === "update" ? [
+        const log = apply.kind === "release" ? [
+          "[20:01:10] Building NixOS 26.11 … (the router keeps running 26.05, and nothing is installed yet)", "building the system configuration...",
+          "copying path '/nix/store/3v8q…-linux-6.18.9' from 'https://cache.nixos.org'...",
+          ...(apply.state === "running" ? [] : ["[20:24:51] NixOS 26.11 is ready. Restart into it when a few minutes without internet are fine."])] : apply.kind === "update" ? [
           "[10:41:02] nixos-rebuild test … (the router runs the update but still boots the old HeliOS until you confirm)", "building the system configuration...",
           warning, "warning: Git tree '/another/flake' is dirty",
           "activating the configuration...", "setting up /etc...", "restarting the following units: kea-dhcp4-server.service, nftables.service",
@@ -1059,7 +1071,8 @@
         }
         const now = heliosUpdate.checkRun;
         const log = now && now.state === "running" ? CHECK_LOG.slice(0, 1 + Math.floor((t - now.started) * 2)).map(l => `[10:41:0${Math.min(9, Math.floor(t - now.started))}] ${l}`) : [];
-        return { ok: true, supported: true, ...heliosUpdate, log };
+        return { ok: true, supported: true, ...heliosUpdate, log,
+          release: { ...nixos, progress: apply.kind === "release" && ["running", "ready", "restarting", "confirm", "returning"].includes(apply.state) ? { state: apply.state, ...apply.release } : null, target: nixos.target && { ...nixos.target, checked: !!heliosUpdate.checked } } };
       }
       case "update-check-start":
         if (["running", "confirm"].includes(apply.state)) return { ok: false, error: `an apply is already ${apply.state}` };
@@ -1078,12 +1091,29 @@
         setTimeout(() => { apply = { ...apply, state: "confirm", deadline: T() + 120 }; }, 2500);
         return { ok: true, state: "running", changes: apply.changes };
       }
-      case "confirm": if (apply.kind === "update") {
+      case "release-upgrade":
+        if (["running", "confirm", "ready", "restarting", "returning"].includes(apply.state)) return { ok: false, error: `an apply is already ${apply.state}` };
+        if (changes().length) return { ok: false, error: "apply or discard the pending settings changes first" };
+        if (!rest.includes("--accept-risks") || !rest.includes("--on-site")) return { ok: false, error: "read the risks first" };
+        apply = { kind: "release", started: t, changes: ["Upgrade NixOS 26.05 → 26.11"], release: { from: "26.05", to: "26.11" } };
+        return releaseStep("running", "Starting…", { state: "ready", message: "NixOS 26.11 is ready to start" });
+      case "release-restart":
+        if (apply.kind !== "release" || apply.state !== "ready") return { ok: false, error: "no NixOS release is ready to start" };
+        return releaseStep("restarting", "Restarting into NixOS 26.11", { state: "confirm", message: "NixOS 26.11 is running. Keep it, or go back" });
+      case "confirm": if (apply.kind === "release") {
+          nixos = { current: "26.11", reason: null, eol: nixos.target.eol, daysLeft: 220, support: "ok", blocked: false, target: null };
+          apply = { ...apply, state: "done", message: "Upgraded to NixOS 26.11" }; return { ok: true, state: "done" };
+        }
+        if (apply.kind === "update") {
           heliosUpdate = { current: heliosUpdate.available, available: null, checked: heliosUpdate.checked, entries: [], checkRun: heliosUpdate.checkRun };
           apply = { state: "done", kind: "update" }; return { ok: true };
         }
         firewallApplied = firewallActive; dnsTiers0 = { ...dnsTiers }; restrictUnnamed0 = restrictUnnamed; maint0 = JSON.parse(JSON.stringify(maint)); lwState0 = JSON.parse(JSON.stringify(lwState)); svcOver0 = { ...svcOver }; printing0 = JSON.parse(JSON.stringify(printing)); committed = JSON.parse(JSON.stringify(devices)); profiles0 = JSON.parse(JSON.stringify(profiles)); networks0 = JSON.parse(JSON.stringify(networks)); qos0 = { ...qos }; upnp0 = { ...upnp }; discovery0 = structuredClone(discovery); discoveryApps0 = structuredClone(discoveryApps); mdnsOn0 = mdnsOn; drivers0 = JSON.parse(JSON.stringify(drivers)); hardware0 = JSON.parse(JSON.stringify(hardware)); remote0 = JSON.parse(JSON.stringify(remote)); apply = { state: "done" }; return { ok: true };
-      case "rollback": if (apply.kind === "update") { apply = { state: "rolledback", kind: "update", message: "Update rolled back" }; return { ok: true }; }
+      case "rollback": if (apply.kind === "release") {
+          if (apply.state === "ready") return releaseStep("rolledback", "Upgrade cancelled. Nothing on the router changed.");
+          return releaseStep("returning", "Restarting into NixOS 26.05", { state: "rolledback", message: "Went back to NixOS 26.05." });
+        }
+        if (apply.kind === "update") { apply = { state: "rolledback", kind: "update", message: "Update rolled back" }; return { ok: true }; }
         resetFirewallDraft(); apply = { state: "rolledback", message: "Rolled back" }; return { ok: true };
       case "apply-dismiss": apply = {}; return { ok: true };
       case "counters": {
