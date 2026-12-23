@@ -510,7 +510,8 @@ function refreshPending() {
     if (p.changes.length > 6) items.push(h("li", { class: "muted" }, `…and ${p.changes.length - 6} more`));
     $("#pending-list").replaceChildren(...items);
     const st = (p.apply || {}).state;
-    if ((st === "running" || st === "confirm") && !$("#apply-modal")) openApplyModal();
+    // A release upgrade takes long and has no countdown: it lives on its card, not in a dialog
+    if ((st === "running" || st === "confirm") && p.apply.kind !== "release" && !$("#apply-modal")) openApplyModal();
   }).catch(() => {});
 }
 setInterval(refreshPending, 5000);
@@ -647,8 +648,8 @@ function viewOverview(root) {
   // The Updates card keeps its own box, so a status refresh doesn't replace its buttons
   const updBox = h("div", { hidden: true }), rightLive = h("div", { class: "grid" });
   right.append(updBox, rightLive);
-  const rebootBox = h("div"), dnsBox = h("div"), keyBox = h("div");
-  root.append(rebootBox, dnsBox, keyBox, tiles, h("div", { class: "grid g-2" }, left, right));
+  const rebootBox = h("div"), releaseBox = h("div"), dnsBox = h("div"), keyBox = h("div");
+  root.append(rebootBox, releaseBox, dnsBox, keyBox, tiles, h("div", { class: "grid g-2" }, left, right));
   const drawReboot = () => api("reboot-status").then(r => rebootBox.replaceChildren(rebootBanner(r))).catch(() => {});
   drawReboot();
   // AdGuard tests its own upstreams (real DNS queries), so check on load and every five minutes
@@ -741,11 +742,11 @@ function viewOverview(root) {
   }).catch(() => {});
   every(10000, load);
   onSamples(updateRates);
-  mountUpdatesSummary(updBox);
+  mountUpdatesSummary(updBox, releaseBox);
 }
 
 // Overview: running version and whether an update waits; the rest is on System → Updates
-function mountUpdatesSummary(box) {
+function mountUpdatesSummary(box, releaseBox) {
   let shown = "", timer = null;
   const err = hwErr();
   const load = () => api("update-status").then(r => {
@@ -753,10 +754,11 @@ function mountUpdatesSummary(box) {
     box.hidden = !r.supported;
     if (!r.supported) return box.replaceChildren();
     const run = r.checkRun || {}, checking = run.state === "running";
-    const busy = ["running", "confirm"].includes((pendingState.apply || {}).state);
+    const busy = applyBusy();
     clearTimeout(timer);
     if (checking) timer = setTimeout(() => { if (box.isConnected) load(); }, 1500);
-    const key = JSON.stringify([r.current, r.available, r.checked, run.state, busy, pendingState.dirty]);
+    releaseBox.replaceChildren(releaseBanner(r.release));
+    const key = JSON.stringify([r.current, r.available, r.blocked, r.checked, run.state, busy, pendingState.dirty]);
     if (key === shown) return;
     shown = key;
     const check = ev => { err.hidden = true; ev.target.disabled = true;
@@ -769,7 +771,7 @@ function mountUpdatesSummary(box) {
       err,
       pendingState.dirty && r.available ? h("div", { class: "alert alert-warn small" }, "Apply or discard the pending changes before installing an update.") : null,
       h("div", { class: "card-actions" },
-        r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: () => installUpdate(r, err) }, "Install update") : null,
+        r.available && !r.blocked ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: () => installUpdate(r, err) }, "Install update") : null,
         h("button", { class: "btn btn-secondary btn-sm", disabled: busy || checking, onclick: check }, checking ? "Checking…" : "Check for updates"),
         h("a", { class: "small", href: "#updates" }, r.available ? "What's new →" : "All update details →"))));
   }).catch(() => {});
@@ -3266,8 +3268,11 @@ function maintenanceCard(r, reload) {
       h("button", { class: "btn btn-secondary btn-sm", onclick: rebootNow }, "Reboot now")));
 }
 
+const applyBusy = () => ["running", "confirm", "ready", "restarting", "returning"].includes((pendingState.apply || {}).state);
 const updateVersion = x => x ? `${x.rev.slice(0, 7)}${x.date ? ` (${new Date(x.date * 1000).toLocaleDateString()})` : ""}` : "—";
-const installUpdate = (r, err) => confirmDialog(`Install HeliOS ${r.available.rev.slice(0, 7)}?`,
+// Only the NixOS packages moved when the HeliOS revision stays the same
+const updateIsPackages = r => !!r.nixpkgs && r.available.rev === r.current.rev;
+const installUpdate = (r, err) => confirmDialog(updateIsPackages(r) ? "Install newer NixOS packages?" : `Install HeliOS ${r.available.rev.slice(0, 7)}?`,
   "The router switches to it now, and you have two minutes to confirm it works. Without a confirm, it goes back to the HeliOS it has now; a restart before you confirm does too.", "Install update")
   .then(ok => ok && api("update", "--rev", r.available.rev).then(() => openApplyModal()).catch(e => hwShowErr(err, e)));
 
@@ -3276,7 +3281,7 @@ const installUpdate = (r, err) => confirmDialog(`Install HeliOS ${r.available.re
 function updateCard(r, reload) {
   if (!r.supported) return card("HeliOS updates", null, h("p", { class: "muted" },
     "This router isn't set up from the HeliOS flake (no helios input in flake.lock), so it is updated by hand. See Updates and Security in the wiki."));
-  const err = hwErr(), busy = ["running", "confirm"].includes((pendingState.apply || {}).state);
+  const err = hwErr(), busy = applyBusy();
   const run = r.checkRun || {}, checking = run.state === "running";
   const check = ev => { err.hidden = true; ev.target.disabled = true;
     api("update-check-start").then(reload).catch(e => { hwShowErr(err, e); ev.target.disabled = false; }); };
@@ -3303,14 +3308,122 @@ function updateCard(r, reload) {
     r.available ? h("div", { class: "update-notes" }, h("strong", {}, "What's new"),
       groups.length ? groups.map(([key, items]) => h("div", {}, h("div", { class: "muted small", style: "margin-top:8px" }, key),
         h("ul", { class: "small" }, items.map(t => h("li", {}, t)))))
-        : h("p", { class: "muted small" }, "No CHANGELOG entries since your version."),
+        : h("p", { class: "muted small" }, updateIsPackages(r) ? "The same HeliOS, with newer NixOS packages." : "No CHANGELOG entries since your version."),
+      r.nixpkgs ? h("p", { class: "small" }, `Includes the NixOS packages this HeliOS was tested with${r.nixpkgs.to.date ? `, from ${new Date(r.nixpkgs.to.date * 1000).toLocaleDateString()}` : ""}. That's where security fixes for the rest of the system come from.`) : null,
       r.truncated ? h("p", { class: "muted small" }, "…and more: see CHANGELOG.md.") : null) : null,
     h("p", { class: "muted small" }, "Nothing updates by itself. Installing works like Apply: the new HeliOS runs at once, and it only becomes what the router boots, and is saved to flake.lock, when you confirm."),
     progress, err,
+    r.blocked ? h("div", { class: "alert alert-warn small" }, h("strong", {}, "Upgrade NixOS first. "),
+      `The newest HeliOS isn't tested on NixOS ${r.release.current}. It comes with the release upgrade below.`) : null,
     pendingState.dirty && r.available ? h("div", { class: "alert alert-warn small" }, "Apply or discard the pending changes before installing an update.") : null,
     h("div", { class: "card-actions" },
-      r.available ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: () => installUpdate(r, err) }, "Install update") : null,
+      r.available && !r.blocked ? h("button", { class: "btn btn-primary btn-sm", disabled: busy || checking || pendingState.dirty, onclick: () => installUpdate(r, err) }, "Install update") : null,
       h("button", { class: "btn btn-secondary btn-sm", disabled: busy || checking, onclick: check }, checking ? "Checking…" : "Check for updates")));
+}
+
+/* ------------------------------------------------- NixOS release upgrade */
+const fmtDay = d => new Date(`${d}T12:00:00`).toLocaleDateString([], { year: "numeric", month: "long", day: "numeric" });
+const supportText = r => !r.eol ? "Unknown" : r.support === "ended" ? `Ended ${fmtDay(r.eol)}` : `Until ${fmtDay(r.eol)}`;
+// Overview: a release that waits for a decision, or support that ends soon or has ended
+function releaseBanner(r) {
+  if (!r) return "";
+  const st = r.progress || {};
+  const box = (level, title, text, action) => h("div", { id: "release-notice", class: `alert alert-${level}`, role: "status",
+    style: "display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:16px" },
+    h("div", { style: "flex:1;min-width:16em" }, h("strong", {}, title), text),
+    h("a", { class: "btn btn-secondary btn-sm", href: "#updates" }, action));
+  if (st.state === "confirm") {
+    return box("warn", `NixOS ${st.to} is running, but not kept yet. `, `Check that everything works. Until you keep it, any restart goes back to ${st.from}.`, "Keep or go back");
+  }
+  if (st.state === "ready") {
+    return box("info", `NixOS ${st.to} is ready. `, "Restart into it when a few minutes without internet are fine.", "Continue");
+  }
+  if (!r.current || (r.support !== "ended" && r.support !== "soon")) return "";
+  return box(r.support === "ended" ? "bad" : "warn",
+    r.support === "ended" ? `NixOS ${r.current} no longer gets security fixes. ` : `NixOS ${r.current} stops getting security fixes on ${fmtDay(r.eol)}. `,
+    r.target ? `Upgrade to NixOS ${r.target.release} when you can be near the router.` : "HeliOS doesn't have a newer release to move to yet. Check for updates now and then.",
+    r.target ? "See the upgrade" : "Updates");
+}
+
+// System → Updates: the separate path to the next NixOS release (helios-ctl release-*).
+// `acks` lives in the view, so a redraw doesn't clear the ticks
+function releaseCard(r, st, log, acks, reload) {
+  const title = "NixOS release upgrade", err = hwErr();
+  const act = (args, ok) => ev => { err.hidden = true; ev.target.disabled = true;
+    return api(...args).then(() => { if (ok) toast(ok); return refreshPending(); }).then(reload)
+      .catch(e => { hwShowErr(err, e); ev.target.disabled = false; }); };
+  const logBox = open => h("details", { open }, h("summary", { class: "small" }, "Show the log"),
+    h("pre", { class: "log", "aria-label": "Release upgrade log" }, (log || []).join("\n")));
+  if (st.kind === "release" && st.state && st.state !== "done") {
+    const { from, to } = st.release;
+    if (st.state === "running") return card(title, h("span", { class: "muted" }, "Building"),
+      h("p", {}, h("strong", {}, `Building NixOS ${to}… `), "Nothing on the router has changed. This can take from ten minutes to a few hours, and keeps going if you leave this page."),
+      h("div", { class: "progress" }, h("i")), logBox(true));
+    if (st.state === "ready") return card(title, statusEl("ok", "Ready to start"),
+      h("p", {}, h("strong", {}, `NixOS ${to} is built and ready. `), "Nothing has changed yet. The next step restarts the router: everyone loses internet for a few minutes."),
+      h("ul", { class: "small" },
+        h("li", {}, `The router starts NixOS ${to} once. NixOS ${from} stays what it boots by default until you select Keep.`),
+        h("li", {}, "If you can't reach the router afterwards, turn its power off and on. That goes back."),
+        h("li", {}, "Don't change settings before the restart, or the release has to be built again.")),
+      err, h("div", { class: "card-actions" },
+        h("button", { class: "btn btn-danger btn-sm", onclick: ev => { const button = ev.target;
+          confirmDialog(`Restart into NixOS ${to}?`, "Everything on your network loses internet for a few minutes. Come back to this page afterwards to keep the new release or go back.", "Restart now", true)
+            .then(ok => ok && act(["release-restart"], "Restarting — sign in again when the router is back")({ target: button })); } }, `Restart into NixOS ${to}`),
+        h("button", { class: "btn btn-link", onclick: act(["rollback"], "Upgrade cancelled") }, "Cancel the upgrade")), logBox(false));
+    if (st.state === "restarting" || st.state === "returning") return card(title, h("span", { class: "muted" }, "Restarting"),
+      h("p", {}, `The router is restarting into NixOS ${st.state === "returning" ? from : to}. Sign in again in a few minutes.`), h("div", { class: "progress" }, h("i")));
+    if (st.state === "confirm") return card(title, statusEl("warn", "Waiting for you"),
+      h("p", {}, h("strong", {}, `NixOS ${to} is running, but not kept yet. `), `Until you keep it, any restart or power cut goes back to NixOS ${from}.`),
+      h("p", { class: "small" }, "Check these first:"),
+      h("ul", { class: "small" }, h("li", {}, "The internet works on a phone and a computer, on Wi-Fi and by cable."),
+        h("li", {}, "Websites open by name, and the DNS filtering you expect is on."),
+        h("li", {}, "Remote access, printing and anything you added in site.nix.")),
+      h("p", { class: "muted small" }, "Settings can't be applied until you decide. Going back also puts AdGuard's settings back as they were before the upgrade."),
+      err, h("div", { class: "card-actions" },
+        h("button", { class: "btn btn-primary btn-sm", onclick: act(["confirm"], `NixOS ${to} is kept`) }, `Keep NixOS ${to}`),
+        h("button", { class: "btn btn-secondary btn-sm", onclick: ev => { const button = ev.target;
+          confirmDialog(`Go back to NixOS ${from}?`, "The router restarts, and everything on your network loses internet for a few minutes.", "Restart and go back", true)
+            .then(ok => ok && act(["rollback"], "Going back — sign in again when the router is back")({ target: button })); } }, `Go back to ${from}`)), logBox(false));
+    return card(title, st.state === "failed" ? statusEl("bad", "Upgrade failed") : null,
+      h("div", { class: `alert ${st.state === "failed" ? "alert-bad" : "alert-warn"}` }, st.message || ""),
+      err, h("div", { class: "card-actions" }, h("button", { class: "btn btn-secondary btn-sm", onclick: act(["apply-dismiss"]) }, "Close")), logBox(false));
+  }
+  if (!r.current) return card(title, null, h("p", { class: "muted" }, `${r.reason}. HeliOS leaves its NixOS version alone, so change releases by hand. See Updates and Security in the wiki.`));
+  const head = r.support === "ended" ? statusEl("bad", "No security fixes") : r.support === "soon" ? statusEl("warn", "Support ends soon")
+    : r.target ? h("span", { class: "muted" }, "New release available") : statusEl("ok", "Current release");
+  const facts = h("dl", { class: "kv" }, h("dt", {}, "This router"), h("dd", {}, `NixOS ${r.current}`),
+    h("dt", {}, "Security fixes"), h("dd", {}, supportText(r)),
+    r.target ? [h("dt", {}, "Available"), h("dd", {}, `NixOS ${r.target.release}`, r.target.eol ? h("span", { class: "muted" }, ` (fixes until ${fmtDay(r.target.eol)})`) : null)] : null);
+  if (!r.target) return card(title, head, facts, h("p", { class: "muted small" },
+    "NixOS is the system under HeliOS. A new release comes out twice a year and is installed separately from regular updates. This card offers it once HeliOS is tested on it."));
+  const to = r.target.release;
+  const intro = h("p", {}, h("strong", {}, "This is a major upgrade, not a regular update. "),
+    "It replaces the whole system under HeliOS at once and restarts the router. Pick a time when you're home and nobody needs the internet.");
+  const risks = h("div", { class: "grid g-2" },
+    h("div", {}, h("h3", {}, "If you upgrade"), h("ul", { class: "small" },
+      h("li", {}, "Everyone loses internet for a few minutes, twice if you go back."),
+      h("li", {}, "Something may not work on the new release. In the worst case the router doesn't come up, and you have to turn its power off and on."),
+      h("li", {}, "Your own additions in site.nix may need changes. If so, the build usually stops before anything changes."),
+      h("li", {}, "If you go back, AdGuard's settings are restored, but changes you made to them on the new release are lost. Other services keep what they changed."))),
+    h("div", {}, h("h3", {}, `If you stay on ${r.current}`), h("ul", { class: "small" },
+      h("li", {}, r.support === "ended" ? `Security fixes stopped on ${fmtDay(r.eol)}. Holes found since then stay open on the device that guards your whole network, and more are found every week.`
+        : r.eol ? `Nothing changes until ${fmtDay(r.eol)}. After that, security holes stay open on the device that guards your whole network.` : "Security fixes will stop at some point, and holes found after that stay open."),
+      r.blocked ? h("li", {}, "The newest HeliOS isn't tested on this release, so regular updates wait until you upgrade.")
+        : h("li", {}, "HeliOS updates will stop once a new HeliOS isn't tested on this release any more."),
+      h("li", {}, "The longer you wait, the more changes at once."))));
+  const go = h("button", { class: "btn btn-primary btn-sm", onclick: act(["release-upgrade", "--to", to, "--accept-risks", "--on-site"]) }, `Build NixOS ${to}`);
+  const dirty = pendingState.dirty;
+  const sync = () => { go.disabled = !acks.risks || !acks.onSite || dirty || applyBusy(); };
+  const tick = (key, text) => h("label", { class: "switch" }, h("input", { type: "checkbox", checked: acks[key], onchange: ev => { acks[key] = ev.target.checked; sync(); } }), " ", text);
+  sync();
+  return card(title, head, facts, intro, risks,
+    r.target.checked ? [
+      h("div", { style: "display:grid;gap:8px;margin:12px 0" }, tick("risks", "I've read the risks of upgrading and of staying."),
+        tick("onSite", "I can reach the router in person, to turn its power off and on if needed.")),
+      h("p", { class: "muted small" }, "Building comes first and changes nothing. You choose when to restart."),
+      dirty ? h("div", { class: "alert alert-warn small" }, "Apply or discard the pending changes first.") : null,
+      err, h("div", { class: "card-actions" }, go)]
+      : h("p", { class: "small" }, h("strong", {}, "Check for updates first. "), "Use the button in HeliOS updates above: the upgrade is built from the newest HeliOS."));
 }
 
 /* -------------------------------------------------------------- Printing */
@@ -3937,10 +4050,33 @@ function timeZoneCard(tz, reload) {
 }
 
 function viewUpdates(root) {
-  const upd = h("div"), mt = h("div");
-  root.append(h("div", { class: "grid" }, upd, mt));
+  const upd = h("div"), rel = h("div", { id: "release" }), mt = h("div");
+  root.append(h("div", { class: "grid" }, upd, rel, mt));
   // While a check runs, follow it (elapsed time + log) until it finishes
+  const acks = { risks: false, onSite: false };
+  let relShown = "", relTimer = null;
+  // Redrawn only when something changed, so a refresh doesn't take the focus from a tick box
+  const drawRelease = r => api("apply-status").then(({ apply, log }) => {
+    if (!r.release || !document.body.contains(rel)) return rel.replaceChildren();
+    const st = apply || {}, mine = st.kind === "release";
+    const key = JSON.stringify([r.release, st.state, st.message, mine && st.state === "running" ? log : null, pendingState.dirty]);
+    if (key !== relShown) {
+      relShown = key;
+      const open = rel.querySelector("details[open]") !== null, shut = rel.querySelector("details:not([open])") !== null;
+      rel.replaceChildren(releaseCard(r.release, st, log, acks, loadUpd));
+      const details = rel.querySelector("details"), pre = rel.querySelector("pre.log");
+      if (details && (open || shut)) details.open = open;
+      if (pre) pre.scrollTop = pre.scrollHeight;
+    }
+    clearTimeout(relTimer);
+    if (mine && ["running", "restarting", "returning"].includes(st.state)) relTimer = setTimeout(() => { if (document.body.contains(rel)) loadUpd(); }, 2000);
+  }).catch(() => {
+    // The router is restarting: keep the card and try again
+    clearTimeout(relTimer);
+    relTimer = setTimeout(() => { if (document.body.contains(rel)) loadUpd(); }, 5000);
+  });
   const loadUpd = () => api("update-status").then(r => {
+    drawRelease(r);
     const open = upd.querySelector("details[open]") !== null;
     upd.replaceChildren(updateCard(r, loadUpd));
     if (open) upd.querySelector("details")?.setAttribute("open", "");

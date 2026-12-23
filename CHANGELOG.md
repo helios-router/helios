@@ -8,6 +8,14 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- **NixOS release upgrades from Photosphere**, on **System → Updates**. A new NixOS release is
+  a major upgrade, so it has its own card, apart from regular updates. The card shows when
+  your release stops getting security fixes, what can go wrong if you upgrade and what
+  happens if you stay, and asks you to confirm both that you read this and that you can
+  reach the router. HeliOS builds the new release first, without changing anything. You then
+  choose when to restart into it. Until you select **Keep**, any restart goes back to the old
+  release, and AdGuard's settings go back with it. **Overview** warns 60 days before
+  support ends. No more editing `flake.nix` over SSH.
 - Sort by column in Photosphere. On Devices, click a header (Device, Maker, Network,
   Address, DNS Profile, Firewall groups, Seen) to sort, click again to reverse, and a
   third time for the usual order; on a phone, use **Sort by** above the list. Addresses
@@ -30,6 +38,10 @@ track `main` through the flake, and the commit hash is the version.
   network's "mDNS" access. It stays on by default, so nothing changes until you switch it.
 
 ### Changed
+- **HeliOS updates now bring NixOS security fixes too.** An update moves the router to the
+  NixOS packages that HeliOS version was tested with. Before, those packages stayed as they
+  were until you updated them by hand. HeliOS leaves a customised `nixpkgs` input alone and
+  never moves it to older packages.
 - HeliOS now builds on NixOS 26.11. The 25.11 release stopped getting security fixes at the
   end of June 2026. New installs use 26.11 automatically. On an existing router, change
   `nixpkgs.url` in `/etc/nixos/flake.nix` to `github:NixOS/nixpkgs/nixos-26.11`, run

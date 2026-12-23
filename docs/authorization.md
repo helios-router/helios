@@ -61,6 +61,7 @@ Re-asking for the password there would be hardening, not a missing control.
 | `vulnix-report` | vulnix's `ExecStartPost`, with `+` | root (reads the report the sandboxed scan wrote) |
 | `detect` | `helios-detect.service` | DynamicUser, sandboxed; writes only its StateDirectory |
 | `ups-event` | upsmon's NOTIFYCMD | the NUT monitor account; writes a JSON file to its own spool, which root's `ups-forward` sends as a notification |
+| `release-boot`, `release-notice` | `helios-release.service` at boot, `helios-release-notice.timer` | root |
 | `apply-run`, `logwatch-model-fetch`, `rollback --auto` | transient units started by `apply-start`, `logwatch-model-get`, the apply timer | root |
 
 The account that runs `ups-event` controls notification text, and root follows links
@@ -81,6 +82,8 @@ it writes. Every command that writes is stopped for non-admins by root-only file
 | restrict-unnamed, service-set, logwatch-reset | PS | on/off/default, catalog id | state.json |
 | discard, restore | PS | restore: a commit id (hex) | state.json |
 | apply-start, confirm, rollback, apply-dismiss | PS | none | starts nixos-rebuild; git; apply state |
+| release-upgrade | PS | the release found by the last check (exact match), two acknowledgements | builds a copy of configDir; apply state |
+| release-restart | PS | none; only after a finished build | system profile, boot menu, AdGuard settings backup; reboots |
 | podman | PS (root) | none | nothing |
 | podman-logs, podman-restart | PS (root) | managed container name | restart schedules a systemd job |
 | podman-tier-set, podman-tier-remove | PS (root) | validated tier ID, label and resolver | state.json |

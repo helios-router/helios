@@ -8,5 +8,6 @@
   killswitch = pkgs.testers.runNixOSTest (import ./killswitch.nix { inherit self; });
   discovery-relay = pkgs.testers.runNixOSTest (import ./discovery-relay.nix { inherit self; });
   admin-session = pkgs.testers.runNixOSTest (import ./admin-session.nix { inherit self; });
+  release-upgrade = pkgs.testers.runNixOSTest (import ./release-upgrade.nix { inherit self; });
   offline-install = pkgs.testers.runNixOSTest (import ./offline-install.nix { inherit installerArgs; });
 }

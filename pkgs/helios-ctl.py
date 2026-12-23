@@ -24,6 +24,7 @@ import base64
 import datetime as dt
 import errno
 import fcntl
+import glob
 import hashlib
 import hmac
 import http.client
@@ -79,6 +80,8 @@ SW_TOKEN = SW.get("tokenFile", os.path.join(DATA_DIR, "solarwind-token"))
 SW_PHONE = os.path.join(DATA_DIR, "solarwind-phone.json")
 FW_TABLE = CFG.get("firewallTable", "heliopause")
 CONFIRM_SECONDS = 120
+# ready, restarting and returning: NixOS release upgrades only
+APPLY_BUSY = ("running", "confirm", "ready", "restarting", "returning")
 DETECT_FILE = CFG.get("detectFile") or "/var/lib/helios-detect/hardware.json"
 TRUNK_MAC = (CFG.get("trunkMac") or "").lower() or None
 RESCUE_MAC = (CFG.get("rescueMac") or "").lower() or None
@@ -1332,8 +1335,11 @@ def describe_firewall(old, new):
 
 
 def require_idle_apply():
-    current = (read_json(APPLY_STATUS, {}) or {}).get("state")
-    if current in ("running", "confirm"):
+    st = read_json(APPLY_STATUS, {}) or {}
+    current = st.get("state")
+    if st.get("kind") == "release" and current in APPLY_BUSY:
+        fail("a NixOS release upgrade is in progress: finish it or go back first (System → Updates)")
+    if current in APPLY_BUSY:
         fail(f"an apply is already {current}")
 
 
@@ -2003,8 +2009,9 @@ def start_detached(unit, *args):
 
 
 def cmd_apply_run(a):
-    if (read_json(APPLY_STATUS, {}) or {}).get("kind") == "update":
-        update_run()
+    kind = (read_json(APPLY_STATUS, {}) or {}).get("kind")
+    if kind in ("update", "release"):
+        update_run() if kind == "update" else release_run()
         return
     try:
         st = read_json(APPLY_STATUS, {}) or {}
@@ -2062,8 +2069,8 @@ def cmd_confirm(a):
             fail(f"still building: confirm once it says \"Waiting for confirmation\" (sudo tail -f {APPLY_LOG})")
         if st.get("state") != "confirm":
             fail("nothing waiting for confirmation")
-        if st.get("kind") == "update":
-            update_confirm(st)
+        if st.get("kind") in ("update", "release"):
+            update_confirm(st) if st["kind"] == "update" else release_confirm()
             out({"ok": True, "state": "done"})
             return
         if st.get("stateHash") and st["stateHash"] != state_hash():
@@ -2088,6 +2095,13 @@ def cmd_rollback(a):
         if current == "running":
             fail("wait for the rebuild before rolling back")
         st = read_json(APPLY_STATUS, {}) or {}
+        if st.get("kind") == "release" and current in APPLY_BUSY:
+            if a.auto:
+                fail("a release upgrade has no automatic rollback")
+            if current not in ("ready", "confirm"):
+                fail("the router is restarting")
+            out({"ok": True, "state": release_rollback(current)})
+            return
         if current == "confirm" and st.get("kind") == "update":
             update_rollback(a.auto)
             out({"ok": True, "state": "rolledback"})
@@ -2301,7 +2315,7 @@ def read_changelog(src):
 
 
 def update_public(chk):
-    return {k: v for k, v in chk.items() if k not in ("lock", "fromLockHash")}
+    return {k: v for k, v in chk.items() if k not in ("lock", "fromLockHash", "fromFlakeHash", "upgrade", "releases")}
 
 
 def update_check():
@@ -2339,6 +2353,9 @@ def update_check():
         if new != old:
             check_log(f"Found {short_rev(rev_info(lock_node(new) or {}))}. Fetching it …")
         new_src = input_source(scratch) if new != old else old_src
+        # Security fixes for the rest of the system come from nixpkgs: move it along to the
+        # revision this HeliOS was tested with (same NixOS release only)
+        new, release = release_plan(flake_nix, new, new_src)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     if read_lock_text() != old:
@@ -2347,10 +2364,15 @@ def update_check():
     entries = changelog_since(read_changelog(old_src), read_changelog(new_src)) if new != old else []
     chk = {"checked": now(), "current": current, "available": available if new != old else None,
            "entries": entries[:CHANGELOG_MAX], "truncated": len(entries) > CHANGELOG_MAX,
-           "fromLockHash": text_hash(old), "lock": new if new != old else None}
+           "fromLockHash": text_hash(old), "fromFlakeHash": text_hash(flake_nix),
+           "lock": new if new != old else None, **release}
     write_json(UPDATE_CHECK, chk)
     check_log(f"Update available: {short_rev(available)}, {len(entries)} changelog entries." if new != old
               else "HeliOS is up to date.")
+    if release.get("nixpkgs"):
+        check_log(f"It brings newer NixOS packages: {short_rev(release['nixpkgs']['from'])} → {short_rev(release['nixpkgs']['to'])}.")
+    if release.get("upgrade"):
+        check_log(f"NixOS {release['upgrade']['release']} is available as a separate release upgrade.")
     return chk
 
 
@@ -2388,8 +2410,10 @@ def cmd_update_status(a):
     locked = lock_node(read_lock_text())
     if chk.get("fromLockHash") != text_hash(read_lock_text()):
         chk = {}   # checked against a flake.lock that has moved on since
+    if chk and chk.get("fromFlakeHash", text_hash(read_flake_nix())) != text_hash(read_flake_nix()):
+        chk = {}
     run_st = check_run()
-    out({"ok": True, "supported": locked is not None, "current": rev_info(locked) if locked else None,
+    out({"ok": True, "supported": locked is not None, "release": release_view(chk) if locked else None, "current": rev_info(locked) if locked else None,
          **{k: v for k, v in update_public(chk).items() if k != "current"},
          "checkRun": {k: run_st.get(k) for k in ("state", "started", "finished", "error")} if run_st else None,
          "log": read_check_log() if run_st.get("state") in ("running", "failed") else []})
@@ -2461,10 +2485,14 @@ def cmd_update(a):
         if not available or not chk.get("lock"):
             out({"ok": True, "state": "current", **update_public(chk)})
             return
+        if chk.get("blocked"):
+            fail(f"the newest HeliOS needs NixOS {chk['releases']['release']}: upgrade NixOS first (System → Updates)")
         if a.rev and (len(a.rev) < 7 or not available["rev"].startswith(a.rev)):
             fail(f"the update available now is {short_rev(available)}, not the one you reviewed: check again")
         write_lock_text(chk["lock"])
-        changes = [f"Update HeliOS {short_rev(chk['current'])} → {short_rev(available)}"]
+        # Only NixOS packages moved: the HeliOS revision is the one it already had
+        changes = [f"Update HeliOS {short_rev(chk['current'])} → {short_rev(available)}" if chk["current"] != available
+                   else f"Update NixOS packages {short_rev(chk['nixpkgs']['from'])} → {short_rev(chk['nixpkgs']['to'])}"]
         open(APPLY_LOG, "w").close()
         set_apply(state="running", kind="update", started=now(), finished=None, deadline=None, changes=changes,
                   stateHash=state_hash(), lockHash=text_hash(chk["lock"]), system=None,
@@ -2596,6 +2624,515 @@ def update_rollback(auto):
               message="Update rolled back automatically" if auto else "Update rolled back")
     if not auto:
         run(["systemctl", "stop", "helios-autorollback.timer"])
+
+
+# ------------------------------------------------------ NixOS releases
+# A new NixOS release (26.11 → 27.05) is not a regular update: it replaces every
+# package at once, and things like the D-Bus daemon can't be swapped under a running
+# system. So it has its own path (`helios-ctl release-upgrade`), and the router restarts
+# into it instead of switching live:
+#   running     a copy of configDir is built with the new release; the real files stay as they are
+#   ready       built, waiting for release-restart
+#   restarting  one-shot boot of the new release; the old one stays the boot default
+#   confirm     the new release runs. confirm keeps it; rollback, or any restart, goes back
+# release-boot (helios-release.service, before AdGuard starts) works out at boot which one
+# came up, and puts AdGuard's settings back when it's the old one: AdGuard converts
+# them to its own version's format, which an older AdGuard refuses to read.
+RELEASE_RUN = os.path.join(DATA_DIR, "release.json")
+RELEASE_BACKUP = os.path.join(DATA_DIR, "release-adguard")
+RELEASE_ROOT = os.environ.get("HELIOS_RELEASE_ROOT", "/nix/var/nix/gcroots/helios-release")
+RELEASE_SPACE_GB = float(os.environ.get("HELIOS_RELEASE_SPACE_GB", "8"))
+RELEASE_SOON_DAYS = 60
+RELEASE_RE = re.compile(r"\d\d\.\d\d\Z")
+FLAKE_NAME = "flake.nix"
+ADGUARD_FILES = ("AdGuardHome.yaml", "filtering-baseline.json")
+# nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11", as the template writes it (or nixpkgs = { url = …)
+NIXPKGS_URL_RE = re.compile(
+    r'^(?P<head>[^#\n]*(?<![\w.-])(?:inputs\.)?nixpkgs(?:\.url\s*=|\s*=\s*\{\s*url\s*=)\s*"github:NixOS/nixpkgs/nixos-)'
+    r'(?P<release>\d\d\.\d\d)(?=")', re.I | re.M)
+
+
+def release_key(release):
+    return tuple(int(x) for x in release.split("."))
+
+
+def valid_releases(data):
+    """pkgs/nixos-release.json, or None when it isn't usable."""
+    if not isinstance(data, dict) or not RELEASE_RE.match(str(data.get("release"))):
+        return None
+    supported = [r for r in data.get("supported") or [] if isinstance(r, str) and RELEASE_RE.match(r)]
+    eol = {k: v for k, v in (data.get("eol") or {}).items() if RELEASE_RE.match(k) and re.match(r"\d{4}-\d\d-\d\d\Z", str(v))}
+    return {"release": data["release"], "supported": supported or [data["release"]], "eol": eol}
+
+
+def installed_releases():
+    """What the HeliOS that runs now says about NixOS releases."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nixos-release.json")
+    return valid_releases(CFG.get("nixosReleases") or read_json(here))
+
+
+def read_flake_nix():
+    try:
+        with open(os.path.join(CONFIG_DIR, FLAKE_NAME)) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def lock_json(text):
+    try:
+        lock = json.loads(text or "")
+        lock["nodes"][lock["root"]]["inputs"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return lock
+
+
+def site_release(flake_nix, lock_text):
+    """(release, None) when flake.nix and flake.lock follow a NixOS release the way the
+    template does, else (None, why): then HeliOS leaves nixpkgs alone."""
+    found = list(NIXPKGS_URL_RE.finditer(flake_nix or ""))
+    if len(found) != 1:
+        return None, "flake.nix doesn't take nixpkgs from a NixOS release the way the HeliOS template does"
+    release = found[0]["release"]
+    lock = lock_json(lock_text)
+    try:
+        inputs = lock["nodes"][lock["root"]]["inputs"]
+        original = lock["nodes"][inputs["nixpkgs"]]["original"]
+        follows = lock["nodes"][inputs[UPDATE_INPUT]]["inputs"]["nixpkgs"]
+    except (KeyError, TypeError):
+        return None, "flake.lock doesn't have the inputs the HeliOS template sets up"
+    if follows != ["nixpkgs"]:
+        return None, "HeliOS doesn't follow this router's nixpkgs input"
+    if original.get("type") != "github" or original.get("ref") != f"nixos-{release}":
+        return None, "flake.nix and flake.lock name different NixOS releases"
+    return release, None
+
+
+def with_nixpkgs(lock_text, locked, release):
+    """flake.lock with nixpkgs pinned to `locked`, on `release`."""
+    lock = json.loads(lock_text)
+    node = lock["nodes"][lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]]
+    node["locked"] = locked
+    node["original"]["ref"] = f"nixos-{release}"
+    return json.dumps(lock, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def tested_nixpkgs(src, release):
+    """The nixpkgs a HeliOS source was tested with (its own flake.lock), if it's on `release`."""
+    lock = lock_json(read_source(src, LOCK_NAME))
+    try:
+        node = lock["nodes"][lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]]
+        locked = node["locked"]
+        good = node["original"]["ref"] == f"nixos-{release}" and locked["type"] == "github" \
+            and locked["owner"].lower() == "nixos" and locked["repo"] == "nixpkgs" \
+            and locked["rev"] and locked["narHash"] and isinstance(locked["lastModified"], int)
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return locked if good else None
+
+
+def read_source(src, name):
+    try:
+        with open(os.path.join(src, name)) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def nixpkgs_locked(lock_text):
+    lock = json.loads(lock_text)
+    return lock["nodes"][lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]].get("locked") or {}
+
+
+def release_plan(flake_nix, lock_text, src):
+    """What the HeliOS in `src` means for this router's NixOS. `lock_text` already has that HeliOS.
+    Returns the lock for a regular update and the check's fields about it."""
+    try:
+        offered = valid_releases(json.loads(read_source(src, "pkgs/nixos-release.json")))
+    except ValueError:
+        offered = None
+    release, _ = site_release(flake_nix, lock_text)
+    if not offered or not release:
+        return lock_text, {}
+    extra = {"releases": offered}
+    tested = tested_nixpkgs(src, offered["release"])
+    if offered["release"] == release and tested:
+        have = nixpkgs_locked(lock_text)
+        if tested["lastModified"] > (have.get("lastModified") or 0):
+            extra["nixpkgs"] = {"from": rev_info(have), "to": rev_info(tested)}
+            lock_text = with_nixpkgs(lock_text, tested, release)
+    elif release_key(offered["release"]) > release_key(release):
+        # Unsupported: this HeliOS isn't tested on the router's release any more
+        extra["blocked"] = release not in offered["supported"]
+        if tested:
+            extra["upgrade"] = {
+                "release": offered["release"],
+                "flake": NIXPKGS_URL_RE.sub(lambda m: m["head"] + offered["release"], flake_nix),
+                "lock": with_nixpkgs(lock_text, tested, offered["release"])}
+    return lock_text, extra
+
+
+def release_view(chk):
+    """The release part of update-status: this router's NixOS, its support, and what it can move to."""
+    release, reason = site_release(read_flake_nix(), read_lock_text())
+    known = installed_releases() or {"release": None, "eol": {}}
+    offered = chk.get("releases") or known
+    eol = {**known["eol"], **offered["eol"]}
+    view = {"current": release, "reason": reason, "eol": eol.get(release), "daysLeft": None, "support": None,
+            "target": None, "blocked": bool(chk.get("blocked")), "progress": None}
+    st = read_json(APPLY_STATUS, {}) or {}
+    if st.get("kind") == "release" and st.get("state") in APPLY_BUSY:
+        view["progress"] = {"state": st["state"], **st["release"]}
+    if not release:
+        return view
+    if view["eol"]:
+        view["daysLeft"] = (dt.date.fromisoformat(view["eol"]) - dt.date.today()).days
+        view["support"] = "ended" if view["daysLeft"] < 0 else "soon" if view["daysLeft"] <= RELEASE_SOON_DAYS else "ok"
+    target = offered["release"]
+    if target and release_key(target) > release_key(release):
+        # Without a check of the newest HeliOS there's nothing to install from yet
+        view["target"] = {"release": target, "eol": eol.get(target), "checked": bool(chk.get("upgrade"))}
+    return view
+
+
+def logged(cmd, timeout=900, **kw):
+    with open(APPLY_LOG, "a") as f:
+        try:
+            return subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, timeout=timeout, **kw).returncode
+        except (OSError, subprocess.TimeoutExpired) as e:
+            f.write(f"{e}\n")
+            return 127
+
+
+def system_profile():
+    return os.environ.get("HELIOS_SYSTEM_PROFILE", "/nix/var/nix/profiles/system")
+
+
+def profile_generation():
+    m = re.search(r"-(\d+)-link\Z", os.readlink(system_profile()))
+    if not m:
+        raise RuntimeError("can't tell which system generation is the boot default")
+    return m[1]
+
+
+def boot_entries():
+    entries = run_json(["bootctl", "list", "--json=short", "--no-pager"])
+    return entries if isinstance(entries, list) else []
+
+
+def boots(entry, system):
+    return f"init={system}/init" in str(entry.get("options") or "").split()
+
+
+def release_preflight(build=False):
+    """Why this router can't restart once into another system, or None. `build`: is there room for it too."""
+    if run(["bootctl", "is-installed"]).returncode:
+        return "this needs the systemd-boot boot loader (what the HeliOS installer sets up), and this router doesn't use it"
+    if os.path.realpath(system_profile()) != os.path.realpath(CURRENT):
+        return "the router isn't running the system it boots by default. Restart it first, then try again"
+    free = shutil.disk_usage(os.environ.get("HELIOS_NIX_STORE", "/nix/store")).free / 1e9
+    if build and free < RELEASE_SPACE_GB:
+        return (f"a new release needs about {RELEASE_SPACE_GB:.0f} GB of free disk space and there is {free:.1f} GB. "
+                "Old systems can be removed with: sudo nix-collect-garbage --delete-older-than 30d")
+    return None
+
+
+def site_fingerprint():
+    """The settings a release was built from: tracked .nix files, flake.lock and state.json."""
+    names = git("ls-files", "-z").stdout.split("\0")
+    digest = hashlib.sha256()
+    for name in sorted(n for n in names if n.endswith(".nix") or n in (LOCK_NAME, STATE_NAME)):
+        try:
+            with open(os.path.join(CONFIG_DIR, name), "rb") as f:
+                content = f.read()
+        except OSError:
+            content = b""
+        digest.update(f"{name}\0{len(content)}\0".encode() + content)
+    return digest.hexdigest()
+
+
+def cmd_release_upgrade(a):
+    """Build the next NixOS release. Nothing on the router changes until release-restart."""
+    if not a.accept_risks or not a.on_site:
+        fail("a NixOS release upgrade replaces every package and restarts the router. Read the risks under System → Updates, "
+             "then run it with --accept-risks, and --on-site if you can reach the router in person (its power and, at worst, a screen and keyboard)")
+    seen = read_json(UPDATE_CHECK, {}) or {}
+    if seen.get("fromLockHash") != text_hash(read_lock_text()) or seen.get("fromFlakeHash") != text_hash(read_flake_nix()) \
+            or now() - seen.get("checked", 0) > UPDATE_CHECK_FRESH:
+        try:
+            open(UPDATE_LOG, "w").close()
+            update_check()
+        except UpdateError as e:
+            fail(str(e))
+    with Lock():
+        require_idle_apply()
+        git_ready()
+        if state_dirty():
+            fail("apply or discard the pending settings changes first")
+        if git("status", "--porcelain", "--", FLAKE_NAME, LOCK_NAME, check=False).stdout.strip():
+            fail(f"flake.nix or flake.lock has changes that aren't committed. If the router already runs them, commit them: "
+                 f"sudo git -C {CONFIG_DIR} -c user.name=helios -c user.email=helios@localhost commit -m 'Update by hand' flake.nix flake.lock")
+        current, reason = site_release(read_flake_nix(), read_lock_text())
+        if not current:
+            fail(f"{reason}: change the release by hand (see Update and security reference in the wiki)")
+        chk = read_json(UPDATE_CHECK, {}) or {}
+        upgrade = chk.get("upgrade")
+        if chk.get("fromLockHash") != text_hash(read_lock_text()) or chk.get("fromFlakeHash") != text_hash(read_flake_nix()):
+            fail("flake.nix or flake.lock changed since the check: check again")
+        if not upgrade:
+            fail(f"there is no newer NixOS release for HeliOS yet: this router is on {current}")
+        if a.to != upgrade["release"]:
+            fail(f"the release available now is NixOS {upgrade['release']}, not {a.to}")
+        problem = release_preflight(build=True)
+        if problem:
+            fail(problem)
+        write_json(RELEASE_RUN, {"from": current, "to": upgrade["release"], "flake": upgrade["flake"], "lock": upgrade["lock"],
+                                 "fromFlakeHash": chk["fromFlakeHash"], "fromLockHash": chk["fromLockHash"],
+                                 "fingerprint": site_fingerprint(), "old": os.path.realpath(CURRENT)})
+        changes = [f"Upgrade NixOS {current} → {upgrade['release']}"]
+        open(APPLY_LOG, "w").close()
+        set_apply(state="running", kind="release", started=now(), finished=None, deadline=None, changes=changes,
+                  stateHash=None, lockHash=None, system=None, expectedDirtyFile=None, notice=None,
+                  release={"from": current, "to": upgrade["release"]}, message="Starting…")
+    start_apply_run()
+    out({"ok": True, "state": "running", "changes": changes})
+
+
+def release_run():
+    work = None
+    try:
+        rel = read_json(RELEASE_RUN, {}) or {}
+        if (read_json(APPLY_STATUS, {}) or {}).get("state") != "running" or rel.get("fingerprint") != site_fingerprint():
+            raise RuntimeError("the settings changed before the build started")
+        for left in glob.glob(os.path.join(DATA_DIR, ".release-*")):   # a build the power cut off
+            shutil.rmtree(left, ignore_errors=True)
+        work = tempfile.mkdtemp(dir=DATA_DIR, prefix=".release-")
+        tree, result = os.path.join(work, "nixos"), os.path.join(work, "out")
+        shutil.copytree(CONFIG_DIR, tree, symlinks=True)
+        for name, text in ((FLAKE_NAME, rel["flake"]), (LOCK_NAME, rel["lock"])):
+            with open(os.path.join(tree, name), "w") as f:
+                f.write(text)
+        os.mkdir(result)
+        log(f"Building NixOS {rel['to']} … (the router keeps running {rel['from']}, and nothing is installed yet)")
+        cmd = rebuild_cmd("build")
+        if "--flake" not in cmd:
+            cmd += ["--flake", tree]
+        # No time limit: a slow router on a slow line can take hours
+        code = logged(cmd, timeout=None, cwd=result)
+        system = os.path.realpath(os.path.join(result, "result"))
+        if code or not os.path.isdir(system):
+            raise RuntimeError(f"the build failed (exit {code})")
+        version = read_source(system, "nixos-version").strip()
+        if not version.startswith(rel["to"]):
+            raise RuntimeError(f"the build gave NixOS {version or '(unknown)'} instead of {rel['to']}")
+        with Lock():
+            replace_link(system, RELEASE_ROOT)   # or a garbage collection could delete it before the restart
+            write_json(RELEASE_RUN, {**rel, "system": system})
+            log(f"NixOS {rel['to']} is ready. Restart into it when a few minutes without internet are fine.")
+            set_apply(state="ready", system=system, message=f"NixOS {rel['to']} is ready to start")
+        notify("aurora", f"NixOS {rel['to']} is ready", "Nothing has changed yet. Restart into it from System → Updates when a few minutes without internet are fine.")
+    except Exception as e:  # noqa: BLE001
+        log(f"Upgrade stopped: {e}. Nothing on the router changed.")
+        why = str(e)
+        set_apply(state="failed", finished=now(), message=f"{why[:1].upper()}{why[1:]}. Nothing on the router changed.")
+    finally:
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def replace_link(target, link):
+    remove_link(link)
+    os.symlink(target, link)
+
+
+def remove_link(link):
+    try:
+        os.unlink(link)
+    except FileNotFoundError:
+        pass
+
+
+def copy_private(src, dest):
+    """Copy a file with its owner and mode, replacing `dest` in one step."""
+    info = os.stat(src)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest), prefix=".helios-")
+    try:
+        with os.fdopen(fd, "wb") as f, open(src, "rb") as g:
+            shutil.copyfileobj(g, f)
+            os.fchmod(f.fileno(), info.st_mode & 0o777)
+            if os.geteuid() == 0:
+                os.fchown(f.fileno(), info.st_uid, info.st_gid)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, dest)
+    except BaseException:
+        remove_link(tmp)
+        raise
+
+
+def adguard_copy(source, dest):
+    """Copy each profile's AdGuard settings from one folder of profiles to another."""
+    for tier in sorted(os.listdir(source)) if os.path.isdir(source) else []:
+        for name in ADGUARD_FILES:
+            path = os.path.join(source, tier, name)
+            if os.path.isfile(path):
+                os.makedirs(os.path.join(dest, tier), mode=0o700, exist_ok=True)
+                copy_private(path, os.path.join(dest, tier, name))
+
+
+def adguard_backup():
+    shutil.rmtree(RELEASE_BACKUP, ignore_errors=True)
+    os.makedirs(RELEASE_BACKUP, mode=0o700)
+    adguard_copy(p(ADGUARD_TIER_ROOT), RELEASE_BACKUP)
+
+
+def cmd_release_restart(a):
+    """Restart once into the release that was built. The old one stays the boot default."""
+    with Lock():
+        st = read_json(APPLY_STATUS, {}) or {}
+        rel = read_json(RELEASE_RUN, {}) or {}
+        if st.get("kind") != "release" or st.get("state") != "ready":
+            fail("no NixOS release is ready to start")
+        if rel["fingerprint"] != site_fingerprint():
+            fail("the router's settings changed after this release was built: cancel it and build it again")
+        problem = release_preflight()
+        if problem:
+            fail(problem)
+        old, new = os.path.realpath(CURRENT), rel["system"]
+        before = profile_generation()
+        generation = None
+        try:
+            adguard_backup()
+            log(f"Adding NixOS {rel['to']} to the boot menu; {rel['from']} stays the default …")
+            profile = system_profile()
+            if logged(["nix-env", "-p", profile, "--set", new]):
+                raise RuntimeError("couldn't register the new system")
+            generation = profile_generation()
+            if logged(["nix-env", "-p", profile, "--switch-generation", before]) or os.path.realpath(profile) != old:
+                raise RuntimeError("couldn't keep the old system as the default")
+            if logged([os.path.join(old, "bin", "switch-to-configuration"), "boot"]):
+                raise RuntimeError("couldn't write the boot menu (is /boot full?)")
+            entries = boot_entries()
+            entry = next((e for e in entries if boots(e, new)), None)
+            if not entry:
+                raise RuntimeError("the new release didn't get a boot menu entry (is /boot full?)")
+            if not any(e.get("isDefault") and boots(e, old) for e in entries):
+                raise RuntimeError("the old release isn't the boot default")
+            if logged(["bootctl", "set-oneshot", entry["id"]]):
+                raise RuntimeError("couldn't choose the new release for the next start")
+            write_json(RELEASE_RUN, {**rel, "old": old, "generation": generation, "oldGeneration": before})
+            set_apply(state="restarting", message=f"Restarting into NixOS {rel['to']}")
+            log(f"Restarting into NixOS {rel['to']} …")
+            r = run(["systemctl", "reboot", "--no-block"], timeout=15)
+            if r.returncode:
+                raise RuntimeError(f"the restart was refused: {(r.stderr or '').strip()[:200]}")
+        except (RuntimeError, OSError) as e:
+            log(f"Not restarting: {e}")
+            release_forget_boot(old, before, generation)
+            set_apply(state="ready", message=f"NixOS {rel['to']} is ready to start")
+            fail(f"{e}. The router stays on NixOS {rel['from']}")
+    out({"ok": True, "state": "restarting"})
+
+
+def release_forget_boot(old, before, generation):
+    """Undo a failed release-restart: the old system is the profile and the only thing that boots."""
+    logged(["bootctl", "set-oneshot", ""])
+    logged(["nix-env", "-p", system_profile(), "--switch-generation", before])
+    if generation and generation != before:
+        logged(["nix-env", "-p", system_profile(), "--delete-generations", generation])
+        logged([os.path.join(old, "bin", "switch-to-configuration"), "boot"])
+
+
+def cmd_release_boot(a):
+    """At every boot, before AdGuard: did a release upgrade just start, or did the router go back?"""
+    with Lock():
+        st = read_json(APPLY_STATUS, {}) or {}
+        state = st.get("state")
+        if st.get("kind") != "release" or state not in ("running", "restarting", "confirm", "returning"):
+            out({"ok": True, "action": "none"})
+            return
+        rel = read_json(RELEASE_RUN, {}) or {}
+        if state == "running":
+            log("The router restarted during the build.")
+            set_apply(state="failed", finished=now(), message="The router restarted during the build. Nothing on it changed.")
+            out({"ok": True, "action": "failed"})
+            return
+        if rel.get("system") and os.path.realpath(BOOTED) == rel["system"]:
+            log(f"Started NixOS {rel['to']}. It isn't kept yet: a restart goes back to {rel['from']}.")
+            set_apply(state="confirm", deadline=None, notice="started", message=f"NixOS {rel['to']} is running. Keep it, or go back")
+            out({"ok": True, "action": "started"})
+            return
+        problem = ""
+        try:
+            adguard_copy(RELEASE_BACKUP, p(ADGUARD_TIER_ROOT))
+            log("Put AdGuard's settings back as they were before the upgrade.")
+        except OSError as e:
+            problem = f" AdGuard's settings couldn't be put back ({e}); the copy is in {RELEASE_BACKUP}."
+            log(problem.strip())
+        remove_link(RELEASE_ROOT)
+        why = {"returning": "Went back to", "confirm": "The upgrade wasn't kept before a restart, so the router went back to"}.get(
+            state, "The new release didn't start, so the router went back to")
+        message = f"{why} NixOS {rel['from']}.{problem}"
+        log(message)
+        set_apply(state="rolledback", finished=now(), deadline=None, notice="returned", message=message)
+    out({"ok": True, "action": "returned"})
+
+
+def cmd_release_notice(a):
+    """A few minutes after boot, once notifications can go out: say what release-boot found."""
+    with Lock():
+        st = read_json(APPLY_STATUS, {}) or {}
+        notice = st.get("notice") if st.get("kind") == "release" else None
+        if notice:
+            set_apply(notice=None)
+    if notice == "started" and st.get("state") == "confirm":
+        notify("aurora", f"NixOS {st['release']['to']} is running", "Check that everything works, then keep it or go back under System → Updates. Until you keep it, a restart goes back.", priority="high")
+    elif notice == "returned":
+        notify("aurora", f"Back on NixOS {st['release']['from']}", st.get("message") or "", priority="high")
+    out({"ok": True, "sent": bool(notice)})
+
+
+def release_confirm():
+    rel = read_json(RELEASE_RUN, {}) or {}
+    if not rel.get("generation") or os.path.realpath(CURRENT) != rel["system"]:
+        fail("the router doesn't run the new release any more: go back, or restart it")
+    # The new text too: a commit that failed below can be tried again
+    if text_hash(read_flake_nix()) not in (rel["fromFlakeHash"], text_hash(rel["flake"])) \
+            or text_hash(read_lock_text()) not in (rel["fromLockHash"], text_hash(rel["lock"])):
+        fail(f"flake.nix or flake.lock was edited during the upgrade. Undo that (sudo git -C {CONFIG_DIR} checkout flake.nix flake.lock), then keep it again")
+    log(f"Making NixOS {rel['to']} the boot default …")
+    if logged(["nix-env", "-p", system_profile(), "--switch-generation", rel["generation"]]) \
+            or logged([os.path.join(rel["system"], "bin", "switch-to-configuration"), "boot"]):
+        logged(["nix-env", "-p", system_profile(), "--switch-generation", rel["oldGeneration"]])
+        fail("couldn't make the new release the boot default (see the log): try again, or go back")
+    for name, text in ((FLAKE_NAME, rel["flake"]), (LOCK_NAME, rel["lock"])):
+        with open(os.path.join(CONFIG_DIR, name), "w") as f:
+            f.write(text)
+    if git("status", "--porcelain", "--", FLAKE_NAME, LOCK_NAME).stdout.strip():
+        git("commit", "-q", "-m", f"Upgrade NixOS {rel['from']} → {rel['to']}", "--", FLAKE_NAME, LOCK_NAME)
+    after_activation()
+    log("Kept: the new release is the boot default, and flake.nix and flake.lock are committed.")
+    set_apply(state="done", finished=now(), deadline=None, notice=None, message=f"Upgraded to NixOS {rel['to']}")
+    write_json(UPDATE_CHECK, {})
+    remove_link(RELEASE_ROOT)
+
+
+def release_rollback(state):
+    """Before the restart: drop the build. After it: restart, which boots the old release."""
+    rel = read_json(RELEASE_RUN, {}) or {}
+    if state == "ready":
+        remove_link(RELEASE_ROOT)
+        log("Cancelled. Nothing on the router changed.")
+        set_apply(state="rolledback", finished=now(), message="Upgrade cancelled. Nothing on the router changed.")
+        return "rolledback"
+    set_apply(state="returning", message=f"Restarting into NixOS {rel['from']}")
+    log(f"Going back: restarting into NixOS {rel['from']} …")
+    r = run(["systemctl", "reboot", "--no-block"], timeout=15)
+    if r.returncode:
+        set_apply(state="confirm", message=f"NixOS {rel['to']} is running. Keep it, or go back")
+        fail(f"the restart was refused: {(r.stderr or '').strip()[:200] or 'systemctl failed'}")
+    return "returning"
 
 
 # --------------------------------------------------------------- AdGuard
@@ -2769,7 +3306,7 @@ def cmd_maintenance_set(a):
 
 def _apply_busy():
     st = read_json(APPLY_STATUS, {}) or {}
-    return st.get("state") in ("running", "confirm")
+    return st.get("state") in APPLY_BUSY and st.get("state") != "ready"   # ready: nothing is installed yet
 
 
 def cmd_reboot(a):
@@ -10595,7 +11132,7 @@ def cmd_gate_off(a):
 
 
 # ------------------------------------------------------------------ main
-NO_GIT = {"aethon", "radius-enroll", "radius-revoke", "key-upgrades", "logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-schedule", "logwatch-resume", "logwatch-report", "logwatch-model-resolve", "logwatch-model-add", "logwatch-model-fetch-link", "logwatch-hf-token", "logwatch-digest", "logwatch-digests", "logwatch-digest-run", "logwatch-digest-feedback", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
+NO_GIT = {"release-boot", "release-notice", "aethon", "radius-enroll", "radius-revoke", "key-upgrades", "logwatch-mutes", "logwatch-shadow-report", "dns-health", "podman", "podman-logs", "podman-restart", "gate-dns-token", "gate", "gate-sync", "gate-code", "gate-ca", "gate-totp-begin", "gate-totp-check", "gate-totp-remove", "gate-passkey-remove", "gate-enforce", "gate-off", "account", "account-password", "account-2fa-begin", "account-2fa-enable", "account-2fa-disable", "detect", "reboot-status", "reboot", "reboot-window", "reboot-check", "unit-failed", "recover", "logwatch", "logwatch-model-get", "logwatch-model-fetch", "logwatch-model-remove", "logwatch-guard", "logwatch-schedule", "logwatch-resume", "logwatch-report", "logwatch-model-resolve", "logwatch-model-add", "logwatch-model-fetch-link", "logwatch-hf-token", "logwatch-digest", "logwatch-digests", "logwatch-digest-run", "logwatch-digest-feedback", "services", "printing", "printer-models", "printer-test", "printer-pause", "print-cancel", "upnp-close", "qos-suggest", "remote-wg-rotate", "remote-wg-import", "ups-event", "ups-forward", "vulnix-report", "notify-setup", "notify-credentials", "notify-info", "notify-test", "notify-recent", "uplink-check", "tailscale-login", "counters", "vnstat", "qos", "upnp-clear", "gate-code-notify"}
 
 
 def main():
@@ -10663,6 +11200,14 @@ def main():
     x.set_defaults(fn=cmd_update)
     sub.add_parser("update-status").set_defaults(fn=cmd_update_status)
     sub.add_parser("update-check-start").set_defaults(fn=cmd_update_check_start)
+    x = sub.add_parser("release-upgrade", help="build the next NixOS release, to restart into with release-restart")
+    x.add_argument("--to", required=True, help="the release you reviewed, like 26.11")
+    x.add_argument("--accept-risks", action="store_true", help="you read what can go wrong")
+    x.add_argument("--on-site", action="store_true", help="you can reach the router in person")
+    x.set_defaults(fn=cmd_release_upgrade)
+    sub.add_parser("release-restart", help="restart once into the release that was built; the old one stays the default until confirm").set_defaults(fn=cmd_release_restart)
+    sub.add_parser("release-boot").set_defaults(fn=cmd_release_boot)
+    sub.add_parser("release-notice").set_defaults(fn=cmd_release_notice)
     x = sub.add_parser("rollback")
     x.add_argument("--auto", action="store_true")
     x.set_defaults(fn=cmd_rollback)

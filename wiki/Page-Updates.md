@@ -1,6 +1,6 @@
 # Updates
 
-**System > Updates** (always shown, no Advanced mode needed): update HeliOS and set the reboot window. [Overview](Page-Overview#updates-card) has a short Updates card that checks and installs too. See [Updates and Security](Updates-and-Security) for how updates work.
+**System > Updates** (always shown, no Advanced mode needed): update HeliOS, upgrade NixOS and set the reboot window. [Overview](Page-Overview#updates-card) has a short Updates card that checks and installs too. See [Updates and Security](Updates-and-Security) for how updates work.
 
 ## HeliOS updates card
 
@@ -18,6 +18,26 @@ Header: **Update available** (yellow), **Up to date** after a check, or nothing 
 The dialog works like Apply: the update runs at once, but the router keeps booting the old HeliOS until you press **Keep update**. **Revert now**, or two minutes without a confirm, switches back. See [Update and security reference](Update-and-Security-Reference#how-an-update-is-applied).
 
 If `flake.lock` has no `helios` input (a non-flake setup), the card says the router is updated by hand.
+
+If the newest HeliOS isn't tested on this router's NixOS release, the card says **Upgrade NixOS first** and has no **Install update** button.
+
+## NixOS release upgrade card
+
+A new NixOS release is a major upgrade: it replaces the whole system under HeliOS and restarts the router. That is why it is separate from HeliOS updates. See [how a release upgrade works](Update-and-Security-Reference#how-a-nixos-release-upgrade-works).
+
+| Item | Meaning |
+|---|---|
+| This router | The NixOS release `flake.nix` names. |
+| Security fixes | When this release stops getting them. The header turns yellow 60 days before and red afterwards, and [Overview](Page-Overview) shows a warning. |
+| Available | The release the newest HeliOS is tested on, if it is newer. |
+| If you upgrade / If you stay | The risks of each choice. |
+| Two tick boxes | You read the risks, and you can reach the router in person. Both are needed. |
+| **Build NixOS …** | Downloads and builds the new release. Changes nothing, and can take hours on a slow router. Needs a check for updates first. |
+| **Restart into NixOS …** | Restarts into the new release once. The old one stays the default. |
+| **Keep NixOS …** | Makes the new release the default. |
+| **Go back to …** | Restarts into the old release. So does any other restart or power cut before you select Keep. |
+
+Settings can't be applied between the build and your decision.
 
 ## Maintenance card
 
@@ -40,5 +60,6 @@ Gotcha: "Next reboot window" and the Overview banner are computed from the saved
 ## Under the hood
 
 - `pkgs/photosphere/photosphere.js`: `viewUpdates()`, `updateCard`, `maintenanceCard`, `mountUpdatesSummary` (the Overview card).
+- `releaseCard` and `releaseBanner` in `photosphere.js`; `release-upgrade`, `release-restart`, `release-boot` and `release-notice` in `helios-ctl.py`; the `helios-release` units in `modules/photosphere.nix`; `pkgs/nixos-release.json`.
 - `pkgs/helios-ctl.py`: `update`, `update-status` and the update branches of `apply-run`, `confirm` and `rollback` (`update_run`, `update_confirm`, `update_rollback`).
 - `pkgs/helios-ctl.py:1069-1170`: reboot status, `maintenance-set`, `reboot`, `reboot-window`, `reboot-check`; `modules/recovery.nix:47-93`.
