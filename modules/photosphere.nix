@@ -37,12 +37,14 @@ in
   # helios-ctl as root for the admin while signed in to Cockpit (admin-session.nix)
   helios.admin.session = { user = cfg.admin.user; command = "${helios-ctl}/bin/helios-ctl"; };
 
-  environment.systemPackages = [ helios-ctl photosphere ];
+  environment.systemPackages = [ helios-ctl ];
   systemd.tmpfiles.rules = [ "d /var/lib/helios 0750 root root -" ];
 
   # Cockpit: https://<trusted gateway>:9090 — reachable from admin networks and Tailscale only
   services.cockpit = {
     enable = true;
+    # Since NixOS 26.11 Cockpit only finds pages listed here, not in systemPackages
+    plugins = [ photosphere ];
     package = lib.mkDefault (pkgs.callPackage ../pkgs/cockpit-theme/package.nix {
       heliosIcon = ../pkgs/photosphere/helios-icon.png;
     });

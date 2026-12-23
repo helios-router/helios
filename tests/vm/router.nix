@@ -83,6 +83,14 @@ let common = import ./common.nix; in
         router.succeed("grep -q '^options.*timeout:2' /etc/resolv.conf")
         router.succeed("command -v git")
 
+    with subtest("Cockpit finds Photosphere"):
+        router.succeed("test -f /etc/cockpit/share/cockpit/photosphere/manifest.json")
+        # The bridge a sign-in starts, from the same package as Cockpit's own pages
+        shell = router.succeed("readlink -f /etc/cockpit/share/cockpit/shell").strip()
+        pages = router.succeed(f"{shell}/../../../bin/cockpit-bridge --packages")
+        print(pages)
+        assert "photosphere" in pages, "Cockpit does not list Photosphere"
+
     with subtest("watchdog: systemd uses the available hardware watchdog"):
         router.fail("systemctl is-failed --quiet systemd-modules-load.service")
         router.wait_until_succeeds("test -e /dev/watchdog0", timeout=60)
