@@ -14,6 +14,9 @@ import sys
 import tempfile
 import threading
 import unittest
+import contextlib
+import io
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -326,6 +329,353 @@ class SetupCommand(unittest.TestCase):
             self.assertTrue((root / "aethon" / "ap-one.json.pending").exists())
             self.assertTrue(ctl("forget", {})["ok"])
             self.assertFalse((root / "aethon" / "ap-one.json.pending").exists())
+
+
+class FakeAgent:
+    """Answers aethon.request() like an alpha.4 agent and records every call."""
+    STATION = "02:de:00:00:00:41"
+
+    def __init__(self):
+        self.calls = []
+        self.tx_status = {"pending": True, "phase": "staged", "remainingSeconds": 110, "watchdogRunning": True}
+        self.stations = [self.STATION]
+        self.conflicts = []
+        self.refuse = {}   # path → (status, reason)
+        self.cap = {"api": 1, "writeSupported": True, "assignmentMethods": ["ssid"],
+                    "permissions": ["inventory:read", "assignment:plan", "ssid:rename"],
+                    "grants": [{"slot": "wl0.1", "vlan": 40}, {"slot": "wl0.1", "vlan": 30}, {"slot": "wl0.1", "vlan": 70}],
+                    "managementVlan": 30, "ssidRename": ["wl0.1"], "clientDiscovery": True}
+
+    def __call__(self, config, method, path, body=None, timeout=aethon.READ_TIMEOUT):
+        self.calls.append((method, path, body))
+        if path in self.refuse:
+            raise aethon.APError(*self.refuse[path])
+        tid = "aethon-" + "a" * 32
+        replies = {
+            ("GET", "/v1/capabilities"): self.cap,
+            ("GET", "/v1/inventory"): {"api": 1, "model": "RT-AX88U",
+                                        "ssidSlots": [{"slot": "wl0.1", "interface": "wl0.1", "ssid": "RippsJail", "enabled": True}]},
+            ("GET", "/v1/clients"): {"api": 1, "complete": True,
+                                      "interfaces": [{"interface": "wl0.1", "associationAvailable": True, "apIsolate": True}],
+                                      "clients": [{"mac": m, "interface": "wl0.1"} for m in self.stations]},
+            ("GET", "/v1/assignments"): {"api": 1, "grants": self.cap.get("grants", []), "managementVlan": 30, "assignments": [],
+                                          "pending": {"pending": False}},
+            ("POST", "/v1/assignments/plan"): {"api": 1, "operations": [{}] * 7, "rollback": [{}] * 7, "associatedClients": len(self.stations),
+                                                "apIsolate": True, "conflicts": self.conflicts, "expectedDisconnect": True},
+            ("POST", "/v1/assignments/stage"): {"api": 1, "transaction": tid, "slot": (body or {}).get("slot"), "vlan": (body or {}).get("vlan"),
+                                                 "uplink": "eth0", "confirmWithinSeconds": (body or {}).get("seconds"), "deadlineUptime": 9999},
+            ("GET", f"/v1/transactions/{tid}"): self.tx_status,
+            ("POST", f"/v1/transactions/{tid}/confirm"): {"transaction": tid, "confirmed": True},
+            ("POST", f"/v1/transactions/{tid}/rollback"): {"transaction": tid, "rolledBack": True},
+            ("POST", "/v1/ssids/rename"): {"slot": (body or {}).get("slot"), "ssid": (body or {}).get("ssid"), "restartingWireless": True},
+        }
+        if (method, path) not in replies:
+            raise aethon.APError(404, "unknown")
+        if replies[(method, path)] is None:
+            raise aethon.APError(404, "unknown transaction")
+        return replies[(method, path)]
+
+    def posts(self):
+        return [p for m, p, _ in self.calls if m == "POST"]
+
+
+TID = "aethon-" + "a" * 32
+CONFIG = {"address": "10.99.0.20", "port": 9443, "pin": "0" * 64, "token": "a" * 64}
+
+
+class WriteValidation(unittest.TestCase):
+    def test_ssid_names(self):
+        for good in ("RippsJail", "a", "x" * 32, "Café ☕ guests", "é" * 16, " spaced "):
+            self.assertEqual(aethon.ssid_name(good), good)
+        for bad in ("", "x" * 33, "é" * 17, "tab\there", "new\nline", "del\x7f", "c1\x85", "\ud800", None, 7, ["x"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                aethon.ssid_name(bad)
+
+    def test_bodies_are_checked_before_sending(self):
+        with patch.object(aethon, "request", side_effect=AssertionError("sent")):
+            for slot, vlan in (("wl0.1", 0), ("wl0.1", 4095), ("wl0.1", True), ("wl0.1", "40"), ("wl0.1;reboot", 40), ("", 40), (None, 40)):
+                with self.subTest(slot=slot, vlan=vlan), self.assertRaises(ValueError):
+                    aethon.plan(CONFIG, slot, vlan)
+            for seconds in (29, 301, True, 120.0, "120"):
+                with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                    aethon.stage(CONFIG, "wl0.1", 40, seconds)
+            for tid in ("aethon-" + "A" * 32, "aethon-123", "../x", None):
+                for call in (aethon.transaction, aethon.confirm, aethon.rollback):
+                    with self.subTest(tid=tid, call=call.__name__), self.assertRaises(ValueError):
+                        call(CONFIG, tid)
+            with self.assertRaises(ValueError):
+                aethon.rename_ssid(CONFIG, "wl0.1", "x" * 33)
+        with patch.object(aethon.socket, "create_connection") as connect, self.assertRaisesRegex(ValueError, "limit"):
+            aethon.request(CONFIG, "POST", "/v1/ssids/rename", {"slot": "wl0.1", "ssid": "x" * 2000})
+        connect.assert_not_called()
+
+    def test_capabilities(self):
+        old = aethon.write_capabilities({"api": 1})
+        self.assertEqual(old, {"writeSupported": False, "managementVlan": None, "grants": [], "renameSlots": []})
+        cap = FakeAgent().cap
+        full = aethon.write_capabilities(cap)
+        # The management VLAN is never a move target, whatever the agent lists.
+        self.assertEqual(full["grants"], [{"slot": "wl0.1", "vlan": 40}, {"slot": "wl0.1", "vlan": 70}])
+        self.assertEqual(full["renameSlots"], ["wl0.1"])
+        self.assertEqual(aethon.write_capabilities(dict(cap, permissions=["inventory:read"]))["renameSlots"], [])
+        self.assertEqual(aethon.write_capabilities(dict(cap, assignmentMethods=[]))["grants"], [])
+        self.assertEqual(aethon.write_capabilities(dict(cap, writeSupported=False))["grants"], [])
+        for bad in ({"grants": [{"slot": "wl0.1", "vlan": 40, "any": 1}]}, {"grants": [{"slot": "wl0.1", "vlan": 5000}]},
+                    {"ssidRename": ["wl0 1"]}, {"managementVlan": "30"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                aethon.write_capabilities(dict(cap, **bad))
+
+    def test_slots_offer_only_granted_helios_networks(self):
+        networks = [{"name": "family", "label": "Family", "vlan": 30, "prefix": "10.30.0"},
+                    {"name": "iot", "label": "IoT", "vlan": 40, "prefix": "10.40.0"},
+                    {"name": "strict", "label": "Strict", "vlan": 50, "prefix": "10.50.0"}]
+        survey = {"managementVlan": 30, "renameSlots": ["wl0"],
+                  "grants": [{"slot": "wl0.1", "vlan": 40}, {"slot": "wl0.1", "vlan": 50}, {"slot": "wl0.1", "vlan": 70},
+                             {"slot": "wl0.2", "vlan": 40}, {"slot": "wl1.1", "vlan": 50}],
+                  "state": {"assignments": [{"slot": "wl1.1", "vlan": 50, "state": "active", "error": None}]},
+                  "inventory": {"ssidSlots": [{"slot": s, "interface": s, "ssid": s.upper(), "enabled": True}
+                                              for s in ("wl0", "wl0.1", "wl0.2", "wl1.1")]}}
+        rows = {r["slot"]: r for r in aethon.write_slots(survey, networks)}
+        self.assertEqual([c["network"] for c in rows["wl0.1"]["choices"]], ["iot"])     # 50 is taken by wl1.1
+        self.assertEqual(rows["wl0.1"]["unmatchedGrants"], [70])
+        self.assertEqual(rows["wl0"]["choices"], [])
+        self.assertTrue(rows["wl0"]["renamable"])
+        self.assertFalse(rows["wl0.1"]["renamable"])
+        self.assertEqual(rows["wl1.1"]["choices"], [])                               # moves need `aethon unassign` first
+        self.assertEqual(rows["wl1.1"]["assignment"]["network"], "strict")
+
+
+class WriteTransport(unittest.TestCase):
+    def test_posts_over_pinned_tls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert, key = Path(tmp) / "cert.pem", Path(tmp) / "key.pem"
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=simulated-ap",
+                            "-days", "1", "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+            seen = []
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def reply(self, status, data):
+                    body = json.dumps(data).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_GET(self):
+                    seen.append(("GET", self.path, None, None))
+                    self.reply(404, {"error": "no such transaction"})
+
+                def do_POST(self):
+                    length = self.headers.get("Content-Length")
+                    body = json.loads(self.rfile.read(int(length)))
+                    seen.append(("POST", self.path, self.headers.get("Content-Type"), body))
+                    if self.path == "/v1/ssids/rename":
+                        self.reply(200, {**body, "restartingWireless": True})
+                    else:
+                        self.reply(403, {"error": "wl0.1 to VLAN 50 is not granted\n\x1b[31m"})
+            try:
+                server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            except PermissionError:
+                self.skipTest("sandbox blocks socket creation")
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(cert, key)
+            server.socket = ctx.wrap_socket(server.socket, server_side=True)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+            config = {"address": "127.0.0.1", "port": server.server_address[1], "pin": pin, "token": "a" * 64}
+            self.assertEqual(aethon.rename_ssid(config, "wl0.1", "Café"), {"slot": "wl0.1", "ssid": "Café", "restartingWireless": True})
+            with self.assertRaises(aethon.APError) as refused:
+                aethon.plan(config, "wl0.1", 50)
+            self.assertEqual(refused.exception.status, 403)
+            self.assertEqual(refused.exception.reason, "wl0.1 to VLAN 50 is not granted[31m")   # control characters dropped
+            self.assertIsNone(aethon.transaction(config, TID))                                    # 404: rolled back
+            self.assertEqual(seen[0], ("POST", "/v1/ssids/rename", "application/json", {"slot": "wl0.1", "ssid": "Café"}))
+            self.assertEqual(seen[1][3], {"slot": "wl0.1", "vlan": 40 + 10})
+
+
+class AssignmentDecisions(unittest.TestCase):
+    STAGED = 1_000_000
+    CHANGE = {"transaction": TID, "slot": "wl0.1", "interface": "wl0.1", "vlan": 40, "network": "iot", "label": "IoT",
+              "prefix": "10.40.0", "stagedAt": STAGED, "deadline": STAGED + 120}
+
+    def lease(self, ip="10.40.0.57", mac=FakeAgent.STATION, since=STAGED + 8):
+        return {"ip": ip, "mac": mac, "since": since, "expires": since + 3600}
+
+    def evidence(self, leases, stations=(FakeAgent.STATION,), available=True):
+        clients = {"interfaces": [{"interface": "wl0.1", "associationAvailable": available}],
+                   "clients": [{"mac": m, "interface": "wl0.1"} for m in stations]}
+        return aethon.verification(clients, "wl0.1", leases, "10.40.0", self.STAGED)
+
+    def test_verification_needs_a_fresh_lease_on_the_target_subnet(self):
+        self.assertEqual(self.evidence([self.lease()])["verified"], [{"mac": FakeAgent.STATION, "ip": "10.40.0.57"}])
+        for lease in (self.lease(since=self.STAGED - 600),             # from before the move
+                      self.lease(ip="10.30.0.57"),                     # still on the main LAN
+                      self.lease(mac="02:de:00:00:00:42"),             # not a station on this slot
+                      {**self.lease(), "since": None}):
+            with self.subTest(lease=lease):
+                self.assertEqual(self.evidence([lease])["verified"], [])
+        self.assertEqual(self.evidence([self.lease()], available=False)["available"], False)
+
+    def test_decision(self):
+        verified, waiting = self.evidence([self.lease()]), self.evidence([])
+        empty, unknown = self.evidence([], stations=()), self.evidence([], stations=(), available=False)
+        self.assertEqual(aethon.decision(verified, 60), "confirm")
+        self.assertEqual(aethon.decision(verified, 0), "confirm")
+        self.assertEqual(aethon.decision(waiting, 60), "wait")
+        self.assertEqual(aethon.decision(waiting, 60, accept_no_clients=True), "wait")   # stations but no lease: never accept
+        self.assertEqual(aethon.decision(waiting, aethon.VERIFY_MARGIN), "rollback")
+        self.assertEqual(aethon.decision(empty, 60), "ask")
+        self.assertEqual(aethon.decision(empty, 60, accept_no_clients=True), "confirm")
+        self.assertEqual(aethon.decision(empty, 3, accept_no_clients=True), "rollback")
+        self.assertEqual(aethon.decision(unknown, 60, accept_no_clients=True), "wait")  # can't tell there are none
+
+    def advance(self, agent, leases, now, accept=False):
+        with patch.object(aethon, "request", agent):
+            return aethon.advance(CONFIG, self.CHANGE, leases, now, accept)
+
+    def test_advance_confirms_on_evidence(self):
+        agent = FakeAgent()
+        result = self.advance(agent, [self.lease()], self.STAGED + 10)
+        self.assertEqual(result["outcome"], "confirmed")
+        self.assertEqual(agent.posts(), [f"/v1/transactions/{TID}/confirm"])
+
+    def test_advance_waits_then_rolls_back(self):
+        agent = FakeAgent()
+        self.assertEqual(self.advance(agent, [], self.STAGED + 10)["outcome"], "waiting")
+        self.assertEqual(agent.posts(), [])
+        # The AP's own clock is authoritative when it is earlier than ours.
+        agent.tx_status = dict(agent.tx_status, remainingSeconds=4)
+        result = self.advance(agent, [], self.STAGED + 10)
+        self.assertEqual((result["outcome"], result["reason"]), ("rolled-back", "unverified"))
+        self.assertEqual(agent.posts(), [f"/v1/transactions/{TID}/rollback"])
+
+    def test_advance_asks_when_nobody_is_connected(self):
+        agent = FakeAgent()
+        agent.stations = []
+        self.assertEqual(self.advance(agent, [], self.STAGED + 10)["outcome"], "needs-acceptance")
+        self.assertEqual(agent.posts(), [])
+        self.assertEqual(self.advance(agent, [], self.STAGED + 10, accept=True)["outcome"], "confirmed")
+
+    def test_advance_after_watchdog_or_failed_confirm(self):
+        agent = FakeAgent()
+        agent.tx_status = None
+        self.assertEqual(self.advance(agent, [self.lease()], self.STAGED + 10),
+                         {"outcome": "rolled-back", "reason": "expired"})
+        self.assertEqual(agent.posts(), [])
+        agent = FakeAgent()
+        agent.refuse[f"/v1/transactions/{TID}/confirm"] = (409, "staged topology changed")
+        result = self.advance(agent, [self.lease()], self.STAGED + 10)
+        self.assertEqual((result["outcome"], result["reason"]), ("rolled-back", "confirm-failed"))
+        self.assertEqual(agent.posts(), [f"/v1/transactions/{TID}/confirm", f"/v1/transactions/{TID}/rollback"])
+        agent = FakeAgent()
+        agent.tx_status = {"pending": False, "phase": "confirmed"}
+        self.assertEqual(self.advance(agent, [], self.STAGED + 10)["outcome"], "confirmed")
+        self.assertEqual(agent.posts(), [])
+
+    def test_begin_refuses_conflicts(self):
+        agent = FakeAgent()
+        agent.conflicts = ["YazFi manages wl0.1"]
+        with patch.object(aethon, "request", agent), self.assertRaisesRegex(ValueError, "YazFi"):
+            aethon.begin(CONFIG, "wl0.1", 40, 120)
+        self.assertEqual(agent.posts(), ["/v1/assignments/plan"])
+
+
+class ControllerWrites(unittest.TestCase):
+    """helios-ctl aethon plan|stage|check|confirm|rollback|rename against a fake agent and lease file."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        networks = [{"name": "mgmt", "label": "Mgmt", "vlan": 99, "prefix": "10.99.0"},
+                    {"name": "family", "label": "Family", "vlan": 30, "prefix": "10.30.0"},
+                    {"name": "iot", "label": "IoT", "vlan": 40, "prefix": "10.40.0"},
+                    {"name": "strict", "label": "Strict", "vlan": 50, "prefix": "10.50.0"}]
+        (root / "config.json").write_text(json.dumps({"configDir": tmp.name, "networks": networks}))
+        (root / "state.json").write_text(json.dumps({"networks": networks, "hardware": [{"id": "ap-one", "kind": "ap", "label": "AP"}]}))
+        with patch.dict(os.environ, HELIOS_CONFIG=str(root / "config.json"), HELIOS_DATA_DIR=tmp.name):
+            spec = importlib.util.spec_from_file_location("helios_ctl_aethon_writes", ROOT / "pkgs/helios-ctl.py")
+            self.ctl = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.ctl)
+        aethon.private_write(str(root / "aethon" / "ap-one.json"), CONFIG)
+        self.root, self.agent, self.leases = root, FakeAgent(), []
+        for patcher in (patch.object(aethon, "request", self.agent),
+                        patch.object(self.ctl, "parse_leases", lambda: self.leases),
+                        patch.object(self.ctl.syslog, "syslog", lambda *a: None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_ctl(self, action, data=None):
+        output = io.StringIO()
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(data if data is not None else {}))), \
+                contextlib.redirect_stdout(output):
+            try:
+                self.ctl.cmd_aethon(SimpleNamespace(action=action, id="ap-one"))
+            except SystemExit:
+                pass
+        return json.loads(output.getvalue())
+
+    def test_plan_stage_verify_confirm(self):
+        refused = self.run_ctl("plan", {"slot": "wl0.1", "network": "strict"})
+        self.assertIn("aethon grant /jffs/aethon wl0.1 50", refused["error"])
+        self.assertIn("applied networks", self.run_ctl("plan", {"slot": "wl0.1", "network": "guest"})["error"])
+        self.assertEqual(self.agent.posts(), [])
+        planned = self.run_ctl("plan", {"slot": "wl0.1", "network": "iot"})
+        self.assertEqual((planned["plan"]["vlan"], planned["label"]), (40, "IoT"))
+        staged = self.run_ctl("stage", {"slot": "wl0.1", "network": "iot", "seconds": 120})
+        self.assertTrue(staged["ok"], staged)
+        self.assertEqual(staged["change"]["transaction"], TID)
+        self.assertEqual(self.agent.calls[-1], ("POST", "/v1/assignments/stage", {"slot": "wl0.1", "vlan": 40, "seconds": 120}))
+        self.assertIn("already waiting", self.run_ctl("stage", {"slot": "wl0.1", "network": "iot", "seconds": 120})["error"])
+        status = self.ctl.aethon_status(self.ctl.load_state(), {"id": "ap-one", "kind": "ap", "label": "AP"})
+        self.assertEqual(status["change"]["label"], "IoT")
+        self.assertNotIn("token", json.dumps(status))
+        # A lease on IoT from before the move proves nothing; a fresh one does.
+        self.leases = [{"ip": "10.40.0.57", "mac": FakeAgent.STATION, "since": self.ctl.now() - 3600}]
+        self.assertEqual(self.run_ctl("check")["result"]["outcome"], "waiting")
+        self.leases = [{"ip": "10.40.0.57", "mac": FakeAgent.STATION, "since": self.ctl.now()}]
+        self.assertEqual(self.run_ctl("check")["result"]["outcome"], "confirmed")
+        self.assertIn(f"/v1/transactions/{TID}/confirm", self.agent.posts())
+        self.assertFalse((self.root / "aethon" / "ap-one.json.change").exists())
+        self.assertIn("No change is waiting", self.run_ctl("check")["error"])
+        # The survey refreshed after the change drives Hardware's rows.
+        status = self.ctl.aethon_status(self.ctl.load_state(), {"id": "ap-one", "kind": "ap", "label": "AP"})
+        self.assertTrue(status["writeSupported"])
+        self.assertNotIn("change", status)
+        [row] = status["slots"]
+        self.assertEqual(([c["network"] for c in row["choices"]], row["unmatchedGrants"], row["renamable"]), (["iot"], [70], True))
+
+    def test_operator_acceptance_and_rollback(self):
+        self.agent.stations = []
+        self.run_ctl("stage", {"slot": "wl0.1", "network": "iot", "seconds": 60})
+        self.assertEqual(self.run_ctl("check")["result"]["outcome"], "needs-acceptance")
+        self.assertIn("expected", self.run_ctl("confirm", {"acceptNoClients": True, "force": True})["error"])
+        self.assertEqual(self.run_ctl("rollback")["result"]["outcome"], "rolled-back")
+        self.assertEqual(self.agent.posts()[-1], f"/v1/transactions/{TID}/rollback")
+        self.agent.refuse["/v1/assignments/stage"] = (429, "cooldown")
+        self.assertIn("one change a minute", self.run_ctl("stage", {"slot": "wl0.1", "network": "iot", "seconds": 60})["error"])
+        self.agent.refuse.clear()
+        self.run_ctl("stage", {"slot": "wl0.1", "network": "iot", "seconds": 60})
+        self.assertEqual(self.run_ctl("confirm", {"acceptNoClients": True})["result"]["outcome"], "confirmed")
+
+    def test_rename(self):
+        self.assertIn("1 to 32 bytes", self.run_ctl("rename", {"slot": "wl0.1", "ssid": "x" * 33})["error"])
+        self.assertIn("--ssid-name wl0", self.run_ctl("rename", {"slot": "wl0", "ssid": "Home"})["error"])
+        self.assertEqual(self.agent.posts(), [])
+        renamed = self.run_ctl("rename", {"slot": "wl0.1", "ssid": "RippsJail 2"})
+        self.assertEqual(renamed["rename"], {"slot": "wl0.1", "ssid": "RippsJail 2", "restartingWireless": True})
+        self.assertEqual(self.agent.calls[-1], ("POST", "/v1/ssids/rename", {"slot": "wl0.1", "ssid": "RippsJail 2"}))
+
+    def test_read_only_agent(self):
+        self.agent.cap = {"api": 1}
+        self.assertIn("doesn't accept changes", self.run_ctl("plan", {"slot": "wl0.1", "network": "iot"})["error"])
+        self.assertIn("isn't allowed", self.run_ctl("rename", {"slot": "wl0.1", "ssid": "x"})["error"])
+        self.assertEqual(self.agent.posts(), [])
 
 
 class Enrollment(unittest.TestCase):

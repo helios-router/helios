@@ -10,23 +10,36 @@ from test_aethon import ROOT, aethon, radius
 
 
 class ControllerInvariants(unittest.TestCase):
-    def test_write_capability_never_enables_mutation(self):
-        for advertised in (True, False):
-            with patch.object(aethon, "get", side_effect=[
-                {"api": 1, "writeSupported": advertised,
-                 "assignmentMethods": ["ssid", "station", "port", "shell"]},
-                {"api": 1},
-            ]) as request:
+    def test_survey_never_writes(self):
+        # A survey only reads, whatever the agent advertises; writes need explicit calls.
+        for advertised in (True, False, None):
+            cap = {"api": 1, "assignmentMethods": ["ssid", "station", "port", "shell"],
+                   "grants": [{"slot": "wl0.1", "vlan": 40}, {"slot": "wl0.1", "vlan": 30}], "managementVlan": 30}
+            if advertised is not None:
+                cap["writeSupported"] = advertised
+            replies = [cap, {"api": 1}] + ([{"api": 1, "assignments": [], "pending": {"pending": False}}] if advertised else [])
+            with patch.object(aethon, "get", side_effect=replies) as request, \
+                    patch.object(aethon, "request", side_effect=AssertionError("survey sent a raw request")):
                 answer = aethon.survey({})
-                self.assertFalse(answer["writeSupported"])
-                self.assertEqual(answer["advertisedWriteSupported"], advertised)
+                self.assertEqual(answer["writeSupported"], advertised is True)
+                # The management VLAN is never offered, even if a grant names it.
+                self.assertEqual(answer["grants"], [{"slot": "wl0.1", "vlan": 40}] if advertised else [])
                 self.assertNotIn("shell", answer["advertisedMethods"])
                 self.assertEqual([c.args[1] for c in request.call_args_list],
-                                 ["capabilities", "inventory"])
+                                 ["capabilities", "inventory"] + (["assignments"] if advertised else []))
+        for value in ("true", 1, [True]):
+            with self.assertRaises(ValueError):
+                aethon.write_capabilities({"writeSupported": value})
         for endpoint in ("shell", "assignments/stage", "transactions/confirm", "../inventory"):
             with patch.object(aethon.socket, "create_connection") as connect:
                 with self.assertRaises(ValueError):
                     aethon.get({}, endpoint)
+                connect.assert_not_called()
+        for method, path in (("PUT", "/v1/assignments/plan"), ("POST", "/v1/../shell"), ("GET", "/v1/transactions/aethon-xyz"),
+                             ("POST", "/v1/transactions/aethon-" + "0" * 32 + "/confirm/../x")):
+            with patch.object(aethon.socket, "create_connection") as connect:
+                with self.assertRaises(ValueError):
+                    aethon.request({}, method, path)
                 connect.assert_not_called()
 
     def test_pairing_invalid_inputs(self):

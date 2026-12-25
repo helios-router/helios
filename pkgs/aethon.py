@@ -1,4 +1,4 @@
-"""Pinned, read-only Aethon v1 controller transport and private pairing storage."""
+"""Pinned Aethon v1 controller transport, owner-granted writes and private pairing storage."""
 import hashlib
 import hmac
 import http.client
@@ -9,6 +9,7 @@ import re
 import socket
 import ssl
 import tempfile
+import unicodedata
 
 MAX_RESPONSE = 128 * 1024
 
@@ -85,37 +86,82 @@ def setup_command(request, verifier, controller):
     return f"sh -c '{script}'"
 
 
-def get(config, endpoint):
-    if endpoint not in ("capabilities", "inventory", "clients"):
-        raise ValueError("only read-only v1 endpoints are implemented")
+READ_ENDPOINTS = ("capabilities", "inventory", "clients", "assignments")
+READ_TIMEOUT = 4
+# Stage and rename take the BSS down and restart it on the AP; Aethon asks for >= 30 s.
+WRITE_TIMEOUT = 35
+MAX_REQUEST = 1024
+TRANSACTION_RE = re.compile(r"aethon-[0-9a-f]{32}")
+
+
+class APError(ValueError):
+    """The agent answered with an HTTP error and, usually, its own reason."""
+
+    def __init__(self, status, reason=""):
+        self.status, self.reason = status, reason
+        super().__init__(f"AP returned HTTP {status}" + (f": {reason}" if reason else ""))
+
+
+def _reason(body):
+    """The agent's {"error": "..."} text, reduced to one short printable line."""
+    try:
+        text = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(text, str):
+        return ""
+    return "".join(c for c in text if c.isprintable())[:200]
+
+
+def request(config, method, path, body=None, timeout=READ_TIMEOUT):
+    """One pinned request. Callers pass fixed paths; bodies are compact JSON."""
+    if method not in ("GET", "POST") or not re.fullmatch(r"/v1/[a-z/]+(?:/aethon-[0-9a-f]{32}(?:/[a-z]+)?)?", path) or ".." in path:
+        raise ValueError("invalid Aethon request")
+    payload = None
+    if method == "POST":
+        payload = json.dumps({} if body is None else body, separators=(",", ":"), ensure_ascii=False).encode()
+        if len(payload) > MAX_REQUEST:
+            raise ValueError("request body exceeds Aethon's limit")
     # Exact leaf pin, independently obtained by the owner. No CA fallback,
     # hostname lookup, proxy, redirect or token transmission before verification.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    with socket.create_connection((config["address"], config["port"]), timeout=4) as raw:
+    with socket.create_connection((config["address"], config["port"]), timeout=READ_TIMEOUT) as raw:
         with context.wrap_socket(raw, server_hostname=config["address"]) as tls:
             pin = hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
             if not hmac.compare_digest(pin, config["pin"]):
                 raise ValueError("AP certificate pin mismatch")
-            conn = http.client.HTTPConnection(config["address"], config["port"], timeout=4)
+            tls.settimeout(timeout)
+            conn = http.client.HTTPConnection(config["address"], config["port"], timeout=timeout)
             conn.sock = tls
             try:
-                conn.request("GET", "/v1/" + endpoint, headers={"Authorization": "Bearer " + config["token"],
-                             "Accept": "application/json", "Connection": "close"})
+                headers = {"Authorization": "Bearer " + config["token"], "Accept": "application/json", "Connection": "close"}
+                if payload is not None:
+                    headers.update({"Content-Type": "application/json", "Content-Length": str(len(payload))})
+                conn.request(method, path, body=payload, headers=headers)
                 response = conn.getresponse()
-                if response.status != 200:
-                    raise ValueError(f"AP returned HTTP {response.status}")
-                body = response.read(MAX_RESPONSE + 1)
-                if len(body) > MAX_RESPONSE:
+                data = response.read(MAX_RESPONSE + 1)
+                if len(data) > MAX_RESPONSE:
                     raise ValueError("AP response exceeds limit")
-                result = json.loads(body, object_pairs_hook=unique_object)
-                if not isinstance(result, dict) or type(result.get("api")) is not int or result["api"] != 1:
+                if response.status != 200:
+                    raise APError(response.status, _reason(data))
+                result = json.loads(data, object_pairs_hook=unique_object)
+                if not isinstance(result, dict):
                     raise ValueError("invalid Aethon API response")
                 return result
             finally:
                 conn.close()
+
+
+def get(config, endpoint):
+    if endpoint not in READ_ENDPOINTS:
+        raise ValueError("only read-only v1 endpoints are implemented")
+    result = request(config, "GET", "/v1/" + endpoint)
+    if type(result.get("api")) is not int or result["api"] != 1:
+        raise ValueError("invalid Aethon API response")
+    return result
 
 
 def records(value, key, limit, required=True):
@@ -194,8 +240,7 @@ def survey(config):
     methods = cap.get("assignmentMethods", [])
     if not isinstance(methods, list) or any(not isinstance(x, str) for x in methods):
         raise ValueError("invalid assignment capabilities")
-    if "writeSupported" in cap and type(cap["writeSupported"]) is not bool:
-        raise ValueError("invalid write capability")
+    write = write_capabilities(cap)
     discovery = optional_bool(cap.get("clientDiscovery"))
     inventory = get(config, "inventory")
     wireless = inventory.get("wirelessClients")
@@ -213,8 +258,10 @@ def survey(config):
     slots = inventory.get("ssidSlots", [])
     if not isinstance(slots, list) or len(slots) > 64 or any(not isinstance(x, dict) for x in slots):
         raise ValueError("invalid SSID inventory")
+    # Grants and pending changes as the AP itself records them; read-only agents have none.
+    state = assignments_observation(get(config, "assignments")) if write["writeSupported"] else None
     return {
-        "status": "read-only", "writeSupported": False,
+        "status": "writable" if write["writeSupported"] else "read-only", **write, "state": state,
         "advertisedWriteSupported": cap.get("writeSupported", False),
         "clientDiscovery": bool(discovery),
         "advertisedMethods": [x for x in methods if x in ("ssid", "station", "port")],
@@ -225,6 +272,303 @@ def survey(config):
                                      "enabled": x.get("enabled") if type(x.get("enabled")) is bool else None}
                                     for x in slots]},
     }
+
+
+# ------------------------------------------------------------ owner-granted writes
+# Contract: Aethon docs/management-api.md "Guest SSID assignments (alpha)". The
+# owner grants exact slot→VLAN pairs and renamable slots on the AP; HTTP can
+# never widen them, use the management VLAN or return a guest to the main LAN.
+SECONDS_MIN, SECONDS_MAX, SECONDS_DEFAULT = 30, 300, 120
+VERIFY_MARGIN = 5   # seconds left at which an unverified change is rolled back
+LEASE_SKEW = 5      # a lease must have been granted or renewed after the stage
+
+
+def vlan_id(value):
+    if type(value) is not int or not 1 <= value <= 4094:
+        raise ValueError("invalid VLAN")
+    return value
+
+
+def slot_name(value):
+    try:
+        return interface_name(value)
+    except ValueError:
+        raise ValueError("invalid SSID slot") from None
+
+
+def transaction_id(value):
+    if not isinstance(value, str) or not TRANSACTION_RE.fullmatch(value):
+        raise ValueError("invalid transaction ID")
+    return value
+
+
+def ssid_name(value):
+    """What Aethon accepts for an SSID: 1–32 bytes of UTF-8, no control characters."""
+    if not isinstance(value, str):
+        raise ValueError("the Wi-Fi name must be text")
+    try:
+        size = len(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError("the Wi-Fi name is not valid UTF-8") from None
+    if not 1 <= size <= 32:
+        raise ValueError("the Wi-Fi name must be 1 to 32 bytes")
+    if any(unicodedata.category(c) == "Cc" for c in value):
+        raise ValueError("the Wi-Fi name can't contain control characters")
+    return value
+
+
+def _strings(value, limit, check):
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > limit:
+        raise ValueError("invalid capability list")
+    return [check(x) for x in value]
+
+
+def _grants(value):
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > 64:
+        raise ValueError("invalid grants")
+    result = []
+    for g in value:
+        if not isinstance(g, dict) or set(g) - {"slot", "vlan"}:
+            raise ValueError("invalid grant")
+        pair = {"slot": slot_name(g.get("slot")), "vlan": vlan_id(g.get("vlan"))}
+        if pair not in result:
+            result.append(pair)
+    return result
+
+
+def write_capabilities(cap):
+    """What an agent lets HeliOS change. Fields older agents lack mean read-only."""
+    if "writeSupported" in cap and type(cap["writeSupported"]) is not bool:
+        raise ValueError("invalid write capability")
+    supported = cap.get("writeSupported") is True
+    methods = _strings(cap.get("assignmentMethods"), 16, lambda x: x if isinstance(x, str) else None)
+    permissions = _strings(cap.get("permissions"), 64, lambda x: x if isinstance(x, str) else None)
+    management = cap.get("managementVlan")
+    management = vlan_id(management) if management is not None else None
+    grants = [g for g in _grants(cap.get("grants")) if g["vlan"] != management]
+    rename = _strings(cap.get("ssidRename"), 64, slot_name)
+    return {
+        "writeSupported": supported,
+        "managementVlan": management if supported else None,
+        # Assignments need the AP's own protected VLAN to compare against.
+        "grants": grants if supported and "ssid" in methods and management is not None else [],
+        "renameSlots": sorted(set(rename)) if supported and "ssid:rename" in permissions else [],
+    }
+
+
+def assignments_observation(value):
+    """GET /v1/assignments, reduced to validated fields."""
+    if not isinstance(value, dict):
+        raise ValueError("invalid assignments")
+    management = value.get("managementVlan")
+    rows = []
+    for a in records(value, "assignments", 64, False):
+        state = a.get("state")
+        if state not in ("active", "drift", "error"):
+            raise ValueError("invalid assignment state")
+        error = a.get("error")
+        rows.append({"slot": slot_name(a.get("slot")), "vlan": vlan_id(a.get("vlan")), "state": state,
+                     "error": "".join(c for c in error if c.isprintable())[:200] if isinstance(error, str) else None})
+    pending = value.get("pending") or {"pending": False}
+    if not isinstance(pending, dict) or type(pending.get("pending")) is not bool:
+        raise ValueError("invalid pending change")
+    marker = pending.get("marker")
+    remaining = pending.get("remainingSeconds")
+    return {"grants": _grants(value.get("grants")),
+            "managementVlan": vlan_id(management) if management is not None else None,
+            "assignments": rows,
+            "pending": {"pending": pending["pending"],
+                        "transaction": marker if isinstance(marker, str) and TRANSACTION_RE.fullmatch(marker) else None,
+                        "phase": pending["phase"][:64] if isinstance(pending.get("phase"), str) else None,
+                        "remainingSeconds": remaining if type(remaining) is int and remaining >= 0 else None}}
+
+
+def plan(config, slot, vlan):
+    """Preview a guest move. Nothing changes on the AP."""
+    body = {"slot": slot_name(slot), "vlan": vlan_id(vlan)}
+    result = request(config, "POST", "/v1/assignments/plan", body, WRITE_TIMEOUT)
+    conflicts = result.get("conflicts", [])
+    clients = result.get("associatedClients")
+    if (not isinstance(conflicts, list) or any(not isinstance(c, str) for c in conflicts)
+            or (clients is not None and (type(clients) is not int or clients < 0))):
+        raise ValueError("invalid plan from the AP")
+    operations = result.get("operations", [])
+    rollback_ops = result.get("rollback", [])
+    if not isinstance(operations, list) or not isinstance(rollback_ops, list):
+        raise ValueError("invalid plan from the AP")
+    return {"slot": body["slot"], "vlan": body["vlan"], "operations": len(operations), "rollbackOperations": len(rollback_ops),
+            "associatedClients": clients, "apIsolate": optional_bool(result.get("apIsolate")),
+            "conflicts": ["".join(c for c in x if c.isprintable())[:200] for x in conflicts[:16]],
+            "expectedDisconnect": result.get("expectedDisconnect") is not False}
+
+
+def stage(config, slot, vlan, seconds):
+    if type(seconds) is not int or not SECONDS_MIN <= seconds <= SECONDS_MAX:
+        raise ValueError(f"the confirm window must be {SECONDS_MIN} to {SECONDS_MAX} seconds")
+    body = {"slot": slot_name(slot), "vlan": vlan_id(vlan), "seconds": seconds}
+    result = request(config, "POST", "/v1/assignments/stage", body, WRITE_TIMEOUT)
+    window = result.get("confirmWithinSeconds")
+    if result.get("slot") != body["slot"] or result.get("vlan") != body["vlan"] or type(window) is not int or not 0 < window <= SECONDS_MAX:
+        raise ValueError("the AP staged something other than what was asked")
+    return {"transaction": transaction_id(result.get("transaction")), "slot": body["slot"], "vlan": body["vlan"],
+            "uplink": interface_name(result["uplink"]) if result.get("uplink") is not None else None,
+            "confirmWithinSeconds": window}
+
+
+def transaction(config, tid):
+    """The AP's view of a staged change; None once it was rolled back (or never existed)."""
+    try:
+        result = request(config, "GET", f"/v1/transactions/{transaction_id(tid)}")
+    except APError as e:
+        if e.status == 404:
+            return None
+        raise
+    if type(result.get("pending")) is not bool:
+        raise ValueError("invalid transaction status")
+    remaining = result.get("remainingSeconds")
+    return {"pending": result["pending"], "phase": result["phase"][:64] if isinstance(result.get("phase"), str) else None,
+            "remainingSeconds": remaining if type(remaining) is int and remaining >= 0 else None,
+            "watchdogRunning": optional_bool(result.get("watchdogRunning"))}
+
+
+def confirm(config, tid):
+    result = request(config, "POST", f"/v1/transactions/{transaction_id(tid)}/confirm", {}, WRITE_TIMEOUT)
+    if result.get("confirmed") is not True:
+        raise ValueError("the AP did not confirm the change")
+    return True
+
+
+def rollback(config, tid):
+    """Restore the slot now. An unknown transaction was already rolled back by the watchdog."""
+    try:
+        result = request(config, "POST", f"/v1/transactions/{transaction_id(tid)}/rollback", {}, WRITE_TIMEOUT)
+    except APError as e:
+        if e.status == 404:
+            return True
+        raise
+    if result.get("rolledBack") is not True:
+        raise ValueError("the AP did not roll the change back")
+    return True
+
+
+def rename_ssid(config, slot, ssid):
+    """Rename an owner-allowed slot. Every radio on the AP restarts."""
+    body = {"slot": slot_name(slot), "ssid": ssid_name(ssid)}
+    result = request(config, "POST", "/v1/ssids/rename", body, WRITE_TIMEOUT)
+    if result.get("slot") != body["slot"] or result.get("ssid") != body["ssid"]:
+        raise ValueError("the AP renamed something other than what was asked")
+    return {**body, "restartingWireless": result.get("restartingWireless") is not False}
+
+
+def network_choices(slot, grants, networks, management):
+    """HeliOS networks a slot may move to: granted on the AP, and a network HeliOS serves."""
+    by_vlan = {n["vlan"]: n for n in networks if type(n.get("vlan")) is int and n.get("prefix")}
+    granted = [g["vlan"] for g in grants if g["slot"] == slot and g["vlan"] != management]
+    return ([{"network": by_vlan[v]["name"], "label": by_vlan[v].get("label") or by_vlan[v]["name"], "vlan": v}
+             for v in granted if v in by_vlan],
+            [v for v in granted if v not in by_vlan])
+
+
+def write_slots(survey, networks):
+    """Per SSID slot: its assignment on the AP, where it may move and whether it may be renamed."""
+    state = survey.get("state") or {}
+    management = survey.get("managementVlan")
+    grants = survey.get("grants") or []
+    assigned = {a["slot"]: a for a in state.get("assignments") or []}
+    used = {a["vlan"] for a in assigned.values()}
+    by_vlan = {n["vlan"]: n for n in networks if type(n.get("vlan")) is int}
+    rows = []
+    for slot in (survey.get("inventory") or {}).get("ssidSlots") or []:
+        name = slot.get("slot")
+        if not name:
+            continue
+        current = assigned.get(name)
+        choices, unmatched = network_choices(name, grants, networks, management)
+        rows.append({
+            "slot": name, "interface": slot.get("interface"), "ssid": slot.get("ssid"), "enabled": slot.get("enabled"),
+            "assignment": None if current is None else {
+                **current, "network": (by_vlan.get(current["vlan"]) or {}).get("name"),
+                "label": (by_vlan.get(current["vlan"]) or {}).get("label")},
+            # One slot per VLAN, and an assigned slot moves only after `aethon unassign` on the AP.
+            "choices": [] if current else [c for c in choices if c["vlan"] not in used],
+            "unmatchedGrants": unmatched,
+            "renamable": name in (survey.get("renameSlots") or []),
+        })
+    return rows
+
+
+def verification(clients, interface, leases, prefix, staged_at):
+    """Evidence the staged slot forwards onto the target network: a station on that
+    slot got or renewed a HeliOS DHCP lease on the target subnet after the stage."""
+    entry = next((i for i in clients["interfaces"] if i["interface"] == interface), None)
+    available = bool(entry and entry["associationAvailable"])
+    stations = sorted({c["mac"] for c in clients["clients"] if c["interface"] == interface})
+    subnet = ipaddress.IPv4Network(prefix + ".0/24")
+    verified = []
+    for lease in leases:
+        try:
+            address = ipaddress.IPv4Address(lease.get("ip"))
+        except ValueError:
+            continue
+        since = lease.get("since")
+        if (lease.get("mac") in stations and address in subnet and type(since) is int
+                and since >= staged_at - LEASE_SKEW):
+            verified.append({"mac": lease["mac"], "ip": str(address)})
+    return {"available": available, "stations": len(stations), "verified": verified}
+
+
+def decision(evidence, remaining, accept_no_clients=False):
+    """confirm, rollback, wait, or ask the operator (no stations to verify with)."""
+    if evidence["verified"]:
+        return "confirm"
+    if remaining <= VERIFY_MARGIN:
+        return "rollback"
+    if evidence["available"] and not evidence["stations"]:
+        return "confirm" if accept_no_clients else "ask"
+    return "wait"
+
+
+def begin(config, slot, vlan, seconds):
+    """Plan, refuse on conflicts, then stage. The AP's watchdog owns the deadline from here."""
+    preview = plan(config, slot, vlan)
+    if preview["conflicts"]:
+        raise ValueError("The AP won't make this change: " + "; ".join(preview["conflicts"]))
+    return preview, stage(config, slot, vlan, seconds)
+
+
+def advance(config, change, leases, now, accept_no_clients=False):
+    """One verification step for a staged change: confirm it, roll it back, or keep waiting.
+
+    `change` is the controller's record: transaction, interface, prefix, stagedAt, deadline.
+    """
+    tid = change["transaction"]
+    status = transaction(config, tid)
+    if status is None:
+        return {"outcome": "rolled-back", "reason": "expired"}
+    if not status["pending"]:
+        return {"outcome": "confirmed"}
+    remaining = change["deadline"] - now
+    if status["remainingSeconds"] is not None:
+        remaining = min(remaining, status["remainingSeconds"])
+    remaining = max(0, remaining)
+    evidence = verification(clients_observation(get(config, "clients")), change["interface"], leases,
+                            change["prefix"], change["stagedAt"])
+    step = decision(evidence, remaining, accept_no_clients)
+    if step == "confirm":
+        try:
+            confirm(config, tid)
+        except ValueError as e:
+            rollback(config, tid)
+            return {"outcome": "rolled-back", "reason": "confirm-failed", "detail": str(e), "evidence": evidence}
+        return {"outcome": "confirmed", "evidence": evidence}
+    if step == "rollback":
+        rollback(config, tid)
+        return {"outcome": "rolled-back", "reason": "unverified", "evidence": evidence}
+    return {"outcome": "needs-acceptance" if step == "ask" else "waiting", "remainingSeconds": remaining, "evidence": evidence}
 
 
 def private_write(path, obj):

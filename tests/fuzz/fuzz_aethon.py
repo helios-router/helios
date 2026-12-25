@@ -70,6 +70,26 @@ def TestOneInput(data):
         pass
 
     if isinstance(obj, dict):
+        try:
+            write = aethon.write_capabilities(obj)
+            assert all(g["vlan"] != write["managementVlan"] for g in write["grants"])
+            assert write["writeSupported"] or not (write["grants"] or write["renameSlots"])
+        except (ValueError, TypeError):
+            # Expected for fuzzed invalid inputs.
+            pass
+        try:
+            state = aethon.assignments_observation(obj)
+            assert all(a["state"] in ("active", "drift", "error") for a in state["assignments"])
+        except (ValueError, TypeError):
+            # Expected for fuzzed invalid inputs.
+            pass
+        try:
+            assert 1 <= len(aethon.ssid_name(obj.get("ssid")).encode()) <= 32
+        except (ValueError, TypeError):
+            # Expected for fuzzed invalid inputs.
+            pass
+
+    if isinstance(obj, dict):
         networks = obj.get("networks")
         devices = obj.get("devices")
         grants = obj.get("grants")

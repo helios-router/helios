@@ -559,8 +559,32 @@ async function checkAethon(page) {
   await card.getByRole("button", {name: "Survey", exact: true}).click();
   const dialog = page.getByRole("dialog", {name: "Demo Aethon — Aethon inventory"});
   await dialog.getByText("Topology matches (not dataplane verified)").waitFor();
-  await dialog.getByText(/Transaction status, rollback countdown/).waitFor();
+  await dialog.getByText(/changes allowed by the AP's owner: 3 network moves, 2 renames/).waitFor();
   await dialog.getByRole("button", {name: "Close", exact: true}).click();
+  // Owner-granted writes: only granted VLANs that HeliOS serves are offered; the move is confirmed or undone
+  const writable = card.locator(".hw-dev").filter({hasText: "Demo Aethon"});
+  await writable.getByText(/run aethon unassign \/jffs\/aethon wl0\.1 on the AP first/).waitFor();
+  const network = writable.getByRole("combobox", {name: "Network for Demo Guest"});
+  const offered = await network.locator("option").allTextContents();
+  if (offered.join("|") !== "Choose a network…|Strict (VLAN 50)") throw new Error(`unexpected network choices: ${offered}`);
+  await network.selectOption("strict");
+  await writable.getByRole("button", {name: "Move", exact: true}).click();
+  const move = page.getByRole("dialog", {name: "Move “Demo Guest”"});
+  await move.getByText(/to Strict \(VLAN 50\)/).waitFor();
+  await move.getByRole("button", {name: "Move", exact: true}).click();
+  const moving = page.getByRole("dialog", {name: "Moving “Demo Guest” on Demo Aethon"});
+  await moving.getByText(/No devices are connected/).waitFor();
+  await moving.getByRole("button", {name: "Keep without checking", exact: true}).click();
+  await moving.getByText(/is now on Strict \(VLAN 50\)/).waitFor();
+  await moving.getByRole("button", {name: "Close", exact: true}).click();
+  await writable.getByText(/run aethon unassign \/jffs\/aethon wl1\.1 on the AP first/).waitFor();
+  // Renames warn that all Wi-Fi on the AP restarts
+  await writable.getByRole("row").filter({hasText: "Demo Home"}).getByRole("button", {name: "Rename", exact: true}).click();
+  const rename = page.getByRole("dialog", {name: "Rename “Demo Home”"});
+  await rename.getByText(/All Wi-Fi on Demo Aethon restarts/).waitFor();
+  await rename.getByLabel("New name for wl0").fill("Demo Home 2");
+  await rename.getByRole("button", {name: "Rename and restart Wi-Fi", exact: true}).click();
+  await writable.getByText("Demo Home 2", {exact: true}).waitFor();
   // Set up: one command to run on the AP, then only its fingerprint is pasted back
   const fresh = card.locator(".hw-dev").filter({hasText: "Demo New AP"});
   await fresh.getByText("Not set up", {exact: true}).waitFor();

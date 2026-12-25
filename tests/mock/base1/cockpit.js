@@ -400,17 +400,94 @@
   const NUT0 = DRV.nutDefaults;
   let drivers = {}, hardware = [], drivers0 = {}, hardware0 = [];
   const demoPaired = new Set();
+  const demoWritable = new Set();   // fixture APs whose demo agent accepts owner-granted changes
   const demoPending = {};   // Set up issued, fingerprint not yet entered
+  // Owner-granted writes (Aethon alpha.4 API) on the fixture AP only; synthetic grants and transactions.
+  const demoWrite = {};
+  function demoWriteState(id) {
+    return demoWrite[id] ||= {
+      slots: [
+        { slot: "wl0", interface: "eth6", ssid: "Demo Home", enabled: true, authentication: "psk2" },
+        { slot: "wl0.1", interface: "wl0.1", ssid: "Demo IoT", enabled: true, authentication: "psk2" },
+        { slot: "wl1.1", interface: "wl1.1", ssid: "Demo Guest", enabled: true, authentication: "psk2" }],
+      grants: [{ slot: "wl0.1", vlan: 40 }, { slot: "wl1.1", vlan: 40 }, { slot: "wl1.1", vlan: 50 }],
+      rename: ["wl0", "wl1.1"],
+      assignments: [{ slot: "wl0.1", vlan: 40, state: "active", error: null }],
+      change: null, cooldown: 0 };
+  }
+  function demoSlots(w) {
+    const byVlan = Object.fromEntries(networks.map(n => [n.vlan, n]));
+    const used = new Set(w.assignments.map(a => a.vlan));
+    return w.slots.map(slot => {
+      const a = w.assignments.find(x => x.slot === slot.slot);
+      const granted = w.grants.filter(g => g.slot === slot.slot && g.vlan !== 30).map(g => g.vlan);
+      return { ...slot, assignment: a ? { ...a, network: byVlan[a.vlan]?.name || null, label: byVlan[a.vlan]?.label || null } : null,
+        choices: a ? [] : granted.filter(v => byVlan[v] && !used.has(v)).map(v => ({ network: byVlan[v].name, label: byVlan[v].label || byVlan[v].name, vlan: v })),
+        unmatchedGrants: granted.filter(v => !byVlan[v]), renamable: w.rename.includes(slot.slot) };
+    });
+  }
   function demoAethon(d) {
-    const slot = { slot: "wl0.1", interface: "wl0.1", ssid: "Demo IoT", enabled: true, authentication: "psk2" };
+    const writable = demoWritable.has(d.id), w = writable ? demoWriteState(d.id) : null;
+    const slots = writable ? w.slots : [{ slot: "wl0.1", interface: "wl0.1", ssid: "Demo IoT", enabled: true, authentication: "psk2" }];
+    const slot = slots.find(x => x.slot === "wl0.1");
     const network = (d.ssids || []).find(x => x.ssid === slot.ssid)?.network;
     const vlan = networks.find(n => n.name === network)?.vlan;
-    return { paired: true, health: "reachable", surveyedAt: Math.floor(T()), writeSupported: false,
-      advertisedMethods: [], transactionStatus: "unavailable",
+    const base = { paired: true, health: "reachable", surveyedAt: Math.floor(T()), writeSupported: writable, status: writable ? "writable" : "read-only",
+      advertisedMethods: writable ? ["ssid"] : [], transactionStatus: writable ? "available" : "unavailable",
+      grants: writable ? w.grants : [], managementVlan: writable ? 30 : null, renameSlots: writable ? w.rename : [],
       assignments: [{...slot, desiredNetwork: network || null, desiredVlan: vlan || null, observedVlan: 40, bridge: "br40", taggedParent: "eth0", status: !network ? "unconfigured" : vlan === 40 ? "topology-match" : "drift"}],
-      inventory: { model: "Demo AP (simulated)", firmwareBuild: "388.13", radios: ["eth6"], ssidSlots: [slot],
-        wirelessClients: { complete: true, interfaces: [{interface: "wl0.1", associationAvailable: true, apIsolate: true}], clients: [] },
+      inventory: { model: "Demo AP (simulated)", firmwareBuild: "388.13", radios: ["eth6"], ssidSlots: slots,
+        wirelessClients: { complete: true, interfaces: slots.filter(x => x.slot !== "wl0").map(x => ({interface: x.interface, associationAvailable: true, apIsolate: true})), clients: [] },
         topology: { complete: true, links: [{name: "eth0", carrier: true}], bridges: [{name: "br40", members: ["eth0.40", "wl0.1"]}], vlans: [{name: "eth0.40", vlan: 40, parent: "eth0"}] } } };
+    if (!writable) return base;
+    const change = w.change && { ...w.change, remainingSeconds: Math.max(0, Math.round(w.change.deadline - T())) };
+    return { ...base, state: { grants: w.grants, managementVlan: 30, assignments: w.assignments, pending: { pending: !!w.change } },
+      slots: demoSlots(w), ...(change ? { change } : {}) };
+  }
+  function demoAethonWrite(action, id, stdin) {
+    if (!demoWritable.has(id)) return {ok: false, error: "This AP's Aethon doesn't accept changes. It needs Aethon 0.1.0-alpha.4 or later and a grant on the AP."};
+    const w = demoWriteState(id);
+    let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return {ok: false, error: "expected a JSON object on stdin"}; }
+    const target = () => {
+      const n = networks.find(x => x.name === d.network);
+      if (!n) return {error: "Choose one of HeliOS's applied networks."};
+      if (!w.grants.some(g => g.slot === d.slot && g.vlan === n.vlan)) return {error: `Moving ${d.slot} to ${n.label} (VLAN ${n.vlan}) isn't granted on the AP. On the AP run: aethon grant /jffs/aethon ${d.slot} ${n.vlan}`};
+      return {n};
+    };
+    const view = c => ({ ...c, remainingSeconds: Math.max(0, Math.round(c.deadline - T())) });
+    if (action === "plan" || action === "stage") {
+      const {n, error} = target();
+      if (error) return {ok: false, error};
+      const plan = { slot: d.slot, vlan: n.vlan, operations: 7, rollbackOperations: 7, associatedClients: 0, apIsolate: true, conflicts: [], expectedDisconnect: true };
+      if (action === "plan") return {ok: true, plan, network: n.name, label: n.label};
+      if (w.change) return {ok: false, error: "A change to this AP is already waiting to be confirmed."};
+      if (T() < w.cooldown) return {ok: false, error: "Aethon allows one change a minute. Wait a minute and try again."};
+      w.change = { transaction: "aethon-" + "0".repeat(31) + "1", slot: d.slot, vlan: n.vlan, network: n.name, label: n.label, stagedAt: Math.floor(T()), deadline: Math.floor(T()) + (d.seconds || 120) };
+      return new Promise(res => setTimeout(() => res({ok: true, plan, change: view(w.change)}), 700));
+    }
+    if (action === "check" || action === "confirm" || action === "rollback") {
+      const c = w.change;
+      if (!c) return {ok: false, error: "No change is waiting on this AP."};
+      const evidence = { available: true, stations: 0, verified: [] };
+      const done = outcome => { w.change = null; w.cooldown = T() + 60; return {ok: true, result: outcome, change: view(c)}; };
+      if (action === "rollback") return done({outcome: "rolled-back", reason: "operator"});
+      if (T() > c.deadline) return done({outcome: "rolled-back", reason: "expired"});
+      if (action === "confirm" && d.acceptNoClients === true) {
+        w.assignments.push({ slot: c.slot, vlan: c.vlan, state: "active", error: null });
+        return done({outcome: "confirmed", evidence});
+      }
+      return {ok: true, result: {outcome: "needs-acceptance", remainingSeconds: Math.round(c.deadline - T()), evidence}, change: view(c)};
+    }
+    if (action === "rename") {
+      const slot = w.slots.find(x => x.slot === d.slot);
+      if (!slot || !w.rename.includes(d.slot)) return {ok: false, error: `Renaming ${d.slot} isn't allowed on the AP. On the AP run: aethon grant /jffs/aethon --ssid-name ${d.slot}`};
+      const size = new TextEncoder().encode(d.ssid || "").length;
+      if (!size || size > 32) return {ok: false, error: "the Wi-Fi name must be 1 to 32 bytes"};
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(d.ssid)) return {ok: false, error: "the Wi-Fi name can't contain control characters"};
+      slot.ssid = d.ssid;
+      return {ok: true, rename: {slot: d.slot, ssid: d.ssid, restartingWireless: true}};
+    }
+    return {ok: false, error: "unknown Aethon action"};
   }
   const detected = {
     time: Math.floor(now0 - 7200),
@@ -624,6 +701,7 @@
     const ap = {id: "demo-aethon", kind: "ap", driver: "manual", label: "Demo Aethon", ports: [], ssids: [{ssid: "Demo IoT", network: "iot"}]};
     hardware.push(ap);
     demoPaired.add(ap.id);
+    demoWritable.add(ap.id);
     hardware.push({id: "demo-aethon-new", kind: "ap", driver: "manual", label: "Demo New AP", ports: [], ssids: []});
   };
   function devicesOut() {
@@ -800,7 +878,7 @@
       case "aethon": {
         const [action, id] = rest, ap = hardware.find(d => d.id === id && d.kind === "ap");
         if (!ap) return {ok: false, error: "Select an AP"};
-        if (action === "forget") { demoPaired.delete(id); delete demoPending[id]; return {ok: true}; }
+        if (action === "forget") { demoPaired.delete(id); demoWritable.delete(id); delete demoWrite[id]; delete demoPending[id]; return {ok: true}; }
         if (action === "prepare") {
           let d = {}; try { d = JSON.parse(stdin || "{}"); } catch (e) { return {ok: false, error: "Expected JSON on stdin"}; }
           if (!/^10\.\d+\.\d+\.\d+$/.test(d.address || "")) return {ok: false, error: "AP must have an address on an applied LAN network"};
@@ -816,6 +894,7 @@
           delete demoPending[id]; demoPaired.add(id); return {ok: true, ...demoAethon(ap)};
         }
         if (action === "survey" && demoPaired.has(id)) return {ok: true, ...demoAethon(ap)};
+        if (["plan", "stage", "check", "confirm", "rollback", "rename"].includes(action) && demoPaired.has(id)) return demoAethonWrite(action, id, stdin);
         return {ok: false, error: "Demo agent is read-only"};
       }
       case "hardware": {

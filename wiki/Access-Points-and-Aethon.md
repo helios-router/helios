@@ -1,8 +1,8 @@
 # Access points and Aethon
 
-[Aethon](https://github.com/helios-router/aethon) is a small agent that runs on an access point and lets HeliOS see what the AP is doing: its radios, Wi-Fi networks (SSIDs), connected devices, bridges and VLANs. Photosphere uses it to show each AP's survey in Hardware and to compare the Wi-Fi-to-network mapping you want with what the AP is really doing.
+[Aethon](https://github.com/helios-router/aethon) is a small agent that runs on an access point and lets HeliOS see what the AP is doing: its radios, Wi-Fi networks (SSIDs), connected devices, bridges and VLANs. Photosphere uses it to show each AP's survey in Hardware and to compare the Wi-Fi-to-network mapping you want with what the AP is really doing. Where you allow it on the AP, HeliOS can also move a guest Wi-Fi network onto one of your networks (a VLAN) and keep it there, and rename Wi-Fi networks.
 
-> **Aethon is in alpha.** It is **read-only**: HeliOS never changes settings on the access point. It is qualified on the original **ASUS RT-AX88U running Asuswrt-Merlin 388 in AP mode**. Other Merlin 388 models may work but are untested. Stock ASUS firmware, router mode and OpenWrt are not supported yet.
+> **Aethon is in alpha.** HeliOS only reads from the access point until you **grant** changes on the AP itself, and then it can make only the changes you granted. Changes need **Aethon 0.1.0-alpha.4 or later**; older agents stay read-only. Aethon is qualified on the original **ASUS RT-AX88U running Asuswrt-Merlin 388 in AP mode**. Other Merlin 388 models may work but are untested. Stock ASUS firmware, router mode and OpenWrt are not supported yet.
 
 ## What you need
 
@@ -20,7 +20,7 @@
    - turns on JFFS custom scripts;
    - installs Aethon in `/jffs/aethon`, creates the AP's TLS key there (it never leaves the AP) and stores only a *verifier* of HeliOS's access token;
    - starts Aethon and adds one line to `/jffs/scripts/services-start` so it starts at boot.
-4. The command ends by printing a **certificate fingerprint** (64 characters). Paste it into Photosphere and choose **Finish pairing**. HeliOS connects, checks the certificate matches the fingerprint, and shows the AP as **Paired (read-only)**.
+4. The command ends by printing a **certificate fingerprint** (64 characters). Paste it into Photosphere and choose **Finish pairing**. HeliOS connects, checks the certificate matches the fingerprint, and shows the AP as **Paired (read-only)**, or **Paired** once you have granted changes on the AP (see below).
 
 You never see or type the access token: HeliOS creates it and keeps it. The command works for 24 hours; after that, choose **Set up again** for a new one. If you close Photosphere before pasting the fingerprint, the AP shows **Waiting for fingerprint** with a **Finish pairing** button.
 
@@ -28,13 +28,63 @@ You never see or type the access token: HeliOS creates it and keeps it. The comm
 
 | Action | What it does |
 |---|---|
-| Survey | Reads the AP's model, firmware, radios, SSID slots, connected devices, isolation flags, bridges, VLANs and link state. Nothing on the AP changes. |
-| Desired SSID network mappings | Records which network each SSID should belong to. Planning only: HeliOS shows drift between what you want and what the AP reports, but doesn't change the AP. |
+| Survey | Reads the AP's model, firmware, radios, SSID slots, connected devices, isolation flags, bridges, VLANs and link state, and what you have granted on the AP. Nothing on the AP changes. |
+| Move | Moves a guest Wi-Fi network onto one of your networks. Shown only for networks you granted on the AP (see below). |
+| Rename | Renames a Wi-Fi network. Shown only for networks you allowed renaming on the AP. All Wi-Fi on the AP restarts. |
+| Desired SSID network mappings | Records which network each SSID should belong to. Planning only: HeliOS shows drift between what you want and what the AP reports. Use **Move** to change the AP. |
 | Set up again | Issues a new command and token. Running it replaces the previous setup on the AP and restarts Aethon. Use it to change the port or address, or if the AP was reset. |
 | Pair manually | For an AP set up by hand with `aethon setup` (see below). |
 | Forget | Deletes HeliOS's token for the AP. Aethon keeps running on the AP until you remove it (see below). |
 
-To actually move a Wi-Fi network onto a VLAN on the AP, follow Aethon's [AX88U qualification guide](https://github.com/helios-router/aethon/blob/main/docs/ax88u-qualification.md); HeliOS doesn't do this for you yet.
+## Let HeliOS change the AP
+
+Nothing over the network can give HeliOS more rights on the AP: you grant each change on the AP itself, over SSH. HeliOS then offers exactly what you granted, in **Devices → Hardware → Aethon & Wi-Fi authorization**, with a row per Wi-Fi network on that AP.
+
+### Put a guest Wi-Fi network on a VLAN
+
+Example: the guest network **RippsJail** is slot `wl0.1`, your IoT network is VLAN 40, the AP's own management network (Family) is VLAN 30, and the AP's cable to the switch is `eth0`.
+
+1. Make sure the switch port the AP is plugged into still carries the management network untagged and also carries VLAN 40 **tagged**. No extra cable is needed.
+2. On the AP, find the uplink with `aethon uplink-proof 10.30.0.1` (HeliOS's address on the AP's network), then grant the pair:
+
+   ```sh
+   aethon grant /jffs/aethon --uplink eth0 --management-vlan 30 wl0.1 40
+   ```
+
+   The first grant fixes the uplink and the protected management VLAN. Later grants only name the slot and VLAN, for example `aethon grant /jffs/aethon wl1.1 50`. Each grant is one exact slot and VLAN. `aethon assignments /jffs/aethon` lists grants, assignments and any pending change.
+3. In Photosphere choose **Survey** for the AP. The row for RippsJail now has a network list with only the networks that are both granted on the AP and one of your applied HeliOS networks. The AP's management VLAN is never offered.
+4. Pick **IoT** and choose **Move**. HeliOS first asks the AP what it would do (how many devices are connected, and anything that blocks the change, such as an add-on like YazFi managing that slot) and shows it. Choose **Move** again.
+5. The AP takes RippsJail down, moves it onto VLAN 40 and brings it back up; its devices drop off for a few seconds and rejoin. A countdown starts (2 minutes). HeliOS keeps the change only when a device connected to RippsJail gets an address from HeliOS on the IoT network **after** the move. If nobody is connected to RippsJail, HeliOS can't check, and asks whether to **Keep without checking**. Otherwise, or if you choose **Undo now**, the change is undone.
+6. If HeliOS doesn't confirm in time, for any reason (you closed Photosphere, the router restarted, the check failed), the **AP undoes the change by itself** and RippsJail goes back to where it was.
+
+Once confirmed, the AP keeps RippsJail on VLAN 40 itself: after a reboot or a Wi-Fi restart it moves it back within seconds. If it can't, it turns RippsJail off rather than leave it on your main LAN. The row shows **Active**, or **Drifted** while the AP is restoring it.
+
+To move an assigned network to another VLAN, or back to the AP's main LAN, run this on the AP first, then Move it again from Photosphere if needed:
+
+```sh
+aethon unassign /jffs/aethon wl0.1
+```
+
+HeliOS can never move a network back to the main LAN itself: that would let anyone holding HeliOS's token put guests on your main network.
+
+### Rename a Wi-Fi network
+
+Allow renaming per slot on the AP (main networks are `wl0`, `wl1`; guest slots are like `wl0.1`):
+
+```sh
+aethon grant /jffs/aethon --ssid-name wl0.1
+```
+
+Survey again, then choose **Rename** under the network's name. Names are 1 to 32 bytes; the password doesn't change. **All Wi-Fi on that AP restarts**: every device on every network of the AP drops off for 10 to 30 seconds, and devices on the renamed network must rejoin it by its new name (ones that only know the old name won't reconnect by themselves). A guest network on a VLAN stays on it. If the network is in the AP's desired SSID mappings, update its name there too. `aethon revoke /jffs/aethon --ssid-name wl0.1` takes the permission back.
+
+### Limits
+
+- Guest networks only, one VLAN per guest network and one guest network per VLAN. Main networks stay on the AP's LAN.
+- One change at a time per AP, and at most one a minute (renames count).
+- Only the original RT-AX88U on Merlin 388.13 in AP mode accepts changes so far. Other models stay read-only.
+- Moving a network straight from one VLAN to another needs `aethon unassign` first.
+- `aethon revoke /jffs/aethon wl0.1 40` removes a grant (and undoes a pending change); it refuses while an assignment uses it, so unassign first.
+- Alpha: changes use the same token as reads, without mutual TLS yet. Whoever has the token can make the changes you granted, and nothing else.
 
 ## Troubleshooting
 
@@ -48,6 +98,13 @@ To actually move a Wi-Fi network onto a VLAN on the AP, follow Aethon's [AX88U q
 | *The certificate at … doesn't match the fingerprint* | Copy the fingerprint again from the AP's output, all 64 characters. |
 | *Aethon at … rejected the token* | The AP is running an older setup. Choose **Set up again** and run the new command. |
 | *This device's inventory is not readable* (printed by the command) | The AP isn't in AP mode or isn't running Merlin 388. Pairing works, but Survey reports errors. |
+| No **Move** or **Rename** on a paired AP | The AP runs an Aethon older than 0.1.0-alpha.4, or nothing is granted on it. Grant on the AP (above), then **Survey**. |
+| *… isn't granted on the AP* or *The AP's owner hasn't allowed this change* | Run the `aethon grant` command shown, on the AP, then Survey. |
+| *Granted on the AP for VLAN …, but HeliOS has no applied network with that VLAN* | Add or apply a HeliOS network with that VLAN, or grant one that exists. |
+| *Aethon allows one change a minute* | Wait a minute. |
+| *The AP can't make this change right now (…)* | The AP gave the reason: another change is pending, the slot or VLAN is already assigned, or the AP isn't qualified for changes. |
+| *The AP won't make this change: …* | The preview found a conflict, for example an add-on such as YazFi managing that guest slot. |
+| The change was undone because no device got an address | Check the switch port carries the VLAN tagged, and that a device on that Wi-Fi network can reach HeliOS's DHCP on the new network. |
 
 ## Remove Aethon from an AP
 
@@ -60,7 +117,7 @@ kill -TERM -"$(cat /jffs/aethon/serve.pid)"; rm -rf /jffs/aethon; sed -i '/# aet
 ## Security
 
 - HeliOS pins the AP's exact certificate and checks it before sending the token, on every request.
-- Aethon only answers HeliOS's own address on that network, only over TLS, and only three read-only requests. It has no way to change the AP over the network.
+- Aethon only answers HeliOS's own address on that network, and only over TLS. Without grants it answers only read requests. With grants it accepts only the exact changes you granted on the AP, and logs each one in the AP's syslog. Grants can't be created or widened over the network.
 - The AP stores only a SHA-256 verifier of the token; the token stays on the router in `/var/lib/helios/aethon/` (root only).
 - Keep the AP's management address off untrusted networks. Report vulnerabilities through [Aethon's security policy](https://github.com/helios-router/aethon/security/policy).
 
