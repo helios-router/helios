@@ -5143,6 +5143,17 @@ def _lw_journal(args, timeout=30):
     return r.stdout if r.returncode == 0 else ""
 
 
+LW_UNCLEAN_RE = re.compile(r"/system\.journal corrupted or uncleanly shut down.*: Device or resource busy")
+
+
+def lw_boots_text(c):
+    n = c.get("boots") or 0
+    if not c.get("uncleanStop"):
+        return _plural(n, "reboot") if n else ""
+    return (_plural(n, "reboot") + ", " if n else "") + ("the router went off without shutting down "
+            "(power cut, hang or reset); its journal was replaced, which is normal then and no sign of a bad disk")
+
+
 def lw_day_counters(day, label=None):
     """What HeliOS knows about the day beyond the patterns, from narrow journal queries.
     label: address -> {where, device, internal, admin, text} (lw_addr_labeler)."""
@@ -5206,6 +5217,11 @@ def lw_day_counters(day, label=None):
             c["boots"] = n
     except (ValueError, TypeError):
         pass  # no boot list
+    # journald found the system journal still open from last time: the router went off without
+    # shutting down. It's the usual sign of a power cut, and no sign of a bad disk
+    if LW_UNCLEAN_RE.search(_lw_journal(["-u", "systemd-journald", "--since", since, "--until", until, "-o", "cat",
+                                         "-g", "corrupted or uncleanly shut down"])):
+        c["uncleanStop"] = True
     gens = 0
     try:
         t0 = dt.datetime.strptime(day, "%Y-%m-%d").timestamp()
@@ -5340,8 +5356,8 @@ def lw_counter_facts(c):
         nonlocal f
         f += 1
         facts.append((f"F{f}", text))
-    if c.get("boots"):
-        add(_plural(c["boots"], "reboot"))
+    if lw_boots_text(c):
+        add(lw_boots_text(c))
     if c.get("systemChanges"):
         add(f"{_plural(c['systemChanges'], 'system change')} (Apply or update)")
     if c.get("firewall"):
@@ -5361,8 +5377,8 @@ def lw_counter_facts(c):
 
 def lw_counters_text(c):
     parts = []
-    if c.get("boots"):
-        parts.append(f"{_plural(c['boots'], 'reboot')}")
+    if lw_boots_text(c):
+        parts.append(lw_boots_text(c))
     if c.get("systemChanges"):
         parts.append(f"{_plural(c['systemChanges'], 'system change')} (Apply or update)")
     fw = c.get("firewall")
@@ -5789,6 +5805,8 @@ def lw_digest_signals(items, rows, counters, aliases=None):
             act.append(f"admin-port trap from {e.get('text') or e.get('addr')}")
     if fw.get("trap") and fw.get("sources") is None:
         act.append(f"{_plural(fw['trap'], 'admin-port trap')}")
+    if counters.get("uncleanStop"):
+        look.append("the router went off without shutting down")
     if fw.get("knock"):
         look.append(f"{_plural(fw['knock'], 'web knock')}")
     for it in items:
