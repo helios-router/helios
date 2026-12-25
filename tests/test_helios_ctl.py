@@ -4143,6 +4143,34 @@ class LogwatchUnitErrors(unittest.TestCase):
         self.assertEqual(self.reason(["curl: (7) Failed to connect"]), "curl: (7) Failed to connect")
 
 
+class LogwatchUncleanStop(unittest.TestCase):
+    """A power cut in the daily summary (2026-12-24: called journal corruption, "check disk health")."""
+    BUSY = "File /var/log/journal/0eecc/system.journal corrupted or uncleanly shut down, renaming and replacing: Device or resource busy"
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("helios_ctl_unclean", CTL)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def counters(self, line):
+        self.mod._lw_journal = lambda args, timeout=30: line if "systemd-journald" in args else ""
+        return self.mod.lw_day_counters("2026-12-24")
+
+    def test_an_open_journal_means_an_unclean_stop(self):
+        c = self.counters(self.BUSY)
+        self.assertTrue(c["uncleanStop"])
+        c["boots"] = 2
+        self.assertTrue(self.mod.lw_counter_facts(c)[0][1].startswith("2 reboots, the router went off without shutting down"))
+        self.assertIn("without shutting down", "; ".join(self.mod.lw_counters_text(c)))
+        sig = self.mod.lw_digest_signals([], {}, c)
+        self.assertEqual((sig["ceiling"], sig["act"]), ("worth a look", []))
+
+    def test_other_journal_trouble_does_not(self):
+        self.assertNotIn("uncleanStop", self.counters(self.BUSY.replace("Device or resource busy", "Bad message")))   # real corruption
+        self.assertNotIn("uncleanStop", self.counters(self.BUSY.replace("system.journal", "user-1000.journal")))
+        self.assertEqual(self.mod.lw_counter_facts({"boots": 1}), [("F1", "1 reboot")])
+
+
 class LogwatchFilter(unittest.TestCase):
     """pkgs/logwatch-filter.jq: which journal lines reach Flare's log triage."""
 
@@ -4167,6 +4195,13 @@ class LogwatchFilter(unittest.TestCase):
         self.assertEqual(len(out), 2)
         self.assertTrue(all("dns-query?dns=...\\\": dial tcp: i/o timeout" in o for o in out), out)
         self.assertEqual({re.sub(r"[0-9]+", "#", o) for o in out}.__len__(), 1)
+
+    def test_store_hashes_dont_split_a_pattern(self):
+        line = "Ignoring duplicate name 'x' in service file '/nix/store/{}-system-path/share/x.service'"
+        out = self.kept(journal(line.format("b1d2b3zll4z5qw6df7kz8zzq9lcs0maa"), prio=4), journal(line.format("0" * 32), prio=4))
+        self.assertEqual(len(out), 2)
+        self.assertEqual(len(set(out)), 1)
+        self.assertIn("/nix/store/...-system-path/share", out[0])
 
     def test_negations_dont_count_as_problems(self):
         for msg in ("[info] sync done: 0 errors", "level=info msg=\"check finished without any failures\"",
