@@ -40,4 +40,8 @@ def keep:
 # line, same pattern: the query is replaced with "...".
 def dns_query: gsub("(?<k>[?&]dns=)[A-Za-z0-9_-]+=*"; "\(.k)...");
 
-select(keep) | (unit + ": " + (msg | dns_query))
+# A Nix store path's hash changes with every update, and would make the same line a new
+# pattern each time: the hash is replaced with "...".
+def store_path: gsub("/nix/store/[0-9a-z]{32}-"; "/nix/store/...-");
+
+select(keep) | (unit + ": " + (msg | dns_query | store_path))
