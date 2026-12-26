@@ -196,6 +196,15 @@ in
       with subtest("switching the gate off and on moves Cockpit's socket: :9090 answers each time"):
           base = router.succeed("readlink -f /run/current-system").strip()
           code = "curl -sk -o /dev/null -w '%{http_code}' "
+          # The sign-ins above left the admin's user manager to stop on its own (logind's
+          # stop delay); if that lands during a switch, its user-unit reload fails and the
+          # switch exits 4. So: the browser has finished, no one is logged in, and the
+          # manager has gone before each switch.
+          client.wait_until_fails("systemctl is-active --quiet passkey-browser.service", timeout=60)
+          def settle_admin():
+              router.execute("loginctl terminate-user admin")
+              router.wait_until_fails("systemctl is-active --quiet user@$(id -u admin).service", timeout=60)
+          settle_admin()
           # On → off: Caddy stops, Cockpit's socket takes :9090 back
           router.succeed(f"{base}/specialisation/gate-off/bin/switch-to-configuration test")
           router.wait_until_succeeds(code + "https://127.0.0.1:9090/ | grep -qx 200", timeout=60)
@@ -203,6 +212,7 @@ in
           router.succeed("ss -Hltnp 'sport = :9090' | grep -v '\"caddy\"' | grep -q .")
           router.fail("systemctl is-active --quiet caddy.service")
           # Off → on: the socket moves to 127.0.0.1:9089 before Caddy binds :9090
+          settle_admin()
           router.succeed(f"{base}/bin/switch-to-configuration test")
           router.wait_for_unit("caddy.service")
           router.wait_until_succeeds(code + f"--resolve {fqdn}:9090:127.0.0.1 https://{fqdn}:9090/ | grep -qx 200", timeout=60)
