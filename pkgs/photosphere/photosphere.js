@@ -2098,7 +2098,7 @@ function viewHardware(root) {
       step("check");
     };
     // Preview first: the AP lists what it will do and anything that blocks it.
-    const moveDialog = (d, slot, network) => {
+    const moveDialog = (d, slot, network, choice) => {
       const err = hwErr(), body = h("div", {}, h("p", { class: "muted" }, "Asking the AP what this would do…"));
       let ready = false;
       const go = h("button", { class: "btn btn-primary", disabled: true, onclick: () => {
@@ -2110,12 +2110,16 @@ function viewHardware(root) {
       } }, "Move");
       const m = modal({ title: `Move ${ssidLabel(slot)}`, body: [body, err], foot: close => [go, h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
       apiInput(JSON.stringify({ slot: slot.slot, network }), "aethon", "plan", d.id).then(r => {
-        const p = r.plan;
+        const p = r.plan, sharers = (choice && choice.sharedWith) || [];
         ready = !p.conflicts.length;
         go.disabled = !ready;
         body.replaceChildren(...[
           h("p", {}, `Moves ${ssidLabel(slot)} (${slot.slot}) on ${d.label} to ${r.label} (VLAN ${p.vlan}).`),
-          h("p", {}, p.associatedClients ? `${p.associatedClients} connected device${p.associatedClients === 1 ? "" : "s"} drop off this network for a few seconds and rejoin on ${r.label}.`
+          p.joinsExistingVlan ? h("p", {}, sharers.length
+              ? `Joins the VLAN ${p.vlan} network that ${sharers.map(x => `${ssidLabel(x)} (${x.slot})`).join(" and ")} already ${sharers.length === 1 ? "uses" : "use"}; only this Wi-Fi network drops briefly.`
+              : `Joins the VLAN ${p.vlan} network another Wi-Fi network on the AP already uses; only this Wi-Fi network drops briefly.`,
+            p.associatedClients ? ` Its ${p.associatedClients} connected device${p.associatedClients === 1 ? " rejoins" : "s rejoin"} on ${r.label}.` : null)
+          : h("p", {}, p.associatedClients ? `${p.associatedClients} connected device${p.associatedClients === 1 ? "" : "s"} drop off this network for a few seconds and rejoin on ${r.label}.`
             : `Devices on this network drop off for a few seconds and rejoin on ${r.label}.`, " Other Wi-Fi networks on the AP stay up."),
           p.conflicts.length ? h("div", { class: "alert alert-bad" }, h("strong", {}, "The AP won't make this change: "), p.conflicts.join("; ")) : null,
           h("p", { class: "muted small" }, `HeliOS then checks that a device on it gets an address from ${r.label}, and keeps the change only if one does (or, with no devices to check, if you say so). `,
@@ -2154,7 +2158,7 @@ function viewHardware(root) {
           h("option", { value: "" }, "Choose a network…"), ...slot.choices.map(c => h("option", { value: c.network }, `${c.label} (VLAN ${c.vlan})`))) : null;
         const move = select ? h("button", { class: "btn btn-secondary btn-sm", disabled: !!(change || pendingElsewhere), onclick: () => {
           if (!select.value) return toast("Choose a network first", true);
-          moveDialog(d, slot, select.value);
+          moveDialog(d, slot, select.value, slot.choices.find(c => c.network === select.value));
         } }, "Move") : null;
         const hint = a
           ? ["Managed on the AP: to move it elsewhere or back to the main LAN, run ", code(`aethon unassign /jffs/aethon ${slot.slot}`), " on the AP first."]

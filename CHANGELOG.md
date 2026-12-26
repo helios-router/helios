@@ -8,6 +8,13 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- **Several Wi-Fi networks on one VLAN (alpha).** With Aethon 0.1.0-alpha.5 or later on the AP,
+  Photosphere also offers a granted network that another guest Wi-Fi network already uses, so
+  both bands of a guest network (for example its 2.4 GHz and 5 GHz slots) can share one VLAN.
+  The preview says which Wi-Fi network already uses it; only the one being moved drops off
+  briefly. HeliOS keeps the move only when a device on that Wi-Fi network itself gets an
+  address on the VLAN: devices on the other band don't count. Older Aethon agents still give
+  each VLAN to one Wi-Fi network.
 - **Change access points from Photosphere (alpha).** In **Devices → Hardware**, an AP running
   Aethon 0.1.0-alpha.4 or later lists its Wi-Fi networks. Where you allowed it on the AP with
   `aethon grant`, you can move a guest Wi-Fi network onto one of your networks (for example, a

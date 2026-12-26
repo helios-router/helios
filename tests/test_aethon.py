@@ -338,7 +338,11 @@ class FakeAgent:
     def __init__(self):
         self.calls = []
         self.tx_status = {"pending": True, "phase": "staged", "remainingSeconds": 110, "watchdogRunning": True}
-        self.stations = [self.STATION]
+        self.stations = [self.STATION]          # MACs on wl0.1
+        self.elsewhere = {}                     # MAC → another slot's interface (the other band)
+        self.slots = [{"slot": "wl0.1", "interface": "wl0.1", "ssid": "RippsJail", "enabled": True}]
+        self.assignments = []
+        self.plan_extra = {}
         self.conflicts = []
         self.refuse = {}   # path → (status, reason)
         self.cap = {"api": 1, "writeSupported": True, "assignmentMethods": ["ssid"],
@@ -353,15 +357,17 @@ class FakeAgent:
         tid = "aethon-" + "a" * 32
         replies = {
             ("GET", "/v1/capabilities"): self.cap,
-            ("GET", "/v1/inventory"): {"api": 1, "model": "RT-AX88U",
-                                        "ssidSlots": [{"slot": "wl0.1", "interface": "wl0.1", "ssid": "RippsJail", "enabled": True}]},
+            ("GET", "/v1/inventory"): {"api": 1, "model": "RT-AX88U", "ssidSlots": self.slots},
             ("GET", "/v1/clients"): {"api": 1, "complete": True,
-                                      "interfaces": [{"interface": "wl0.1", "associationAvailable": True, "apIsolate": True}],
-                                      "clients": [{"mac": m, "interface": "wl0.1"} for m in self.stations]},
-            ("GET", "/v1/assignments"): {"api": 1, "grants": self.cap.get("grants", []), "managementVlan": 30, "assignments": [],
-                                          "pending": {"pending": False}},
+                                      "interfaces": [{"interface": s["interface"], "associationAvailable": True, "apIsolate": True}
+                                                     for s in self.slots],
+                                      "clients": [{"mac": m, "interface": "wl0.1"} for m in self.stations]
+                                                 + [{"mac": m, "interface": i} for m, i in self.elsewhere.items()]},
+            ("GET", "/v1/assignments"): {"api": 1, "grants": self.cap.get("grants", []), "managementVlan": 30,
+                                          "assignments": self.assignments, "pending": {"pending": False}},
             ("POST", "/v1/assignments/plan"): {"api": 1, "operations": [{}] * 7, "rollback": [{}] * 7, "associatedClients": len(self.stations),
-                                                "apIsolate": True, "conflicts": self.conflicts, "expectedDisconnect": True},
+                                                "apIsolate": True, "conflicts": self.conflicts, "expectedDisconnect": True,
+                                                **self.plan_extra},
             ("POST", "/v1/assignments/stage"): {"api": 1, "transaction": tid, "slot": (body or {}).get("slot"), "vlan": (body or {}).get("vlan"),
                                                  "uplink": "eth0", "confirmWithinSeconds": (body or {}).get("seconds"), "deadlineUptime": 9999},
             ("GET", f"/v1/transactions/{tid}"): self.tx_status,
@@ -456,9 +462,15 @@ class WriteValidation(unittest.TestCase):
 
     def test_capabilities(self):
         old = aethon.write_capabilities({"api": 1})
-        self.assertEqual(old, {"writeSupported": False, "managementVlan": None, "grants": [], "renameSlots": []})
+        self.assertEqual(old, {"writeSupported": False, "managementVlan": None, "grants": [], "sharedVlans": False, "renameSlots": []})
         cap = FakeAgent().cap
         full = aethon.write_capabilities(cap)
+        self.assertFalse(full["sharedVlans"])                                    # alpha.4 agents omit it
+        self.assertTrue(aethon.write_capabilities(dict(cap, sharedVlans=True))["sharedVlans"])
+        self.assertFalse(aethon.write_capabilities(dict(cap, sharedVlans=False))["sharedVlans"])
+        # Only an agent that assigns can share VLANs.
+        self.assertFalse(aethon.write_capabilities(dict(cap, sharedVlans=True, writeSupported=False))["sharedVlans"])
+        self.assertFalse(aethon.write_capabilities(dict(cap, sharedVlans=True, assignmentMethods=[]))["sharedVlans"])
         # The management VLAN is never a move target, whatever the agent lists.
         self.assertEqual(full["grants"], [{"slot": "wl0.1", "vlan": 40}, {"slot": "wl0.1", "vlan": 70}])
         self.assertEqual(full["renameSlots"], ["wl0.1"])
@@ -466,7 +478,8 @@ class WriteValidation(unittest.TestCase):
         self.assertEqual(aethon.write_capabilities(dict(cap, assignmentMethods=[]))["grants"], [])
         self.assertEqual(aethon.write_capabilities(dict(cap, writeSupported=False))["grants"], [])
         for bad in ({"grants": [{"slot": "wl0.1", "vlan": 40, "any": 1}]}, {"grants": [{"slot": "wl0.1", "vlan": 5000}]},
-                    {"ssidRename": ["wl0 1"]}, {"managementVlan": "30"}):
+                    {"ssidRename": ["wl0 1"]}, {"managementVlan": "30"}, {"sharedVlans": "true"}, {"sharedVlans": 1},
+                    {"sharedVlans": None}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 aethon.write_capabilities(dict(cap, **bad))
 
@@ -488,6 +501,26 @@ class WriteValidation(unittest.TestCase):
         self.assertFalse(rows["wl0.1"]["renamable"])
         self.assertEqual(rows["wl1.1"]["choices"], [])                               # moves need `aethon unassign` first
         self.assertEqual(rows["wl1.1"]["assignment"]["network"], "strict")
+        # An agent that shares VLANs (alpha.5) also offers VLAN 50 and names who already uses it.
+        rows = {r["slot"]: r for r in aethon.write_slots(dict(survey, sharedVlans=True), networks)}
+        self.assertEqual([(c["network"], c["sharedWith"]) for c in rows["wl0.1"]["choices"]],
+                         [("iot", []), ("strict", [{"slot": "wl1.1", "ssid": "WL1.1"}])])
+        self.assertEqual(rows["wl1.1"]["choices"], [])                               # still `aethon unassign` first
+        # Only a literal true shares.
+        rows = {r["slot"]: r for r in aethon.write_slots(dict(survey, sharedVlans="true"), networks)}
+        self.assertEqual([c["network"] for c in rows["wl0.1"]["choices"]], ["iot"])
+
+    def test_plan_joins_existing_vlan(self):
+        agent = FakeAgent()
+        with patch.object(aethon, "request", agent):
+            self.assertFalse(aethon.plan(CONFIG, "wl0.1", 40)["joinsExistingVlan"])     # older agents omit it
+            agent.plan_extra = {"joinsExistingVlan": True, "operations": [{}] * 2, "rollback": [{}] * 2}
+            joined = aethon.plan(CONFIG, "wl1.1", 40)
+            self.assertEqual((joined["joinsExistingVlan"], joined["operations"], joined["rollbackOperations"]), (True, 2, 2))
+            for bad in ("yes", 1, None):
+                agent.plan_extra = {"joinsExistingVlan": bad}
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    aethon.plan(CONFIG, "wl1.1", 40)
 
 
 class WriteTransport(unittest.TestCase):
@@ -567,6 +600,23 @@ class AssignmentDecisions(unittest.TestCase):
             with self.subTest(lease=lease):
                 self.assertEqual(self.evidence([lease])["verified"], [])
         self.assertEqual(self.evidence([self.lease()], available=False)["available"], False)
+
+    def test_verification_on_a_shared_vlan_counts_only_the_staged_slot(self):
+        # wl0.1 (2.4 GHz) already carries VLAN 40; wl1.1 (5 GHz) is staged onto it.
+        other, mine = "02:de:00:00:00:24", "02:de:00:00:00:50"
+        clients = {"interfaces": [{"interface": "wl0.1", "associationAvailable": True},
+                                  {"interface": "wl1.1", "associationAvailable": True}],
+                   "clients": [{"mac": other, "interface": "wl0.1"}]}
+        fresh = [self.lease(mac=other)]   # the other band renews its VLAN 40 lease after the stage
+        evidence = aethon.verification(clients, "wl1.1", fresh, "10.40.0", self.STAGED)
+        self.assertEqual(evidence, {"available": True, "stations": 0, "verified": []})
+        self.assertEqual(aethon.decision(evidence, 100), "ask")                     # never confirms by itself
+        clients["clients"].append({"mac": mine, "interface": "wl1.1"})
+        evidence = aethon.verification(clients, "wl1.1", fresh, "10.40.0", self.STAGED)
+        self.assertEqual((evidence["stations"], evidence["verified"]), (1, []))
+        self.assertEqual(aethon.decision(evidence, 100), "wait")
+        evidence = aethon.verification(clients, "wl1.1", fresh + [self.lease(ip="10.40.0.80", mac=mine)], "10.40.0", self.STAGED)
+        self.assertEqual(evidence["verified"], [{"mac": mine, "ip": "10.40.0.80"}])
 
     def test_decision(self):
         verified, waiting = self.evidence([self.lease()]), self.evidence([])
@@ -710,6 +760,49 @@ class ControllerWrites(unittest.TestCase):
         self.agent.refuse.clear()
         self.run_ctl("stage", {"slot": "wl0.1", "network": "iot", "seconds": 60})
         self.assertEqual(self.run_ctl("confirm", {"acceptNoClients": True})["result"]["outcome"], "confirmed")
+
+    def both_bands(self, shared):
+        """RippsJail on both bands; wl0.1 (2.4 GHz) already on VLAN 40, wl1.1 (5 GHz) granted it too."""
+        self.agent.slots = [{"slot": "wl0.1", "interface": "wl0.1", "ssid": "RippsJail", "enabled": True},
+                            {"slot": "wl1.1", "interface": "wl1.1", "ssid": "RippsJail", "enabled": True}]
+        self.agent.cap["grants"] = [{"slot": "wl0.1", "vlan": 40}, {"slot": "wl1.1", "vlan": 40}]
+        if shared:
+            self.agent.cap["sharedVlans"] = True
+        self.agent.assignments = [{"slot": "wl0.1", "vlan": 40, "state": "active", "error": None}]
+        self.agent.stations = ["02:de:00:00:00:24"]
+        self.run_ctl("survey")
+
+    def slot_rows(self):
+        status = self.ctl.aethon_status(self.ctl.load_state(), {"id": "ap-one", "kind": "ap", "label": "AP"})
+        return {r["slot"]: r for r in status["slots"]}
+
+    def test_shared_vlan_join(self):
+        self.both_bands(shared=True)
+        [iot] = self.slot_rows()["wl1.1"]["choices"]
+        self.assertEqual((iot["network"], iot["sharedWith"]), ("iot", [{"slot": "wl0.1", "ssid": "RippsJail"}]))
+        self.agent.plan_extra = {"joinsExistingVlan": True, "operations": [{}] * 2, "rollback": [{}] * 2}
+        planned = self.run_ctl("plan", {"slot": "wl1.1", "network": "iot"})
+        self.assertEqual((planned["plan"]["joinsExistingVlan"], planned["plan"]["operations"]), (True, 2))
+        self.assertTrue(self.run_ctl("stage", {"slot": "wl1.1", "network": "iot", "seconds": 120})["ok"])
+        self.assertEqual(self.agent.calls[-1], ("POST", "/v1/assignments/stage", {"slot": "wl1.1", "vlan": 40, "seconds": 120}))
+        # The 2.4 GHz station renewing its VLAN 40 lease proves nothing about wl1.1.
+        self.leases = [{"ip": "10.40.0.24", "mac": "02:de:00:00:00:24", "since": self.ctl.now()}]
+        self.assertEqual(self.run_ctl("check")["result"]["outcome"], "needs-acceptance")
+        self.agent.elsewhere = {"02:de:00:00:00:50": "wl1.1"}
+        self.assertEqual(self.run_ctl("check")["result"]["outcome"], "waiting")
+        self.leases.append({"ip": "10.40.0.50", "mac": "02:de:00:00:00:50", "since": self.ctl.now()})
+        result = self.run_ctl("check")["result"]
+        self.assertEqual(result["outcome"], "confirmed")
+        self.assertEqual(result["evidence"]["verified"], [{"mac": "02:de:00:00:00:50", "ip": "10.40.0.50"}])
+
+    def test_older_agent_keeps_one_slot_per_vlan(self):
+        self.both_bands(shared=False)
+        self.assertEqual(self.slot_rows()["wl1.1"]["choices"], [])
+        refused = self.run_ctl("plan", {"slot": "wl1.1", "network": "iot"})
+        self.assertIn("already carries wl0.1", refused["error"])
+        self.assertIn("0.1.0-alpha.5", refused["error"])
+        self.assertIn("already carries wl0.1", self.run_ctl("stage", {"slot": "wl1.1", "network": "iot", "seconds": 120})["error"])
+        self.assertEqual(self.agent.posts(), [])
 
     def test_rename(self):
         self.assertIn("1 to 32 bytes", self.run_ctl("rename", {"slot": "wl0.1", "ssid": "x" * 33})["error"])

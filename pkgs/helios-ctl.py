@@ -9091,6 +9091,12 @@ def aethon_target(s, config, data):
     if {"slot": slot, "vlan": network["vlan"]} not in cap["grants"]:
         fail(f"Moving {slot} to {network['label']} (VLAN {network['vlan']}) isn't granted on the AP. "
              f"On the AP run: {aethon_grant_hint(slot, network['vlan'], cap['managementVlan'])}")
+    if not cap["sharedVlans"]:
+        state = aethon.assignments_observation(aethon.get(config, "assignments"))
+        others = sorted(a["slot"] for a in state["assignments"] if a["vlan"] == network["vlan"] and a["slot"] != slot)
+        if others:
+            fail(f"{network['label']} (VLAN {network['vlan']}) already carries {', '.join(others)}, and this AP's Aethon "
+                 "gives each VLAN to one Wi-Fi network. Sharing a VLAN needs Aethon 0.1.0-alpha.5 or later.")
     return slot, network
 
 

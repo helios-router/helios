@@ -566,16 +566,18 @@ async function checkAethon(page) {
   await writable.getByText(/run aethon unassign \/jffs\/aethon wl0\.1 on the AP first/).waitFor();
   const network = writable.getByRole("combobox", {name: "Network for Demo Guest"});
   const offered = await network.locator("option").allTextContents();
-  if (offered.join("|") !== "Choose a network…|Strict (VLAN 50)") throw new Error(`unexpected network choices: ${offered}`);
-  await network.selectOption("strict");
+  // The demo agent shares VLANs (Aethon alpha.5): VLAN 40 is offered though Demo IoT already uses it
+  if (offered.join("|") !== "Choose a network…|IoT (VLAN 40)|Strict (VLAN 50)") throw new Error(`unexpected network choices: ${offered}`);
+  await network.selectOption("iot");
   await writable.getByRole("button", {name: "Move", exact: true}).click();
   const move = page.getByRole("dialog", {name: "Move “Demo Guest”"});
-  await move.getByText(/to Strict \(VLAN 50\)/).waitFor();
+  await move.getByText(/to IoT \(VLAN 40\)/).waitFor();
+  await move.getByText(/Joins the VLAN 40 network that “Demo IoT” \(wl0\.1\) already uses; only this Wi-Fi network drops briefly/).waitFor();
   await move.getByRole("button", {name: "Move", exact: true}).click();
   const moving = page.getByRole("dialog", {name: "Moving “Demo Guest” on Demo Aethon"});
   await moving.getByText(/No devices are connected/).waitFor();
   await moving.getByRole("button", {name: "Keep without checking", exact: true}).click();
-  await moving.getByText(/is now on Strict \(VLAN 50\)/).waitFor();
+  await moving.getByText(/is now on IoT \(VLAN 40\)/).waitFor();
   await moving.getByRole("button", {name: "Close", exact: true}).click();
   await writable.getByText(/run aethon unassign \/jffs\/aethon wl1\.1 on the AP first/).waitFor();
   // Renames warn that all Wi-Fi on the AP restarts
