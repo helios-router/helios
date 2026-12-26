@@ -54,6 +54,7 @@ def TestOneInput(data):
     try:
         _check_ssid(data.decode("utf-8"))
     except UnicodeDecodeError:
+        # Not UTF-8 text, so not an SSID HeliOS would send: nothing to check.
         pass
     try:
         obj = json.loads(data, object_pairs_hook=aethon.unique_object)

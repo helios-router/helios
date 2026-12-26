@@ -525,7 +525,9 @@ class WriteTransport(unittest.TestCase):
                 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
             except PermissionError:
                 self.skipTest("sandbox blocks socket creation")
+                return
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(cert, key)
             server.socket = ctx.wrap_socket(server.socket, server_side=True)
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -662,6 +664,7 @@ class ControllerWrites(unittest.TestCase):
             try:
                 self.ctl.cmd_aethon(SimpleNamespace(action=action, id="ap-one"))
             except SystemExit:
+                # fail() exits after printing its JSON error; the test reads that output.
                 pass
         return json.loads(output.getvalue())
 
