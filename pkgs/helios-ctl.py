@@ -8961,7 +8961,7 @@ def aethon_status(s, device):
     try:
         result["knownSlots"] = [aethon.slot_name(x["slot"]) for x in snapshot["survey"]["inventory"]["ssidSlots"]][:64]
     except (KeyError, TypeError, ValueError):
-        pass
+        pass  # No usable survey yet: AP commands asks for a Survey to list the slots.
     result["surveyedAt"] = snapshot.get("time")
     result["health"] = snapshot.get("health", "not surveyed")
     if result["health"] != "reachable":
