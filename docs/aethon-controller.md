@@ -3,8 +3,9 @@
 ## Boundaries and qualification
 
 This implements the controller portion of the Aethon v1 handoff. HeliOS owns
-networks, DHCP, firewall and QoS. Aethon owns AP forwarding; no forwarding or
-wireless settings are written by this controller. The original RT-AX88U,
+networks, DHCP, firewall and QoS. Aethon owns AP forwarding; the controller
+changes it only within grants the AP's owner made on the AP (see "Owner-granted
+writes" below). The original RT-AX88U,
 Merlin 388.13, has demonstrated guest SSID-to-VLAN forwarding and local timeout recovery. Do not enable
 per-station dynamic VLAN forwarding, PPSK, or restricted onboarding on that unit.
 Owner-supplied probes on 2026-12-06 found neither radio advertises AP/VLAN
@@ -13,11 +14,24 @@ parser strings. Treat standard per-station RADIUS/PPSK VLAN forwarding as
 unsupported on Merlin 388.13 unless new evidence qualifies it. Prioritize
 separate guest BSS bridges on the tagged uplink; retain RADIUS for qualified APs.
 
-The current controller intentionally implements **only GET capabilities, inventory and clients**. Even a future advertisement of write support is not permission to
-write: plan/stage/confirm, local grants, mTLS, independent verification and
-rollback need a separately qualified protocol/backend. Automatic AP enrollment
-is deferred until the agent implements its side of the enrollment protocol.
-No MerVLAN installation, arbitrary command, NVRAM access, or remote AP writes.
+Writes are **alpha**. The controller sends exactly the typed requests of
+Aethon's "Guest SSID assignments (alpha)" API (Aethon 0.1.0-alpha.4 or later):
+plan, stage, confirm and roll back a guest SSID's move onto a tagged VLAN, and
+rename an SSID. The AP's owner grants each exact slot→VLAN pair and each
+renamable slot locally with `aethon grant`; no HTTP request can create or widen
+a grant, use the AP's management VLAN, or return a guest to the AP's main LAN
+(that needs `aethon unassign` on the AP). Advertised write support alone is not
+permission: an AP must also list the grant, and HeliOS only offers VLANs that
+are both granted and one of its own applied networks.
+
+What is **not** there yet, and why this is alpha: write requests use the same
+bearer token and certificate pin as reads, without mutual TLS, so a stolen token
+can make any change the owner granted (never more). Aethon has no privilege
+separation between its listener and its worker yet. Reconcile after an AP reboot
+or wireless restart is qualified in Aethon's namespace lab, not yet on the
+RT-AX88U itself. Automatic AP enrollment is deferred until the agent implements
+its side of the enrollment protocol. No MerVLAN installation, arbitrary
+command, raw NVRAM access, station moves or PPSK.
 
 ## AP pairing
 
@@ -173,7 +187,7 @@ as a manual fallback. Aethon now reports wireless associations via inventory.wir
 GET /v1/clients, but station VLANs remain unknown. Hardware shows these
 read-only observations and RADIUS service health. An incomplete survey is
 not proof of disconnection. Association MACs never authorize network access.
-Manual surveys cache sanitized observations privately for five minutes. Stale or failed surveys are not shown as current associations. Desired SSID mappings are ordinary Hardware state, not AP writes. The controller compares each BSS with consistent bridge/member/tagged-link readback; native VLANs and ambiguous paths remain unknown. Matching topology is not proof of dataplane isolation or persistence. Transaction countdown, rollback and recovery status are unavailable until the HTTP API exposes them.
+Manual surveys cache sanitized observations privately for five minutes. Stale or failed surveys are not shown as current associations. Desired SSID mappings are ordinary Hardware state, not AP writes. The controller compares each BSS with consistent bridge/member/tagged-link readback; native VLANs and ambiguous paths remain unknown. Matching topology is not proof of dataplane isolation or persistence. For agents with writes, the survey also stores the AP's grants, confirmed assignments (active, drift or error) and any pending change.
 
 Restricted onboarding is deliberately unavailable (default deny). A later
 implementation requires a valid separately issued low-privilege credential,
@@ -195,10 +209,62 @@ The first future write must use a locally authorized spare guest slot on
 a single independently identified Ethernet uplink. The switch port must
 preserve its native management path and carry the approved tagged data VLAN.
 No extra cable per VLAN is necessary. The synthetic fixture's eth0 is not
-a hardware decision. The preview is local-only, handles one guest slot,
-and is not an authorization grant. Keep all HTTP writes disabled until the
-agent's typed plan/stage/confirm, local approvals, mTLS, rollback and hardware
-qualification are available.
+a hardware decision. Aethon's local grants and typed plan/stage/confirm with
+its independent watchdog now carry this over HTTP (next section); mTLS and
+hardware qualification of reconcile are still open.
+
+## Owner-granted writes (alpha)
+
+`pkgs/aethon.py` holds the client and every decision; `helios-ctl aethon
+plan|stage|check|confirm|rollback|rename ID` reads a JSON body on stdin and
+Photosphere only drives these steps.
+
+| Step | Controller | AP |
+|---|---|---|
+| plan | Maps the HeliOS network to its VLAN, re-reads capabilities, refuses anything not granted. | Previews operations, rollback, associated clients and add-on conflicts. Changes nothing. |
+| stage | Plans again and refuses on any conflict, then stages with a 120 s window. Records the transaction privately (`ID.json.change`). | Takes the guest BSS down, moves it onto a tagged VLAN bridge, brings it up, arms its watchdog. |
+| check | Confirms, rolls back or waits (below). | Reports the transaction; 404 once its watchdog rolled it back. |
+| rollback | Operator's undo. | Restores the slot on its main bridge now. |
+
+Verification uses HeliOS's own Kea lease file: confirm only when a station the
+AP lists on that slot (`GET /v1/clients`) holds a lease on the target network's
+subnet that was granted or renewed after the stage (Kea's lease start, with five
+seconds of slack). A lease from before the move, on another subnet or for
+another MAC proves nothing. If the AP lists no stations on the slot, the
+operator may explicitly keep the change without verification ("Keep without
+checking"); if the AP can't list associations at all, there is nothing to
+verify and the change is left to roll back. With five seconds or less left
+(the earlier of HeliOS's own deadline, counted from before the stage request,
+and the AP's `remainingSeconds`), an unverified change is rolled back. A
+refused confirm is followed by a rollback. If nobody is watching, the AP's
+watchdog rolls back on its own.
+
+Renames check the slot is in the AP's `ssidRename` list and that no move is
+pending. HeliOS refuses exactly the SSIDs Aethon's `valid_ssid` refuses
+(`src/assign.rs`), so both sides accept identical names. An SSID must:
+
+- be 1–32 bytes of UTF-8;
+- not start or end with U+0020 (an ordinary space);
+- contain none of: Unicode Cc controls (U+0000–U+001F, U+007F–U+009F), U+00A0,
+  U+00AD, U+034F, U+061C, U+115F, U+1160, U+1680, U+17B4, U+17B5,
+  U+180B–U+180F, U+2000–U+200F, U+2028–U+202F, U+205F–U+206F, U+3000, U+3164,
+  U+E000–U+F8FF, U+FE00–U+FE0E (U+FE0F, the emoji selector, stays allowed),
+  U+FEFF, U+FFA0, U+FFF0–U+FFFB, U+1BCA0–U+1BCA3, U+1D173–U+1D17A,
+  U+E0000–U+E0FFF (all of plane 14) and U+F0000–U+10FFFF.
+
+The rule is an explicit codepoint table (`SSID_REFUSED` in `pkgs/aethon.py`,
+mirrored in Photosphere), not `str.isprintable()`, which rejects unassigned
+codepoints and allows some of these. A test checks that Photosphere's copy
+matches. Photosphere checks a new name before sending it, and shows these
+characters in any SSID an AP reports as `⟨U+XXXX⟩` (and a space at either end
+as `⟨U+0020⟩`), because a neighbour can broadcast any name. Every radio on
+the AP restarts. HeliOS's desired SSID mappings are keyed by SSID name and are
+not renamed with it.
+
+AP requests for writes use a 35 s timeout (Aethon asks for at least 30 s), run
+outside HeliOS's global lock with a per-AP lock, and are logged to syslog
+without credentials. Errors are the AP's own reason, reduced to one printable
+line; 403 means not granted, 409 a state conflict, 429 the 60 s cooldown.
 
 ## Physical qualification
 
@@ -211,7 +277,6 @@ tagged data VLANs over one cable. Manually configured runtime-only SSID
 mappings work, but persistent reconciliation and fail-closed wireless restart
 behavior remain unqualified. No switch MAC-based VLAN classification is
 supported. These observations do not hardcode VLAN IDs into HeliOS.
-The API remains GET-only, including on qualified hardware.
 
 ## Local testing
 
@@ -226,7 +291,8 @@ The unit suite exercises real OpenSSL certificate registration and revocation,
 policy restriction, network changes and removal, expanded client and topology
 observations, old-agent compatibility and malformed observations,
 private file modes, a simulated HTTPS AP with good and bad credentials/pins,
-and the absence of write endpoints. The NixOS VM suite runs
+write request validation, JSON POSTs over the pinned transport, and the
+stage/verify/confirm/rollback decisions against a fake agent and lease data. The NixOS VM suite runs
 the real FreeRADIUS service with two certificate identities, an unknown
 identity, revocation, a simulated TLS AP and a NAS sending client-supplied
 VLAN attributes. The VM test is wired into CI. This is not a test of Broadcom
@@ -245,7 +311,7 @@ tests/verify-aethon.sh --browser
 
 The first command checks Python and JavaScript syntax, the focused controller
 and enrollment tests, deterministic randomized authorization cases, conservative
-VLAN observation, the read-only endpoint allowlist, and synthetic demo
+VLAN observation, the endpoint allowlist, and synthetic demo
 identifiers. Strict mode makes skipped focused tests a failure.
 Full mode runs the existing controller regression suite; VM mode builds the
 isolated NixOS RADIUS/Aethon test without activation. Browser mode needs

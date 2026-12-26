@@ -8935,6 +8935,9 @@ def aethon_status(s, device):
         result["pending"] = {k: pending[k] for k in ("address", "port", "arch")}
     if not paired:
         return result
+    change = aethon_change_read(hid)
+    if change:
+        result["change"] = aethon_change_view(change)
     snapshot = read_json(aethon_snapshot_path(hid), {}) or {}
     if not isinstance(snapshot, dict):
         return result
@@ -8946,7 +8949,9 @@ def aethon_status(s, device):
         result["health"] = "stale"
         return result
     result.update(snapshot.get("survey", {}))
-    result["writeSupported"] = False
+    if result.get("writeSupported"):
+        result["transactionStatus"] = "available"
+        result["slots"] = aethon.write_slots(result, aethon_write_networks(s))
     result["assignments"] = aethon.ssid_assignments(result["inventory"], device.get("ssids", []),
                                                      s.get("networks") or CATALOG.get("defaults", []))
     return result
@@ -8973,8 +8978,250 @@ def aethon_associations(s):
     return associations
 
 
+def aethon_change_path(hid):
+    """A staged assignment waiting for HeliOS to verify and confirm it."""
+    return aethon_path(hid) + ".change"
+
+
+AETHON_CHANGE_KEYS = {"transaction", "slot", "interface", "vlan", "network", "label", "prefix", "stagedAt", "deadline"}
+
+
+def aethon_change_read(hid):
+    import aethon
+    try:
+        data = aethon._private_json(aethon_change_path(hid))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or set(data) != AETHON_CHANGE_KEYS:
+        return None
+    try:
+        aethon.transaction_id(data["transaction"])
+        aethon.slot_name(data["slot"])
+        aethon.vlan_id(data["vlan"])
+        ipaddress.IPv4Network(str(data["prefix"]) + ".0/24")
+    except ValueError:
+        return None
+    if type(data["stagedAt"]) is not int or type(data["deadline"]) is not int:
+        return None
+    return data
+
+
+def aethon_change_view(change):
+    return {**{k: change[k] for k in ("transaction", "slot", "vlan", "network", "label", "stagedAt", "deadline")},
+            "remainingSeconds": max(0, change["deadline"] - now())}
+
+
+def aethon_write_networks(s):
+    """Applied HeliOS networks (Kea serves their leases), labelled as in Networks."""
+    labels = {n["name"]: n.get("label") for n in s.get("networks") or CATALOG.get("defaults", [])}
+    return [{"name": n["name"], "label": labels.get(n["name"]) or n.get("label") or n["name"], "vlan": n["vlan"], "prefix": n["prefix"]}
+            for n in CFG.get("networks", []) if type(n.get("vlan")) is int and isinstance(n.get("prefix"), str)]
+
+
+def aethon_unlink(*paths):
+    for path in paths:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass  # Already absent.
+
+
+class AethonLock:
+    """One change at a time per AP, without holding HeliOS's global lock during slow AP calls."""
+
+    def __init__(self, hid):
+        self.path = aethon_path(hid) + ".lock"
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        self.f = open(self.path, "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def aethon_grant_hint(slot, vlan=None, management=None):
+    if vlan is None:
+        return f"aethon grant /jffs/aethon --ssid-name {slot}"
+    if management is None:
+        return f"aethon grant /jffs/aethon --uplink UPLINK --management-vlan MANAGEMENT_VLAN {slot} {vlan}"
+    return f"aethon grant /jffs/aethon {slot} {vlan}"
+
+
+def aethon_write_failure(error):
+    """The AP refused a write: say why, in its words where it gave them."""
+    reason = f" ({error.reason})" if error.reason else ""
+    if error.status == 401:
+        return "Aethon rejected HeliOS's token. Choose Set up again and run the new command on the AP."
+    if error.status == 403:
+        return "The AP's owner hasn't allowed this change" + reason + ". Grant it on the AP with “aethon grant”, then Survey again."
+    if error.status == 409:
+        return "The AP can't make this change right now" + reason + "."
+    if error.status == 429:
+        return "Aethon allows one change a minute. Wait a minute and try again."
+    if error.status == 404:
+        return "The AP doesn't know this change any more" + reason + "."
+    return "The AP refused the change" + reason + "."
+
+
+def aethon_input(keys, optional=()):
+    import aethon
+    try:
+        data = json.loads(sys.stdin.read(1025) or "{}", object_pairs_hook=aethon.unique_object)
+    except ValueError:
+        fail("expected a JSON object on stdin")
+    if not isinstance(data, dict) or not set(keys) <= set(data) <= set(keys) | set(optional):
+        fail("expected " + ", ".join(sorted(keys)))
+    return data
+
+
+def aethon_target(s, config, data):
+    """A slot and HeliOS network, checked against what the AP grants right now."""
+    import aethon
+    slot = aethon.slot_name(data["slot"])
+    network = next((n for n in aethon_write_networks(s) if n["name"] == data["network"]), None)
+    if network is None:
+        fail("Choose one of HeliOS's applied networks.")
+    cap = aethon.write_capabilities(aethon.get(config, "capabilities"))
+    if not cap["writeSupported"]:
+        fail("This AP's Aethon doesn't accept changes. It needs Aethon 0.1.0-alpha.4 or later and a grant on the AP.")
+    if {"slot": slot, "vlan": network["vlan"]} not in cap["grants"]:
+        fail(f"Moving {slot} to {network['label']} (VLAN {network['vlan']}) isn't granted on the AP. "
+             f"On the AP run: {aethon_grant_hint(slot, network['vlan'], cap['managementVlan'])}")
+    return slot, network
+
+
+def aethon_resurvey(hid, config):
+    """Refresh the cached survey after a change; the change itself already succeeded."""
+    import aethon
+    try:
+        aethon.private_write(aethon_snapshot_path(hid), {"time": now(), "health": "reachable", "survey": aethon.survey(config)})
+    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException):
+        pass  # Survey again from Hardware.
+
+
+def aethon_write(a, s, ap, config):
+    import aethon
+    hid = a.id
+    if a.action == "plan":
+        require_idle_apply()
+        slot, network = aethon_target(s, config, aethon_input({"slot", "network"}))
+        return {"plan": aethon.plan(config, slot, network["vlan"]), "network": network["name"], "label": network["label"]}
+    if a.action == "stage":
+        require_idle_apply()
+        data = aethon_input({"slot", "network", "seconds"})
+        waiting = aethon_change_read(hid)
+        if waiting:
+            status = aethon.transaction(config, waiting["transaction"])
+            if status is not None and status["pending"]:
+                fail("A change to this AP is already waiting to be confirmed.")
+            aethon_unlink(aethon_change_path(hid))   # finished or undone while nobody watched
+        slot, network = aethon_target(s, config, data)
+        slots = (read_json(aethon_snapshot_path(hid), {}) or {}).get("survey", {}).get("inventory", {}).get("ssidSlots", [])
+        interface = next((x.get("interface") for x in slots if x.get("slot") == slot and x.get("interface")), slot)
+        started = now()
+        preview, staged = aethon.begin(config, slot, network["vlan"], data["seconds"])
+        change = {"transaction": staged["transaction"], "slot": slot, "interface": aethon.interface_name(interface),
+                  "vlan": network["vlan"], "network": network["name"], "label": network["label"], "prefix": network["prefix"],
+                  # The AP's watchdog started during the request: count from before it, to stay early.
+                  "stagedAt": started, "deadline": started + staged["confirmWithinSeconds"]}
+        aethon.private_write(aethon_change_path(hid), change)
+        syslog.syslog(syslog.LOG_NOTICE, f"Aethon staged {slot} -> VLAN {network['vlan']} on {hid}: {staged['transaction']}")
+        return {"plan": preview, "change": aethon_change_view(change)}
+    if a.action in ("check", "confirm"):
+        data = aethon_input(set(), ("acceptNoClients",))
+        change = aethon_change_read(hid)
+        if change is None:
+            fail("No change is waiting on this AP.")
+        accept = a.action == "confirm" and data.get("acceptNoClients") is True
+        result = aethon.advance(config, change, parse_leases(), now(), accept)
+        if result["outcome"] in ("confirmed", "rolled-back"):
+            aethon_unlink(aethon_change_path(hid))
+            syslog.syslog(syslog.LOG_NOTICE, f"Aethon change {change['transaction']} on {hid}: {result['outcome']}"
+                          + (f" ({result['reason']})" if result.get("reason") else ""))
+            aethon_resurvey(hid, config)
+        return {"result": result, "change": aethon_change_view(change)}
+    if a.action == "rollback":
+        aethon_input(set())
+        change = aethon_change_read(hid)
+        if change is None:
+            fail("No change is waiting on this AP.")
+        aethon.rollback(config, change["transaction"])
+        aethon_unlink(aethon_change_path(hid))
+        syslog.syslog(syslog.LOG_NOTICE, f"Aethon change {change['transaction']} on {hid}: rolled back by the operator")
+        aethon_resurvey(hid, config)
+        return {"result": {"outcome": "rolled-back", "reason": "operator"}}
+    if a.action == "rename":
+        require_idle_apply()
+        data = aethon_input({"slot", "ssid"})
+        slot, ssid = aethon.slot_name(data["slot"]), aethon.ssid_name(data["ssid"])
+        cap = aethon.write_capabilities(aethon.get(config, "capabilities"))
+        if slot not in cap["renameSlots"]:
+            fail(f"Renaming {slot} isn't allowed on the AP. On the AP run: {aethon_grant_hint(slot)}")
+        if aethon_change_read(hid):
+            fail("Finish the waiting network change on this AP first.")
+        result = aethon.rename_ssid(config, slot, ssid)
+        syslog.syslog(syslog.LOG_NOTICE, f"Aethon renamed {slot} on {hid}")
+        # Wireless is restarting; show the new name now and survey again later.
+        snapshot = read_json(aethon_snapshot_path(hid), {}) or {}
+        for x in snapshot.get("survey", {}).get("inventory", {}).get("ssidSlots", []):
+            if x.get("slot") == slot:
+                x["ssid"] = ssid
+        if snapshot.get("survey"):
+            aethon.private_write(aethon_snapshot_path(hid), snapshot)
+        return {"rename": result}
+    fail("unknown Aethon action")
+
+
+AETHON_WRITE_ACTIONS = ("plan", "stage", "check", "confirm", "rollback", "rename")
+
+
+def cmd_aethon_write(a):
+    import aethon
+    s = load_state()
+    ap = next((d for d in s.get("hardware") or [] if d["id"] == a.id and d["kind"] == "ap"), None)
+    if ap is None:
+        fail("select an existing access point in Hardware")
+    try:
+        config = aethon.private_read(aethon_path(a.id))
+    except FileNotFoundError:
+        fail("Pair this AP with Aethon first.")
+    except (OSError, ValueError):
+        fail("HeliOS's pairing for this AP is unreadable. Pair it again.")
+    aethon_network(config["address"])
+    with AethonLock(a.id):
+        def write_timeout(signum, frame):
+            raise TimeoutError("Aethon write deadline exceeded")
+        previous = signal.signal(signal.SIGALRM, write_timeout)
+        # plan + stage can each take Aethon's full 35 s
+        signal.alarm(90)
+        try:
+            result = aethon_write(a, s, ap, config)
+        except aethon.APError as e:
+            syslog.syslog(syslog.LOG_WARNING, f"Aethon {a.action} refused on {a.id}: HTTP {e.status}")
+            fail(aethon_write_failure(e))
+        except ValueError as e:
+            fail(aethon_failure(a.action, config, e) if "pin mismatch" in str(e) else str(e))
+        except (TimeoutError, socket.timeout):
+            syslog.syslog(syslog.LOG_WARNING, f"Aethon {a.action} timed out on {a.id}")
+            fail("The AP didn't answer in time. A staged change is undone by the AP's watchdog unless HeliOS confirms it.")
+        except (OSError, TypeError, KeyError, http.client.HTTPException) as e:
+            syslog.syslog(syslog.LOG_WARNING, f"Aethon {a.action} failed on {a.id}")
+            fail(aethon_failure(a.action, config, e))
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
+    out({"ok": True, **result})
+
+
 def cmd_aethon(a):
     import aethon
+    if a.action in AETHON_WRITE_ACTIONS:
+        cmd_aethon_write(a)
+        return
     path = aethon_path(a.id)
     with Lock():
         if a.action == "forget":
@@ -8983,7 +9230,7 @@ def cmd_aethon(a):
                 os.unlink(path)
             except FileNotFoundError:
                 pass  # Already absent.
-            for leftover in (aethon_snapshot_path(a.id), aethon_pending_path(a.id)):
+            for leftover in (aethon_snapshot_path(a.id), aethon_pending_path(a.id), aethon_change_path(a.id)):
                 try:
                     os.unlink(leftover)
                 except FileNotFoundError:
@@ -11282,7 +11529,7 @@ def main():
     x.add_argument("identity")
     x.set_defaults(fn=cmd_radius_revoke)
     x = sub.add_parser("aethon")
-    x.add_argument("action", choices=["prepare", "pair", "survey", "forget"])
+    x.add_argument("action", choices=["prepare", "pair", "survey", "forget", *AETHON_WRITE_ACTIONS])
     x.add_argument("id")
     x.set_defaults(fn=cmd_aethon)
     sub.add_parser("hardware").set_defaults(fn=cmd_hardware)

@@ -8,6 +8,18 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- **Change access points from Photosphere (alpha).** In **Devices → Hardware**, an AP running
+  Aethon 0.1.0-alpha.4 or later lists its Wi-Fi networks. Where you allowed it on the AP with
+  `aethon grant`, you can move a guest Wi-Fi network onto one of your networks (for example, a
+  guest network onto IoT) and rename Wi-Fi networks. A move is checked before it's kept:
+  HeliOS confirms it only once a device on that Wi-Fi gets an address on the new network, or
+  you choose to keep it with nobody connected. Otherwise the AP undoes it by itself within two
+  minutes. Once confirmed, the AP keeps the network on its VLAN after reboots and Wi-Fi
+  restarts. A rename restarts all Wi-Fi on that AP, and devices must rejoin by the new name.
+  New names must be visible text, with no space at either end. Hidden characters in Wi-Fi
+  names an AP reports, such as invisible or direction-changing ones, are shown as `⟨U+XXXX⟩`.
+  HeliOS can never change what you granted or move a network back to the AP's main LAN.
+  See [Access points and Aethon](https://github.com/helios-router/helios/wiki/Access-Points-and-Aethon).
 - **NixOS release upgrades from Photosphere**, on **System → Updates**. A new NixOS release is
   a major upgrade, so it has its own card, apart from regular updates. The card shows when
   your release stops getting security fixes, what can go wrong if you upgrade and what
