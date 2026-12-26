@@ -62,6 +62,12 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Log AI's daily summary now says when the router went off without shutting down (a power
+  cut, a hang or a reset). On 2026-12-24 it called the journal file left open by a power cut
+  "corruption" and suggested checking the disk.
+- Log AI: harmless notices at every boot (kernel hardware and firmware notes, D-Bus, lldpd,
+  systemd-oomd, ntfy) are muted, and lines that quote a Nix store path no longer count as
+  new after each update.
 - Photosphere shows up in Cockpit again on NixOS 26.11. After the move to 26.11, signing in
   only showed Cockpit's own pages and Photosphere was "not found". The router itself
   and `helios-ctl` over SSH were not affected.
