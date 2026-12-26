@@ -402,7 +402,7 @@
   const demoPaired = new Set();
   const demoWritable = new Set();   // fixture APs whose demo agent accepts owner-granted changes
   const demoPending = {};   // Set up issued, fingerprint not yet entered
-  // Owner-granted writes (Aethon alpha.4 API) on the fixture AP only; synthetic grants and transactions.
+  // Owner-granted writes (Aethon alpha.4 API, shared VLANs from alpha.5) on the fixture AP only; synthetic grants and transactions.
   const demoWrite = {};
   function demoWriteState(id) {
     return demoWrite[id] ||= {
@@ -413,16 +413,17 @@
       grants: [{ slot: "wl0.1", vlan: 40 }, { slot: "wl1.1", vlan: 40 }, { slot: "wl1.1", vlan: 50 }],
       rename: ["wl0", "wl1.1"],
       assignments: [{ slot: "wl0.1", vlan: 40, state: "active", error: null }],
-      change: null, cooldown: 0 };
+      sharedVlans: true, change: null, cooldown: 0 };
   }
   function demoSlots(w) {
     const byVlan = Object.fromEntries(networks.map(n => [n.vlan, n]));
-    const used = new Set(w.assignments.map(a => a.vlan));
     return w.slots.map(slot => {
       const a = w.assignments.find(x => x.slot === slot.slot);
       const granted = w.grants.filter(g => g.slot === slot.slot && g.vlan !== 30).map(g => g.vlan);
       return { ...slot, assignment: a ? { ...a, network: byVlan[a.vlan]?.name || null, label: byVlan[a.vlan]?.label || null } : null,
-        choices: a ? [] : granted.filter(v => byVlan[v] && !used.has(v)).map(v => ({ network: byVlan[v].name, label: byVlan[v].label || byVlan[v].name, vlan: v })),
+        choices: a ? [] : granted.filter(v => byVlan[v]).map(v => ({ network: byVlan[v].name, label: byVlan[v].label || byVlan[v].name, vlan: v,
+            sharedWith: w.assignments.filter(x => x.vlan === v && x.slot !== slot.slot).map(x => ({ slot: x.slot, ssid: w.slots.find(y => y.slot === x.slot)?.ssid || null })) }))
+          .filter(c => w.sharedVlans || !c.sharedWith.length),
         unmatchedGrants: granted.filter(v => !byVlan[v]), renamable: w.rename.includes(slot.slot) };
     });
   }
@@ -434,11 +435,16 @@
     const vlan = networks.find(n => n.name === network)?.vlan;
     const base = { paired: true, health: "reachable", surveyedAt: Math.floor(T()), writeSupported: writable, status: writable ? "writable" : "read-only",
       advertisedMethods: writable ? ["ssid"] : [], transactionStatus: writable ? "available" : "unavailable",
-      grants: writable ? w.grants : [], managementVlan: writable ? 30 : null, renameSlots: writable ? w.rename : [],
+      grants: writable ? w.grants : [], managementVlan: writable ? 30 : null, renameSlots: writable ? w.rename : [], sharedVlans: writable && w.sharedVlans,
       assignments: [{...slot, desiredNetwork: network || null, desiredVlan: vlan || null, observedVlan: 40, bridge: "br40", taggedParent: "eth0", status: !network ? "unconfigured" : vlan === 40 ? "topology-match" : "drift"}],
       inventory: { model: "Demo AP (simulated)", firmwareBuild: "388.13", radios: ["eth6"], ssidSlots: slots,
         wirelessClients: { complete: true, interfaces: slots.filter(x => x.slot !== "wl0").map(x => ({interface: x.interface, associationAvailable: true, apIsolate: true})), clients: [] },
         topology: { complete: true, links: [{name: "eth0", carrier: true}], bridges: [{name: "br40", members: ["eth0.40", "wl0.1"]}], vlans: [{name: "eth0.40", vlan: 40, parent: "eth0"}] } } };
+    // What Photosphere's "AP commands" fills in: the AP's home network (its management VLAN) and the slots.
+    const home = networks.find(n => n.vlan === 30);
+    Object.assign(base, { apNetworks: networks.filter(n => typeof n.vlan === "number").map(n => ({ name: n.name, label: n.label || n.name, vlan: n.vlan })),
+      knownSlots: slots.map(x => x.slot),
+      ...(home ? { apHome: { address: home.prefix + ".20", network: home.name, label: home.label || home.name, vlan: home.vlan, helios: home.prefix + ".1" } } : {}) });
     if (!writable) return base;
     const change = w.change && { ...w.change, remainingSeconds: Math.max(0, Math.round(w.change.deadline - T())) };
     return { ...base, state: { grants: w.grants, managementVlan: 30, assignments: w.assignments, pending: { pending: !!w.change } },
@@ -458,7 +464,10 @@
     if (action === "plan" || action === "stage") {
       const {n, error} = target();
       if (error) return {ok: false, error};
-      const plan = { slot: d.slot, vlan: n.vlan, operations: 7, rollbackOperations: 7, associatedClients: 0, apIsolate: true, conflicts: [], expectedDisconnect: true };
+      // A slot staged onto a VLAN another slot already carries joins that bridge: two operations.
+      const joins = w.assignments.some(a => a.vlan === n.vlan && a.slot !== d.slot);
+      if (joins && !w.sharedVlans) return {ok: false, error: `${n.label} (VLAN ${n.vlan}) already carries another Wi-Fi network, and this AP's Aethon gives each VLAN to one Wi-Fi network. Sharing a VLAN needs Aethon 0.1.0-alpha.5 or later.`};
+      const plan = { slot: d.slot, vlan: n.vlan, operations: joins ? 2 : 7, rollbackOperations: joins ? 2 : 7, associatedClients: 0, apIsolate: true, conflicts: [], expectedDisconnect: true, joinsExistingVlan: joins };
       if (action === "plan") return {ok: true, plan, network: n.name, label: n.label};
       if (w.change) return {ok: false, error: "A change to this AP is already waiting to be confirmed."};
       if (T() < w.cooldown) return {ok: false, error: "Aethon allows one change a minute. Wait a minute and try again."};

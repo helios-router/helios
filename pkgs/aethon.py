@@ -363,8 +363,9 @@ def _grants(value):
 
 def write_capabilities(cap):
     """What an agent lets HeliOS change. Fields older agents lack mean read-only."""
-    if "writeSupported" in cap and type(cap["writeSupported"]) is not bool:
-        raise ValueError("invalid write capability")
+    for key in ("writeSupported", "sharedVlans"):
+        if key in cap and type(cap[key]) is not bool:
+            raise ValueError("invalid write capability")
     supported = cap.get("writeSupported") is True
     methods = _strings(cap.get("assignmentMethods"), 16, lambda x: x if isinstance(x, str) else None)
     permissions = _strings(cap.get("permissions"), 64, lambda x: x if isinstance(x, str) else None)
@@ -372,11 +373,14 @@ def write_capabilities(cap):
     management = vlan_id(management) if management is not None else None
     grants = [g for g in _grants(cap.get("grants")) if g["vlan"] != management]
     rename = _strings(cap.get("ssidRename"), 64, slot_name)
+    # Assignments need the AP's own protected VLAN to compare against.
+    assigns = supported and "ssid" in methods and management is not None
     return {
         "writeSupported": supported,
         "managementVlan": management if supported else None,
-        # Assignments need the AP's own protected VLAN to compare against.
-        "grants": grants if supported and "ssid" in methods and management is not None else [],
+        "grants": grants if assigns else [],
+        # Aethon 0.1.0-alpha.5+: several guest slots may share one VLAN. Older agents give each VLAN one slot.
+        "sharedVlans": assigns and cap.get("sharedVlans") is True,
         "renameSlots": sorted(set(rename)) if supported and "ssid:rename" in permissions else [],
     }
 
@@ -419,12 +423,15 @@ def plan(config, slot, vlan):
         raise ValueError("invalid plan from the AP")
     operations = result.get("operations", [])
     rollback_ops = result.get("rollback", [])
-    if not isinstance(operations, list) or not isinstance(rollback_ops, list):
+    joins = result.get("joinsExistingVlan", False)
+    if not isinstance(operations, list) or not isinstance(rollback_ops, list) or type(joins) is not bool:
         raise ValueError("invalid plan from the AP")
     return {"slot": body["slot"], "vlan": body["vlan"], "operations": len(operations), "rollbackOperations": len(rollback_ops),
             "associatedClients": clients, "apIsolate": optional_bool(result.get("apIsolate")),
             "conflicts": ["".join(c for c in x if c.isprintable())[:200] for x in conflicts[:16]],
-            "expectedDisconnect": result.get("expectedDisconnect") is not False}
+            "expectedDisconnect": result.get("expectedDisconnect") is not False,
+            # The slot joins the bridge of a VLAN another slot already carries: only this slot moves.
+            "joinsExistingVlan": joins}
 
 
 def stage(config, slot, vlan, seconds):
@@ -500,7 +507,8 @@ def write_slots(survey, networks):
     management = survey.get("managementVlan")
     grants = survey.get("grants") or []
     assigned = {a["slot"]: a for a in state.get("assignments") or []}
-    used = {a["vlan"] for a in assigned.values()}
+    shared = survey.get("sharedVlans") is True
+    ssids = {s.get("slot"): s.get("ssid") for s in (survey.get("inventory") or {}).get("ssidSlots") or []}
     by_vlan = {n["vlan"]: n for n in networks if type(n.get("vlan")) is int}
     rows = []
     for slot in (survey.get("inventory") or {}).get("ssidSlots") or []:
@@ -509,13 +517,18 @@ def write_slots(survey, networks):
             continue
         current = assigned.get(name)
         choices, unmatched = network_choices(name, grants, networks, management)
+        for c in choices:
+            c["sharedWith"] = [{"slot": a["slot"], "ssid": ssids.get(a["slot"])}
+                               for a in sorted(assigned.values(), key=lambda a: a["slot"])
+                               if a["vlan"] == c["vlan"] and a["slot"] != name]
         rows.append({
             "slot": name, "interface": slot.get("interface"), "ssid": slot.get("ssid"), "enabled": slot.get("enabled"),
             "assignment": None if current is None else {
                 **current, "network": (by_vlan.get(current["vlan"]) or {}).get("name"),
                 "label": (by_vlan.get(current["vlan"]) or {}).get("label")},
-            # One slot per VLAN, and an assigned slot moves only after `aethon unassign` on the AP.
-            "choices": [] if current else [c for c in choices if c["vlan"] not in used],
+            # An assigned slot moves only after `aethon unassign` on the AP. Agents
+            # without sharedVlans give each VLAN to one slot.
+            "choices": [] if current else [c for c in choices if shared or not c["sharedWith"]],
             "unmatchedGrants": unmatched,
             "renamable": name in (survey.get("renameSlots") or []),
         })
@@ -524,7 +537,9 @@ def write_slots(survey, networks):
 
 def verification(clients, interface, leases, prefix, staged_at):
     """Evidence the staged slot forwards onto the target network: a station on that
-    slot got or renewed a HeliOS DHCP lease on the target subnet after the stage."""
+    slot got or renewed a HeliOS DHCP lease on the target subnet after the stage.
+    Only stations the AP lists on this slot count, so on a shared VLAN a station on
+    another slot (say the other band) with a lease there proves nothing."""
     entry = next((i for i in clients["interfaces"] if i["interface"] == interface), None)
     available = bool(entry and entry["associationAvailable"])
     stations = sorted({c["mac"] for c in clients["clients"] if c["interface"] == interface})

@@ -8938,9 +8938,30 @@ def aethon_status(s, device):
     change = aethon_change_read(hid)
     if change:
         result["change"] = aethon_change_view(change)
+    # What Photosphere needs to write the commands to run on the AP: never the token.
+    try:
+        address = aethon.private_read(aethon_path(hid)).get("address")
+    except (OSError, ValueError, AttributeError):
+        address = None
+    networks = aethon_write_networks(s)
+    result["apNetworks"] = [{k: n[k] for k in ("name", "label", "vlan")} for n in networks]
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except (ValueError, TypeError):
+        ip = None
+    # The network the AP's address is on: its VLAN is the AP's management VLAN, and
+    # HeliOS's .1 there is what `aethon uplink-proof` needs.
+    home = next((n for n in networks if ip and ip in ipaddress.IPv4Network(n["prefix"] + ".0/24")), None)
+    if home:
+        result["apHome"] = {"address": str(ip), "network": home["name"], "label": home["label"],
+                            "vlan": home["vlan"], "helios": home["prefix"] + ".1"}
     snapshot = read_json(aethon_snapshot_path(hid), {}) or {}
     if not isinstance(snapshot, dict):
         return result
+    try:
+        result["knownSlots"] = [aethon.slot_name(x["slot"]) for x in snapshot["survey"]["inventory"]["ssidSlots"]][:64]
+    except (KeyError, TypeError, ValueError):
+        pass  # No usable survey yet: AP commands asks for a Survey to list the slots.
     result["surveyedAt"] = snapshot.get("time")
     result["health"] = snapshot.get("health", "not surveyed")
     if result["health"] != "reachable":
@@ -9091,6 +9112,12 @@ def aethon_target(s, config, data):
     if {"slot": slot, "vlan": network["vlan"]} not in cap["grants"]:
         fail(f"Moving {slot} to {network['label']} (VLAN {network['vlan']}) isn't granted on the AP. "
              f"On the AP run: {aethon_grant_hint(slot, network['vlan'], cap['managementVlan'])}")
+    if not cap["sharedVlans"]:
+        state = aethon.assignments_observation(aethon.get(config, "assignments"))
+        others = sorted(a["slot"] for a in state["assignments"] if a["vlan"] == network["vlan"] and a["slot"] != slot)
+        if others:
+            fail(f"{network['label']} (VLAN {network['vlan']}) already carries {', '.join(others)}, and this AP's Aethon "
+                 "gives each VLAN to one Wi-Fi network. Sharing a VLAN needs Aethon 0.1.0-alpha.5 or later.")
     return slot, network
 
 

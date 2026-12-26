@@ -98,6 +98,10 @@ def TestOneInput(data):
             write = aethon.write_capabilities(obj)
             assert all(g["vlan"] != write["managementVlan"] for g in write["grants"])
             assert write["writeSupported"] or not (write["grants"] or write["renameSlots"])
+            assert type(write["sharedVlans"]) is bool and (not write["sharedVlans"] or write["writeSupported"])
+            assert write["sharedVlans"] == (obj.get("sharedVlans") is True and write["writeSupported"]
+                                            and "ssid" in (obj.get("assignmentMethods") or [])
+                                            and write["managementVlan"] is not None)
         except (ValueError, TypeError):
             # Expected for fuzzed invalid inputs.
             pass

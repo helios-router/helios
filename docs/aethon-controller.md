@@ -24,6 +24,13 @@ a grant, use the AP's management VLAN, or return a guest to the AP's main LAN
 permission: an AP must also list the grant, and HeliOS only offers VLANs that
 are both granted and one of its own applied networks.
 
+Aethon 0.1.0-alpha.5 adds shared VLANs: capabilities carry `"sharedVlans":
+true` (a literal bool, present only when assignments are granted), several
+slots may then hold the same VLAN, and a slot staged onto a VLAN that already
+has a confirmed assignment joins that bridge (`"joinsExistingVlan": true` in
+the plan, two operations; its rollback moves only that slot back to br0).
+Without `sharedVlans`, HeliOS keeps one slot per VLAN.
+
 What is **not** there yet, and why this is alpha: write requests use the same
 bearer token and certificate pin as reads, without mutual TLS, so a stolen token
 can make any change the owner granted (never more). Aethon has no privilege
@@ -221,7 +228,7 @@ Photosphere only drives these steps.
 
 | Step | Controller | AP |
 |---|---|---|
-| plan | Maps the HeliOS network to its VLAN, re-reads capabilities, refuses anything not granted. | Previews operations, rollback, associated clients and add-on conflicts. Changes nothing. |
+| plan | Maps the HeliOS network to its VLAN, re-reads capabilities, refuses anything not granted. For an agent without `sharedVlans`, also refuses a VLAN another slot holds (`GET /v1/assignments`). | Previews operations, rollback, associated clients, add-on conflicts and whether the slot joins an existing VLAN bridge. Changes nothing. |
 | stage | Plans again and refuses on any conflict, then stages with a 120 s window. Records the transaction privately (`ID.json.change`). | Takes the guest BSS down, moves it onto a tagged VLAN bridge, brings it up, arms its watchdog. |
 | check | Confirms, rolls back or waits (below). | Reports the transaction; 404 once its watchdog rolled it back. |
 | rollback | Operator's undo. | Restores the slot on its main bridge now. |
@@ -230,7 +237,10 @@ Verification uses HeliOS's own Kea lease file: confirm only when a station the
 AP lists on that slot (`GET /v1/clients`) holds a lease on the target network's
 subnet that was granted or renewed after the stage (Kea's lease start, with five
 seconds of slack). A lease from before the move, on another subnet or for
-another MAC proves nothing. If the AP lists no stations on the slot, the
+another MAC proves nothing. Only stations the AP lists on the staged slot's own
+interface count, so on a shared VLAN a station on the other slot (say the other
+band) renewing its lease there never confirms the move. If the AP lists no
+stations on the slot, the
 operator may explicitly keep the change without verification ("Keep without
 checking"); if the AP can't list associations at all, there is nothing to
 verify and the change is left to roll back. With five seconds or less left
@@ -238,6 +248,22 @@ verify and the change is left to roll back. With five seconds or less left
 and the AP's `remainingSeconds`), an unverified change is rolled back. A
 refused confirm is followed by a rollback. If nobody is watching, the AP's
 watchdog rolls back on its own.
+
+Hardware's rows (`aethon.write_slots`) offer, per unassigned slot, the granted
+VLANs that are HeliOS networks; each choice lists `sharedWith`, the other slots
+already assigned to it. Agents without `sharedVlans` get only choices nobody
+else holds; with it, shared choices stay and Photosphere's preview names the
+slots the move joins. An assigned slot still moves only after `aethon unassign`.
+
+Grants stay local to the AP. Photosphere's **AP commands** dialog only writes
+the SSH commands for the owner to run (`ssh`, `aethon uplink-proof`, `aethon
+grant`/`revoke` for a slot→VLAN pair or `--ssid-name`, `aethon unassign`,
+`aethon assignments`) and sends nothing. `aethon_status` gives it `apHome` (the
+applied network holding the paired address: its VLAN is the management VLAN
+for a first grant, and its `.1` is the `uplink-proof` controller address),
+`apNetworks` and `knownSlots` (kept from an old survey). It never includes the
+token or pin. Free-text fields (login, uplink) must match
+`[A-Za-z0-9._-]{1,32}`, or the command shows a placeholder instead.
 
 Renames check the slot is in the AP's `ssidRename` list and that no move is
 pending. HeliOS refuses exactly the SSIDs Aethon's `valid_ssid` refuses

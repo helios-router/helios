@@ -40,6 +40,8 @@ You never see or type the access token: HeliOS creates it and keeps it. The comm
 
 Nothing over the network can give HeliOS more rights on the AP: you grant each change on the AP itself, over SSH. HeliOS then offers exactly what you granted, in **Devices → Hardware → Aethon & Wi-Fi authorization**, with a row per Wi-Fi network on that AP.
 
+You don't have to write these commands yourself: choose **AP commands** under the AP (or **Commands to allow it** on a Wi-Fi network's row), pick the Wi-Fi network and the HeliOS network, and copy each command. Photosphere fills in the AP's address, its management VLAN and HeliOS's address on that network; for the first grant you type in the uplink name that `aethon uplink-proof` prints. The steps below show what those commands do.
+
 ### Put a guest Wi-Fi network on a VLAN
 
 Example: the guest network **RippsJail** is slot `wl0.1`, your IoT network is VLAN 40, the AP's own management network (Family) is VLAN 30, and the AP's cable to the switch is `eth0`.
@@ -67,6 +69,18 @@ aethon unassign /jffs/aethon wl0.1
 
 HeliOS can never move a network back to the main LAN itself: that would let anyone holding HeliOS's token put guests on your main network.
 
+### Both bands on one VLAN
+
+A guest network usually has a slot per band, for example RippsJail on `wl0.1` (2.4 GHz) and `wl1.1` (5 GHz). With **Aethon 0.1.0-alpha.5 or later**, both can be on VLAN 40:
+
+```sh
+aethon grant /jffs/aethon wl1.1 40
+```
+
+Survey, then pick **IoT** for the 5 GHz row and choose **Move**. The preview says it joins the VLAN 40 network that RippsJail (`wl0.1`) already uses: only the 5 GHz network drops off briefly, and devices on 2.4 GHz stay connected. HeliOS keeps the move only when a device connected to the 5 GHz network itself gets an address on IoT; a 2.4 GHz device renewing its address doesn't count. Undoing it, or the AP's own undo, moves only the 5 GHz network back.
+
+With an older Aethon, HeliOS offers each VLAN to one Wi-Fi network only.
+
 ### Rename a Wi-Fi network
 
 Allow renaming per slot on the AP (main networks are `wl0`, `wl1`; guest slots are like `wl0.1`):
@@ -79,7 +93,7 @@ Survey again, then choose **Rename** under the network's name. Names are 1 to 32
 
 ### Limits
 
-- Guest networks only, one VLAN per guest network and one guest network per VLAN. Main networks stay on the AP's LAN.
+- Guest networks only, one VLAN per guest network. Several guest networks can share a VLAN with Aethon 0.1.0-alpha.5 or later; older agents allow one guest network per VLAN. Main networks stay on the AP's LAN.
 - One change at a time per AP, and at most one a minute (renames count).
 - Only the original RT-AX88U on Merlin 388.13 in AP mode accepts changes so far. Other models stay read-only.
 - Moving a network straight from one VLAN to another needs `aethon unassign` first.
@@ -102,6 +116,7 @@ Survey again, then choose **Rename** under the network's name. Names are 1 to 32
 | *… isn't granted on the AP* or *The AP's owner hasn't allowed this change* | Run the `aethon grant` command shown, on the AP, then Survey. |
 | *Granted on the AP for VLAN …, but HeliOS has no applied network with that VLAN* | Add or apply a HeliOS network with that VLAN, or grant one that exists. |
 | *Aethon allows one change a minute* | Wait a minute. |
+| *… already carries wl0.1, and this AP's Aethon gives each VLAN to one Wi-Fi network* | Update Aethon on the AP to 0.1.0-alpha.5 or later to share the VLAN, or pick another network. |
 | *The AP can't make this change right now (…)* | The AP gave the reason: another change is pending, the slot or VLAN is already assigned, or the AP isn't qualified for changes. |
 | *The AP won't make this change: …* | The preview found a conflict, for example an add-on such as YazFi managing that guest slot. |
 | The change was undone because no device got an address | Check the switch port carries the VLAN tagged, and that a device on that Wi-Fi network can reach HeliOS's DHCP on the new network. |
