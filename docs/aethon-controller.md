@@ -255,6 +255,16 @@ already assigned to it. Agents without `sharedVlans` get only choices nobody
 else holds; with it, shared choices stay and Photosphere's preview names the
 slots the move joins. An assigned slot still moves only after `aethon unassign`.
 
+Grants stay local to the AP. Photosphere's **AP commands** dialog only writes
+the SSH commands for the owner to run (`ssh`, `aethon uplink-proof`, `aethon
+grant`/`revoke` for a slot→VLAN pair or `--ssid-name`, `aethon unassign`,
+`aethon assignments`) and sends nothing. `aethon_status` gives it `apHome` (the
+applied network holding the paired address: its VLAN is the management VLAN
+for a first grant, and its `.1` is the `uplink-proof` controller address),
+`apNetworks` and `knownSlots` (kept from an old survey). It never includes the
+token or pin. Free-text fields (login, uplink) must match
+`[A-Za-z0-9._-]{1,32}`, or the command shows a placeholder instead.
+
 Renames check the slot is in the AP's `ssidRename` list and that no move is
 pending. HeliOS refuses exactly the SSIDs Aethon's `valid_ssid` refuses
 (`src/assign.rs`), so both sides accept identical names. An SSID must:

@@ -40,6 +40,8 @@ You never see or type the access token: HeliOS creates it and keeps it. The comm
 
 Nothing over the network can give HeliOS more rights on the AP: you grant each change on the AP itself, over SSH. HeliOS then offers exactly what you granted, in **Devices → Hardware → Aethon & Wi-Fi authorization**, with a row per Wi-Fi network on that AP.
 
+You don't have to write these commands yourself: choose **AP commands** under the AP (or **Commands to allow it** on a Wi-Fi network's row), pick the Wi-Fi network and the HeliOS network, and copy each command. Photosphere fills in the AP's address, its management VLAN and HeliOS's address on that network; for the first grant you type in the uplink name that `aethon uplink-proof` prints. The steps below show what those commands do.
+
 ### Put a guest Wi-Fi network on a VLAN
 
 Example: the guest network **RippsJail** is slot `wl0.1`, your IoT network is VLAN 40, the AP's own management network (Family) is VLAN 30, and the AP's cable to the switch is `eth0`.

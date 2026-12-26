@@ -804,6 +804,20 @@ class ControllerWrites(unittest.TestCase):
         self.assertIn("already carries wl0.1", self.run_ctl("stage", {"slot": "wl1.1", "network": "iot", "seconds": 120})["error"])
         self.assertEqual(self.agent.posts(), [])
 
+    def test_status_carries_what_ap_commands_need(self):
+        # Photosphere writes the SSH commands for the AP from these, never from the token.
+        self.both_bands(shared=True)
+        status = self.ctl.aethon_status(self.ctl.load_state(), {"id": "ap-one", "kind": "ap", "label": "AP"})
+        self.assertEqual(status["apHome"], {"address": "10.99.0.20", "network": "mgmt", "label": "Mgmt", "vlan": 99, "helios": "10.99.0.1"})
+        self.assertEqual([n["vlan"] for n in status["apNetworks"]], [99, 30, 40, 50])
+        self.assertEqual(status["knownSlots"], ["wl0.1", "wl1.1"])
+        self.assertNotIn(CONFIG["token"], json.dumps(status))
+        self.assertNotIn(CONFIG["pin"], json.dumps(status))
+        # The slots stay known when the survey is old; the rest waits for a new survey.
+        self.ctl.now = lambda: 10 ** 10
+        status = self.ctl.aethon_status(self.ctl.load_state(), {"id": "ap-one", "kind": "ap", "label": "AP"})
+        self.assertEqual((status["health"], status["knownSlots"]), ("stale", ["wl0.1", "wl1.1"]))
+
     def test_rename(self):
         self.assertIn("1 to 32 bytes", self.run_ctl("rename", {"slot": "wl0.1", "ssid": "x" * 33})["error"])
         self.assertIn("--ssid-name wl0", self.run_ctl("rename", {"slot": "wl0", "ssid": "Home"})["error"])

@@ -8,6 +8,12 @@ track `main` through the flake, and the commit hash is the version.
 ## [Unreleased]
 
 ### Added
+- **Ready-made commands for the access point.** In **Devices → Hardware**, **AP commands** on a
+  paired Aethon AP writes the exact commands to run on the AP over SSH: sign in, allow HeliOS to
+  move a Wi-Fi network to one of your networks or rename it, take that back, or unassign a
+  network. Photosphere fills in the AP's address, its management VLAN and HeliOS's address on
+  it, so for the first grant you only type in the uplink name the AP prints. Each command has a
+  Copy button. Nothing is sent to the AP from there: only the AP's owner can grant changes.
 - **Several Wi-Fi networks on one VLAN (alpha).** With Aethon 0.1.0-alpha.5 or later on the AP,
   Photosphere also offers a granted network that another guest Wi-Fi network already uses, so
   both bands of a guest network (for example its 2.4 GHz and 5 GHz slots) can share one VLAN.

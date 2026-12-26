@@ -8938,9 +8938,30 @@ def aethon_status(s, device):
     change = aethon_change_read(hid)
     if change:
         result["change"] = aethon_change_view(change)
+    # What Photosphere needs to write the commands to run on the AP: never the token.
+    try:
+        address = aethon.private_read(aethon_path(hid)).get("address")
+    except (OSError, ValueError, AttributeError):
+        address = None
+    networks = aethon_write_networks(s)
+    result["apNetworks"] = [{k: n[k] for k in ("name", "label", "vlan")} for n in networks]
+    try:
+        ip = ipaddress.IPv4Address(address)
+    except (ValueError, TypeError):
+        ip = None
+    # The network the AP's address is on: its VLAN is the AP's management VLAN, and
+    # HeliOS's .1 there is what `aethon uplink-proof` needs.
+    home = next((n for n in networks if ip and ip in ipaddress.IPv4Network(n["prefix"] + ".0/24")), None)
+    if home:
+        result["apHome"] = {"address": str(ip), "network": home["name"], "label": home["label"],
+                            "vlan": home["vlan"], "helios": home["prefix"] + ".1"}
     snapshot = read_json(aethon_snapshot_path(hid), {}) or {}
     if not isinstance(snapshot, dict):
         return result
+    try:
+        result["knownSlots"] = [aethon.slot_name(x["slot"]) for x in snapshot["survey"]["inventory"]["ssidSlots"]][:64]
+    except (KeyError, TypeError, ValueError):
+        pass
     result["surveyedAt"] = snapshot.get("time")
     result["health"] = snapshot.get("health", "not surveyed")
     if result["health"] != "reachable":

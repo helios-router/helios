@@ -440,6 +440,11 @@
       inventory: { model: "Demo AP (simulated)", firmwareBuild: "388.13", radios: ["eth6"], ssidSlots: slots,
         wirelessClients: { complete: true, interfaces: slots.filter(x => x.slot !== "wl0").map(x => ({interface: x.interface, associationAvailable: true, apIsolate: true})), clients: [] },
         topology: { complete: true, links: [{name: "eth0", carrier: true}], bridges: [{name: "br40", members: ["eth0.40", "wl0.1"]}], vlans: [{name: "eth0.40", vlan: 40, parent: "eth0"}] } } };
+    // What Photosphere's "AP commands" fills in: the AP's home network (its management VLAN) and the slots.
+    const home = networks.find(n => n.vlan === 30);
+    Object.assign(base, { apNetworks: networks.filter(n => typeof n.vlan === "number").map(n => ({ name: n.name, label: n.label || n.name, vlan: n.vlan })),
+      knownSlots: slots.map(x => x.slot),
+      ...(home ? { apHome: { address: home.prefix + ".20", network: home.name, label: home.label || home.name, vlan: home.vlan, helios: home.prefix + ".1" } } : {}) });
     if (!writable) return base;
     const change = w.change && { ...w.change, remainingSeconds: Math.max(0, Math.round(w.change.deadline - T())) };
     return { ...base, state: { grants: w.grants, managementVlan: 30, assignments: w.assignments, pending: { pending: !!w.change } },

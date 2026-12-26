@@ -587,6 +587,19 @@ async function checkAethon(page) {
   await rename.getByLabel("New name for wl0").fill("Demo Home 2");
   await rename.getByRole("button", {name: "Rename and restart Wi-Fi", exact: true}).click();
   await writable.getByText("Demo Home 2", {exact: true}).waitFor();
+  // AP commands: exact SSH commands for the AP's owner, filled in from what HeliOS knows
+  await writable.getByRole("button", {name: "AP commands", exact: true}).click();
+  const commands = page.getByRole("dialog", {name: "Commands for Demo Aethon"});
+  await commands.getByText("ssh admin@10.201.0.20", {exact: true}).waitFor();
+  await commands.getByLabel("Wi-Fi network (slot)").selectOption("wl1.1");
+  const targets = await commands.getByLabel("HeliOS network").locator("option").allTextContents();
+  if (targets.includes("Family (VLAN 30)")) throw new Error(`the AP's management VLAN is offered: ${targets}`);
+  await commands.getByLabel("HeliOS network").selectOption("20");
+  await commands.getByText("aethon grant /jffs/aethon wl1.1 20", {exact: true}).waitFor();
+  await commands.getByText("aethon unassign /jffs/aethon wl1.1", {exact: true}).waitFor();
+  await commands.getByLabel("AP login").fill("ripps");
+  await commands.getByText("ssh ripps@10.201.0.20", {exact: true}).waitFor();
+  await commands.getByRole("button", {name: "Close", exact: true}).click();
   // Set up: one command to run on the AP, then only its fingerprint is pasted back
   const fresh = card.locator(".hw-dev").filter({hasText: "Demo New AP"});
   await fresh.getByText("Not set up", {exact: true}).waitFor();

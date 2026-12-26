@@ -2148,6 +2148,69 @@ function viewHardware(root) {
         } }, "Rename and restart Wi-Fi"),
         h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
     };
+    // The commands only the AP's owner can run, over SSH on the AP, filled in from what HeliOS knows.
+    // Nothing here is sent anywhere: grants can't be made over the network.
+    const SAFE_WORD = /^[A-Za-z0-9._-]{1,32}$/;
+    const commandsDialog = (d, status, preselect) => {
+      const home = status.apHome || null;
+      const management = status.managementVlan || null;          // fixed by the AP's first grant
+      const slots = [...new Set([...(status.slots || []).map(x => x.slot), ...(status.knownSlots || [])])].sort();
+      const rows = Object.fromEntries((status.slots || []).map(x => [x.slot, x]));
+      const grants = status.grants || [];
+      const targets = (status.apNetworks || []).filter(n => n.vlan !== (management || (home && home.vlan)));
+      const login = h("input", { type: "text", value: "admin", class: "mono", autocomplete: "off", spellcheck: "false" });
+      const uplink = h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", placeholder: "eth0" });
+      const slotSel = slots.length ? h("select", {}, ...slots.map(x => h("option", { value: x }, x))) : null;
+      if (slotSel && preselect && slots.includes(preselect)) slotSel.value = preselect;
+      const netSel = h("select", {}, ...targets.map(n => h("option", { value: String(n.vlan) }, `${n.label} (VLAN ${n.vlan})`)));
+      const out = h("div", {});
+      const step = (text, command) => h("div", { class: "field" }, h("span", {}, text),
+        h("div", { class: "key-row" }, h("span", { class: "mono small key" }, command), copy(command)));
+      const word = (input, fallback) => SAFE_WORD.test(input.value.trim()) ? input.value.trim() : fallback;
+      const render = () => {
+        const slot = slotSel ? slotSel.value : "SLOT", row = rows[slot];
+        const guest = slot.includes("."), vlan = Number(netSel.value) || null;
+        const items = [step("1. Sign in to the AP from a computer on your network:", `ssh ${word(login, "LOGIN")}@${home ? home.address : "AP_ADDRESS"}`)];
+        let n = 2;
+        if (guest && row && row.assignment) {
+          items.push(step(`${n++}. ${slot} is on VLAN ${row.assignment.vlan}. To move it elsewhere or back to the AP's main LAN, first:`, `aethon unassign /jffs/aethon ${slot}`));
+        }
+        if (guest && vlan) {
+          const granted = grants.some(g => g.slot === slot && g.vlan === vlan);
+          if (granted) {
+            items.push(h("p", { class: "muted small" }, `Moving ${slot} to VLAN ${vlan} is already allowed. To take that back:`),
+              step(`${n++}. Revoke it:`, `aethon revoke /jffs/aethon ${slot} ${vlan}`));
+          } else if (management) {
+            items.push(step(`${n++}. Allow HeliOS to move ${slot} to VLAN ${vlan}:`, `aethon grant /jffs/aethon ${slot} ${vlan}`));
+          } else {
+            items.push(step(`${n++}. Find the AP's cable to HeliOS (its uplink). It prints the uplink's name:`, `aethon uplink-proof ${home ? home.helios : "HELIOS_ADDRESS"}`),
+              h("label", { class: "field" }, h("span", {}, "Uplink it printed"), uplink),
+              step(`${n++}. Allow HeliOS to move ${slot} to VLAN ${vlan}. This first grant also fixes the uplink and the AP's own management VLAN${home ? ` (${home.label}, VLAN ${home.vlan})` : ""}:`,
+                `aethon grant /jffs/aethon --uplink ${word(uplink, "UPLINK")} --management-vlan ${home ? home.vlan : "MGMT_VLAN"} ${slot} ${vlan}`));
+          }
+        } else if (!guest) {
+          items.push(h("p", { class: "muted small" }, `${slot} is a main Wi-Fi network: it stays on the AP's main LAN. Only renaming it can be allowed.`));
+        }
+        const renamable = (status.renameSlots || []).includes(slot);
+        items.push(renamable ? step(`${n++}. Renaming ${slot} is allowed. To take that back:`, `aethon revoke /jffs/aethon --ssid-name ${slot}`)
+          : step(`${n++}. Optional: allow HeliOS to rename ${slot}:`, `aethon grant /jffs/aethon --ssid-name ${slot}`));
+        items.push(step(`${n++}. Check what's allowed and assigned:`, "aethon assignments /jffs/aethon"));
+        out.replaceChildren(...items);
+      };
+      for (const x of [login, uplink]) x.oninput = render;
+      for (const x of [slotSel, netSel].filter(Boolean)) x.onchange = render;
+      render();
+      modal({ title: `Commands for ${d.label}`, wide: true, body: [
+        h("p", {}, "Run these on the AP over SSH. Photosphere fills in what HeliOS knows; nothing is sent to the AP from here. ",
+          "These commands need Aethon 0.1.0-alpha.4 or later on the AP", status.sharedVlans ? "." : " (several Wi-Fi networks on one VLAN need 0.1.0-alpha.5)."),
+        h("div", { class: "grid g-3" },
+          h("label", { class: "field" }, h("span", {}, "AP login"), login),
+          slotSel ? h("label", { class: "field" }, h("span", {}, "Wi-Fi network (slot)"), slotSel) : h("p", { class: "muted small" }, "Survey the AP to list its Wi-Fi networks."),
+          h("label", { class: "field" }, h("span", {}, "HeliOS network"), netSel)),
+        out,
+        h("p", { class: "muted small" }, "Then choose Survey here to see the change.")],
+        foot: close => [h("button", { class: "btn btn-secondary", onclick: close }, "Close")] });
+    };
     // One row per SSID slot of a writable AP: its network, where it may move, and what only the AP's owner can change.
     const wifiTable = (d, status) => {
       const slots = status.slots || [], change = status.change;
@@ -2167,7 +2230,8 @@ function viewHardware(root) {
           : !slot.choices.length && !slot.slot.includes(".")
             ? ["A main Wi-Fi network: it stays on the AP's main LAN. Aethon moves guest networks only."]
           : !slot.choices.length
-            ? ["Managed on the AP. To let HeliOS move it, run ", code(aethonGrant(status, slot.slot)), " on the AP, then Survey."]
+            ? ["Managed on the AP: HeliOS may not move it yet. ",
+              h("button", { class: "btn btn-link btn-sm", onclick: () => commandsDialog(d, status, slot.slot) }, "Commands to allow it")]
           : null;
         const state = !a ? "Main LAN" : `${a.label || "VLAN " + a.vlan} (VLAN ${a.vlan})`;
         return h("tr", {},
@@ -2206,6 +2270,7 @@ function viewHardware(root) {
             pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => finish(d, pending) }, "Finish pairing") : null,
             !paired && !pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => aethonSetUp(d) }, "Set up") : null,
             paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => survey(d) }, "Survey") : null,
+            paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => commandsDialog(d, status) }, "AP commands") : null,
             paired || pending ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => aethonSetUp(d) }, "Set up again") : null,
             h("button", { class: "btn btn-link btn-sm", onclick: () => pair(d) }, paired ? "Re-pair manually" : "Pair manually"),
             paired || pending ? h("button", { class: "btn btn-link btn-sm", onclick: forget }, "Forget") : null));
@@ -3763,10 +3828,6 @@ function gateStep(done, title, ...body) {
 
 const GATE_GUIDE = "https://github.com/helios-router/helios/wiki/Passkey-Sign-In";
 const AETHON_GUIDE = "https://github.com/helios-router/helios/wiki/Access-Points-and-Aethon";
-// The owner's grant on the AP (Aethon docs/management-api.md). The first grant also fixes the uplink and management VLAN.
-const aethonGrant = (status, slot) => status.managementVlan
-  ? `aethon grant /jffs/aethon ${slot} VLAN`
-  : `aethon grant /jffs/aethon --uplink UPLINK --management-vlan MGMT_VLAN ${slot} VLAN`;
 // Characters Aethon refuses in an SSID (pkgs/aethon.py SSID_REFUSED, Aethon src/assign.rs valid_ssid).
 // Keep the three tables identical: controls, invisible and direction-changing characters, special spaces,
 // private use, variation selectors other than U+FE0F, plane 14 tags and planes 15-16.
