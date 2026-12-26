@@ -239,8 +239,25 @@ and the AP's `remainingSeconds`), an unverified change is rolled back. A
 refused confirm is followed by a rollback. If nobody is watching, the AP's
 watchdog rolls back on its own.
 
-Renames validate 1–32 bytes of UTF-8 without control characters, check the slot
-is in the AP's `ssidRename` list and that no move is pending. Every radio on
+Renames check the slot is in the AP's `ssidRename` list and that no move is
+pending. HeliOS refuses exactly the SSIDs Aethon's `valid_ssid` refuses
+(`src/assign.rs`), so both sides accept identical names. An SSID must:
+
+- be 1–32 bytes of UTF-8;
+- not start or end with U+0020 (an ordinary space);
+- contain none of: Unicode Cc controls (U+0000–U+001F, U+007F–U+009F), U+00A0,
+  U+00AD, U+034F, U+061C, U+115F, U+1160, U+1680, U+17B4, U+17B5,
+  U+180B–U+180F, U+2000–U+200F, U+2028–U+202F, U+205F–U+206F, U+3000, U+3164,
+  U+E000–U+F8FF, U+FE00–U+FE0E (U+FE0F, the emoji selector, stays allowed),
+  U+FEFF, U+FFA0, U+FFF0–U+FFFB, U+1BCA0–U+1BCA3, U+1D173–U+1D17A,
+  U+E0000–U+E0FFF (all of plane 14) and U+F0000–U+10FFFF.
+
+The rule is an explicit codepoint table (`SSID_REFUSED` in `pkgs/aethon.py`,
+mirrored in Photosphere), not `str.isprintable()`, which rejects unassigned
+codepoints and allows some of these. A test checks that Photosphere's copy
+matches. Photosphere checks a new name before sending it, and shows these
+characters in any SSID an AP reports as `⟨U+XXXX⟩` (and a space at either end
+as `⟨U+0020⟩`), because a neighbour can broadcast any name. Every radio on
 the AP restarts. HeliOS's desired SSID mappings are keyed by SSID name and are
 not renamed with it.
 

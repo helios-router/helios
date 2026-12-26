@@ -9,7 +9,6 @@ import re
 import socket
 import ssl
 import tempfile
-import unicodedata
 
 MAX_RESPONSE = 128 * 1024
 
@@ -302,8 +301,30 @@ def transaction_id(value):
     return value
 
 
+# Characters Aethon refuses in an SSID (src/assign.rs valid_ssid), as inclusive codepoint
+# ranges. An explicit table, not str.isprintable(), so both sides accept identical names:
+# controls, invisible and direction-changing characters, special spaces, private use,
+# variation selectors other than U+FE0F (the emoji selector), plane 14 tags and planes 15-16.
+SSID_REFUSED = (
+    (0x0000, 0x001F), (0x007F, 0x009F), (0x00A0, 0x00A0), (0x00AD, 0x00AD),
+    (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x1680, 0x1680),
+    (0x17B4, 0x17B5), (0x180B, 0x180F), (0x2000, 0x200F), (0x2028, 0x202F),
+    (0x205F, 0x206F), (0x3000, 0x3000), (0x3164, 0x3164), (0xE000, 0xF8FF),
+    (0xFE00, 0xFE0E), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFFB),
+    (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF), (0xF0000, 0x10FFFF),
+)
+SSID_HIDDEN_ERROR = ("Wi-Fi names must be visible text: no invisible, direction-changing "
+                     "or special spaces, and no space at either end")
+
+
+def ssid_refused(char):
+    """Whether Aethon refuses this character anywhere in an SSID."""
+    code = ord(char)
+    return any(lo <= code <= hi for lo, hi in SSID_REFUSED)
+
+
 def ssid_name(value):
-    """What Aethon accepts for an SSID: 1–32 bytes of UTF-8, no control characters."""
+    """What Aethon accepts for an SSID: 1-32 bytes of UTF-8 of visible text with no space at either end."""
     if not isinstance(value, str):
         raise ValueError("the Wi-Fi name must be text")
     try:
@@ -312,8 +333,8 @@ def ssid_name(value):
         raise ValueError("the Wi-Fi name is not valid UTF-8") from None
     if not 1 <= size <= 32:
         raise ValueError("the Wi-Fi name must be 1 to 32 bytes")
-    if any(unicodedata.category(c) == "Cc" for c in value):
-        raise ValueError("the Wi-Fi name can't contain control characters")
+    if value[0] == " " or value[-1] == " " or any(ssid_refused(c) for c in value):
+        raise ValueError(SSID_HIDDEN_ERROR)
     return value
 
 

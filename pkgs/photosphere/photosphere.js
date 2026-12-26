@@ -903,7 +903,7 @@ function viewDevices(root) {
               ? "This device uses a randomised address, so its maker can't be looked up. Phones and laptops do this on Wi-Fi."
               : "Maker, looked up from the MAC address on the router (offline)" }, deviceMaker(d)) : null,
             h("div", { class: "secondary mono" }, d.mac),
-            ...(d.wirelessAssociations || []).map(a => h("div", { class: "secondary" }, "Wi-Fi: " + a.ap + " / " + (a.ssid || a.interface) + " · " + fmtAgo(a.surveyedAt)) )))),
+            ...(d.wirelessAssociations || []).map(a => h("div", { class: "secondary" }, "Wi-Fi: " + a.ap + " / " + (a.ssid ? ssidShown(a.ssid) : a.interface) + " · " + fmtAgo(a.surveyedAt)) )))),
         h("td", { "data-label": "Network" }, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null,
           ...(d.wirelessAssociations || []).map(a => h("div", { class: "muted small" }, "SSID-level only · " + (a.observedBssVlan == null ? "BSS VLAN unknown" : "observed BSS VLAN " + a.observedBssVlan) + " · changing reservation does not move station")),
           d.wifiAssignment ? h("div", { class: "muted small" }, `Wi-Fi: ${d.wifiAssignment.status} · requested ${d.wifiAssignment.requested} · DHCP observation ${d.wifiAssignment.observed || "unknown"} (not AP verified)`,
@@ -1948,13 +1948,13 @@ function viewHardware(root) {
         h("h3", {}, "SSID slots — desired versus observed"),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["Slot / SSID", "Desired", "Observed bridge / VLAN", "Status"].map(x => h("th", {}, x)))),
           h("tbody", {}, (r.assignments || []).map(slot => h("tr", {},
-            h("td", {}, [slot.slot, slot.interface, slot.ssid, slot.authentication, slot.enabled === false ? "disabled" : null].filter(Boolean).join(" · ")),
+            h("td", {}, [slot.slot, slot.interface, slot.ssid && ssidShown(slot.ssid), slot.authentication, slot.enabled === false ? "disabled" : null].filter(Boolean).join(" · ")),
             h("td", {}, slot.desiredNetwork || "Not assigned"),
             h("td", {}, [slot.bridge, slot.observedVlan == null ? "VLAN unknown" : "VLAN " + slot.observedVlan, slot.taggedParent].filter(Boolean).join(" · ")),
             h("td", {}, slot.status === "topology-match" ? "Topology matches (not dataplane verified)" : slot.status)))))),
         h("h3", {}, "Desired SSID network mappings"),
         h("p", { class: "muted small" }, "Planning only. All BSSs with the same SSID share one desired network; no AP operations are sent."),
-        ...selectors.map(x => h("label", { class: "field" }, x.name, x.select)), err,
+        ...selectors.map(x => h("label", { class: "field" }, ssidShown(x.name), x.select)), err,
         h("h3", {}, "Wireless associations"),
         inv.wirelessClients ? h("div", {},
           h("p", { class: "muted small" }, inv.wirelessClients.complete ? "Complete association survey at request time." : "Partial association survey; missing clients are not necessarily disconnected."),
@@ -2038,7 +2038,7 @@ function viewHardware(root) {
     });
     // Owner-granted writes (Aethon 0.1.0-alpha.4+): guest SSID → VLAN moves and SSID renames.
     const code = text => h("span", { class: "mono" }, text);
-    const ssidLabel = slot => slot.ssid ? `“${slot.ssid}”` : slot.slot;
+    const ssidLabel = slot => slot.ssid ? `“${ssidShown(slot.ssid)}”` : slot.slot;
     const clock = left => `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}`;
     // Watches a staged change: HeliOS confirms once a device on the slot has a lease on the new network.
     const changeDialog = (d, change, slotName) => {
@@ -2123,7 +2123,6 @@ function viewHardware(root) {
             p.apIsolate === true ? "The AP reports client isolation on for this network." : p.apIsolate === false ? "The AP reports client isolation off for this network." : null)].filter(Boolean));
       }).catch(e => { body.replaceChildren(); hwShowErr(err, e); });
     };
-    const ssidBytes = text => new TextEncoder().encode(text).length;
     const renameDialog = (d, slot) => {
       const err = hwErr();
       const input = h("input", { type: "text", value: slot.ssid || "", maxlength: 32, autocomplete: "off", spellcheck: "false" });
@@ -2131,16 +2130,16 @@ function viewHardware(root) {
         h("div", { class: "alert alert-warn" }, h("strong", {}, `All Wi-Fi on ${d.label} restarts. `),
           "Every device on every network of this AP drops off for 10 to 30 seconds. Devices on this network must then rejoin it by its new name: ones that only know the old name won't reconnect by themselves."),
         err, h("label", { class: "field" }, h("span", {}, `New name for ${slot.slot}`), input,
-          h("span", { class: "help" }, "1 to 32 bytes. The password stays the same.")),
+          h("span", { class: "help" }, "1 to 32 bytes of visible text, with no space at either end. The password stays the same.")),
         h("p", { class: "muted small" }, "If this network is in the AP's desired SSID mappings, update its name there too.")],
       foot: close => [
         h("button", { class: "btn btn-danger", onclick: () => {
           const ssid = input.value; err.hidden = true;
-          if (!ssid || ssidBytes(ssid) > 32) return hwShowErr(err, new Error("The name must be 1 to 32 bytes."));
-          if (/[\u0000-\u001f\u007f-\u009f]/.test(ssid)) return hwShowErr(err, new Error("The name can't contain control characters."));
+          const problem = ssidProblem(ssid);
+          if (problem) return hwShowErr(err, new Error(problem));
           if (ssid === slot.ssid) return hwShowErr(err, new Error("That's already its name."));
           apiInput(JSON.stringify({ slot: slot.slot, ssid }), "aethon", "rename", d.id)
-            .then(() => { close(); toast(`Renamed to “${ssid}”. Wi-Fi on ${d.label} is restarting.`); load(); })
+            .then(() => { close(); toast(`Renamed to “${ssidShown(ssid)}”. Wi-Fi on ${d.label} is restarting.`); load(); })
             .catch(e => hwShowErr(err, e));
         } }, "Rename and restart Wi-Fi"),
         h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
@@ -2151,7 +2150,7 @@ function viewHardware(root) {
       const pendingElsewhere = status.state && status.state.pending && status.state.pending.pending && !change;
       const row = slot => {
         const a = slot.assignment;
-        const select = slot.choices.length ? h("select", { "aria-label": `Network for ${slot.ssid || slot.slot}` },
+        const select = slot.choices.length ? h("select", { "aria-label": `Network for ${slot.ssid ? ssidShown(slot.ssid) : slot.slot}` },
           h("option", { value: "" }, "Choose a network…"), ...slot.choices.map(c => h("option", { value: c.network }, `${c.label} (VLAN ${c.vlan})`))) : null;
         const move = select ? h("button", { class: "btn btn-secondary btn-sm", disabled: !!(change || pendingElsewhere), onclick: () => {
           if (!select.value) return toast("Choose a network first", true);
@@ -2168,7 +2167,7 @@ function viewHardware(root) {
           : null;
         const state = !a ? "Main LAN" : `${a.label || "VLAN " + a.vlan} (VLAN ${a.vlan})`;
         return h("tr", {},
-          h("td", {}, h("div", {}, h("strong", {}, slot.ssid || "(no name)"), slot.enabled === false ? h("span", { class: "muted small" }, " · off") : null),
+          h("td", {}, h("div", {}, h("strong", {}, slot.ssid ? ssidShown(slot.ssid) : "(no name)"), slot.enabled === false ? h("span", { class: "muted small" }, " · off") : null),
             h("div", { class: "muted small mono" }, slot.slot),
             slot.renamable ? h("button", { class: "btn btn-link btn-sm", disabled: !!change, onclick: () => renameDialog(d, slot) }, "Rename") : null),
           h("td", {}, state, a ? h("div", { class: "small" }, h("span", { class: `dot ${a.state === "active" ? "ok" : "bad"}` }), " ",
@@ -3764,6 +3763,29 @@ const AETHON_GUIDE = "https://github.com/helios-router/helios/wiki/Access-Points
 const aethonGrant = (status, slot) => status.managementVlan
   ? `aethon grant /jffs/aethon ${slot} VLAN`
   : `aethon grant /jffs/aethon --uplink UPLINK --management-vlan MGMT_VLAN ${slot} VLAN`;
+// Characters Aethon refuses in an SSID (pkgs/aethon.py SSID_REFUSED, Aethon src/assign.rs valid_ssid).
+// Keep the three tables identical: controls, invisible and direction-changing characters, special spaces,
+// private use, variation selectors other than U+FE0F, plane 14 tags and planes 15-16.
+const SSID_REFUSED = /[\u0000-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\u3164\ue000-\uf8ff\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}\u{f0000}-\u{10ffff}]/u;
+const SSID_HIDDEN_ERROR = "Wi-Fi names must be visible text: no invisible, direction-changing or special spaces, and no space at either end.";
+// Why Aethon would refuse this SSID, or null. Lone surrogates can't be sent as UTF-8.
+const ssidProblem = text => {
+  if (typeof text !== "string" || /[\ud800-\udfff]/u.test(text)) return "The name must be valid text.";
+  const size = new TextEncoder().encode(text).length;
+  if (!size || size > 32) return "The name must be 1 to 32 bytes.";
+  if (text.startsWith(" ") || text.endsWith(" ") || SSID_REFUSED.test(text)) return SSID_HIDDEN_ERROR;
+  return null;
+};
+// An SSID as an AP reports it, with hidden characters shown as ⟨U+XXXX⟩: any neighbour can broadcast any name.
+const ssidShown = text => {
+  const out = Array.from(String(text), c => {
+    const code = c.codePointAt(0);
+    return SSID_REFUSED.test(c) || (code >= 0xd800 && code <= 0xdfff) ? `⟨U+${code.toString(16).toUpperCase().padStart(4, "0")}⟩` : c;
+  });
+  if (out[0] === " ") out[0] = "⟨U+0020⟩";
+  if (out.length > 1 && out[out.length - 1] === " ") out[out.length - 1] = "⟨U+0020⟩";
+  return out.join("");
+};
 // Aethon release binaries offered by the AP setup command (pkgs/aethon.py RELEASE_ASSETS).
 const AETHON_CPUS = [
   ["aarch64-unknown-linux-musl", "64-bit ARM (RT-AX88U and most current ASUS models)"],

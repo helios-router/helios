@@ -483,7 +483,7 @@
       if (!slot || !w.rename.includes(d.slot)) return {ok: false, error: `Renaming ${d.slot} isn't allowed on the AP. On the AP run: aethon grant /jffs/aethon --ssid-name ${d.slot}`};
       const size = new TextEncoder().encode(d.ssid || "").length;
       if (!size || size > 32) return {ok: false, error: "the Wi-Fi name must be 1 to 32 bytes"};
-      if (/[\u0000-\u001f\u007f-\u009f]/.test(d.ssid)) return {ok: false, error: "the Wi-Fi name can't contain control characters"};
+      if (/^ | $|[\u0000-\u001f\u007f-\u00a0\u00ad\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/u.test(d.ssid)) return {ok: false, error: "Wi-Fi names must be visible text: no invisible, direction-changing or special spaces, and no space at either end"};
       slot.ssid = d.ssid;
       return {ok: true, rename: {slot: d.slot, ssid: d.ssid, restartingWireless: true}};
     }

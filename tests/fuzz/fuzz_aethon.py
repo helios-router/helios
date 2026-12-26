@@ -23,6 +23,7 @@ radius_policy = _load_pkg("radius_policy", "radius-policy.py")
 
 for fn in (
     aethon.pairing,
+    aethon.ssid_name,
     aethon.clients_observation,
     aethon.topology_observation,
     aethon.ssid_assignments,
@@ -31,7 +32,29 @@ for fn in (
     atheris.instrument_func(fn)
 
 
+def _check_ssid(value):
+    """An accepted SSID is exactly what Aethon's valid_ssid accepts; anything else is a ValueError."""
+    try:
+        name = aethon.ssid_name(value)
+    except ValueError:
+        if isinstance(value, str):
+            try:
+                size = len(value.encode("utf-8"))
+            except UnicodeEncodeError:
+                return
+            assert (not 1 <= size <= 32 or value[0] == " " or value[-1] == " "
+                    or any(aethon.ssid_refused(c) for c in value))
+        return
+    assert name == value and 1 <= len(name.encode("utf-8")) <= 32
+    assert name[0] != " " and name[-1] != " "
+    assert not any(aethon.ssid_refused(c) for c in name)
+
+
 def TestOneInput(data):
+    try:
+        _check_ssid(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        pass
     try:
         obj = json.loads(data, object_pairs_hook=aethon.unique_object)
     except (ValueError, UnicodeDecodeError, RecursionError):
@@ -83,11 +106,7 @@ def TestOneInput(data):
         except (ValueError, TypeError):
             # Expected for fuzzed invalid inputs.
             pass
-        try:
-            assert 1 <= len(aethon.ssid_name(obj.get("ssid")).encode()) <= 32
-        except (ValueError, TypeError):
-            # Expected for fuzzed invalid inputs.
-            pass
+        _check_ssid(obj.get("ssid"))
 
     if isinstance(obj, dict):
         networks = obj.get("networks")

@@ -16,6 +16,8 @@ track `main` through the flake, and the commit hash is the version.
   you choose to keep it with nobody connected. Otherwise the AP undoes it by itself within two
   minutes. Once confirmed, the AP keeps the network on its VLAN after reboots and Wi-Fi
   restarts. A rename restarts all Wi-Fi on that AP, and devices must rejoin by the new name.
+  New names must be visible text, with no space at either end. Hidden characters in Wi-Fi
+  names an AP reports, such as invisible or direction-changing ones, are shown as `⟨U+XXXX⟩`.
   HeliOS can never change what you granted or move a network back to the AP's main LAN.
   See [Access points and Aethon](https://github.com/helios-router/helios/wiki/Access-Points-and-Aethon).
 - **NixOS release upgrades from Photosphere**, on **System → Updates**. A new NixOS release is

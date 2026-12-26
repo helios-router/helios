@@ -75,7 +75,7 @@ Allow renaming per slot on the AP (main networks are `wl0`, `wl1`; guest slots a
 aethon grant /jffs/aethon --ssid-name wl0.1
 ```
 
-Survey again, then choose **Rename** under the network's name. Names are 1 to 32 bytes; the password doesn't change. **All Wi-Fi on that AP restarts**: every device on every network of the AP drops off for 10 to 30 seconds, and devices on the renamed network must rejoin it by its new name (ones that only know the old name won't reconnect by themselves). A guest network on a VLAN stays on it. If the network is in the AP's desired SSID mappings, update its name there too. `aethon revoke /jffs/aethon --ssid-name wl0.1` takes the permission back.
+Survey again, then choose **Rename** under the network's name. Names are 1 to 32 bytes of visible text, with no space at either end: invisible, direction-changing and special space characters are refused. The password doesn't change. **All Wi-Fi on that AP restarts**: every device on every network of the AP drops off for 10 to 30 seconds, and devices on the renamed network must rejoin it by its new name (ones that only know the old name won't reconnect by themselves). A guest network on a VLAN stays on it. If the network is in the AP's desired SSID mappings, update its name there too. `aethon revoke /jffs/aethon --ssid-name wl0.1` takes the permission back.
 
 ### Limits
 

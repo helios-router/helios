@@ -385,11 +385,56 @@ CONFIG = {"address": "10.99.0.20", "port": 9443, "pin": "0" * 64, "token": "a" *
 
 class WriteValidation(unittest.TestCase):
     def test_ssid_names(self):
-        for good in ("RippsJail", "a", "x" * 32, "Café ☕ guests", "é" * 16, " spaced "):
-            self.assertEqual(aethon.ssid_name(good), good)
-        for bad in ("", "x" * 33, "é" * 17, "tab\there", "new\nline", "del\x7f", "c1\x85", "\ud800", None, 7, ["x"]):
+        # The cases Aethon's valid_ssid (src/assign.rs) is tested with: both sides must agree.
+        for good in ("Ripps Café", "RippsJail", "📶 Home", "❤\ufe0f Wi-Fi", "Ψ-5G", "a b",
+                     "a", "x" * 32, "Café ☕ guests", "é" * 16, "\U000e1000", "\U000effff"):
+            with self.subTest(good=good):
+                self.assertEqual(aethon.ssid_name(good), good)
+        for bad in ("", "x" * 33, "é" * 17, " Home", "Home ", " ", "line\nbreak", "tab\there", "\x7f", "\x85",
+                    "Ripps\u200bJail", "Ripps\u200dJail", "liaJ\u202esppiR", "Ripps\u2066Jail", "Ripps\u00a0Jail",
+                    "Ripps\u3000Jail", "soft\u00adhyphen", "\ufeffHome", "Home\U000e0041\U000e0042", "Home\U000e0100",
+                    "Home\ue000", "\u3164", "a\u2028b", "Home\ufe0e", "\U0010fffd", "\ud800", None, 7, ["x"]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 aethon.ssid_name(bad)
+        with self.assertRaisesRegex(ValueError, "visible text: no invisible, direction-changing or special spaces"):
+            aethon.ssid_name("Ripps\u200bJail")
+
+    def test_ssid_table_edges(self):
+        # Each refused range ends exactly where it says: the codepoints either side are allowed
+        # unless another range (or the surrogates) covers them.
+        table = aethon.SSID_REFUSED
+        self.assertEqual(sorted(table), list(table))
+        self.assertTrue(all(lo <= hi and prev[1] < lo for prev, (lo, hi) in zip(table, table[1:])))
+        def refused(code):
+            return any(lo <= code <= hi for lo, hi in table)
+        for lo, hi in table:
+            for code in (lo, hi):
+                self.assertTrue(aethon.ssid_refused(chr(code)), hex(code))
+            for code in (lo - 1, hi + 1):
+                if 0 <= code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
+                    self.assertEqual(aethon.ssid_refused(chr(code)), refused(code), hex(code))
+        self.assertFalse(aethon.ssid_refused("\ufe0f"))   # the emoji selector stays allowed
+
+    def test_photosphere_ssid_table_matches(self):
+        # Photosphere pre-checks renames and marks hidden characters with the same table.
+        source = (ROOT / "pkgs/photosphere/photosphere.js").read_text()
+        cls = re.search(r"^const SSID_REFUSED = /\[(.*)\]/u;$", source, re.M).group(1)
+        point = r"\\u(?:\{([0-9a-f]+)\}|([0-9a-f]{4}))"
+        ranges = []
+        for m in re.finditer(f"{point}(?:-{point})?", cls):
+            lo = int(m.group(1) or m.group(2), 16)
+            hi = int(m.group(3) or m.group(4), 16) if m.group(3) or m.group(4) else lo
+            ranges.append((lo, hi))
+        self.assertEqual(re.sub(f"{point}(?:-{point})?", "", cls), "")
+        def merged(rs):
+            out = []
+            for lo, hi in sorted(rs):
+                if out and lo <= out[-1][1] + 1:
+                    out[-1] = (out[-1][0], max(out[-1][1], hi))
+                else:
+                    out.append((lo, hi))
+            return out
+        self.assertEqual(merged(ranges), merged(aethon.SSID_REFUSED))
 
     def test_bodies_are_checked_before_sending(self):
         with patch.object(aethon, "request", side_effect=AssertionError("sent")):
