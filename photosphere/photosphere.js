@@ -903,7 +903,7 @@ function viewDevices(root) {
               ? "This device uses a randomised address, so its maker can't be looked up. Phones and laptops do this on Wi-Fi."
               : "Maker, looked up from the MAC address on the router (offline)" }, deviceMaker(d)) : null,
             h("div", { class: "secondary mono" }, d.mac),
-            ...(d.wirelessAssociations || []).map(a => h("div", { class: "secondary" }, "Wi-Fi: " + a.ap + " / " + (a.ssid || a.interface) + " · " + fmtAgo(a.surveyedAt)) )))),
+            ...(d.wirelessAssociations || []).map(a => h("div", { class: "secondary" }, "Wi-Fi: " + a.ap + " / " + (a.ssid ? ssidShown(a.ssid) : a.interface) + " · " + fmtAgo(a.surveyedAt)) )))),
         h("td", { "data-label": "Network" }, vlanPill(v), mismatch ? h("div", { class: "small", style: "color:var(--warn)" }, `reserved on ${netInfo(d.vlan).label}`) : null,
           ...(d.wirelessAssociations || []).map(a => h("div", { class: "muted small" }, "SSID-level only · " + (a.observedBssVlan == null ? "BSS VLAN unknown" : "observed BSS VLAN " + a.observedBssVlan) + " · changing reservation does not move station")),
           d.wifiAssignment ? h("div", { class: "muted small" }, `Wi-Fi: ${d.wifiAssignment.status} · requested ${d.wifiAssignment.requested} · DHCP observation ${d.wifiAssignment.observed || "unknown"} (not AP verified)`,
@@ -1937,23 +1937,24 @@ function viewHardware(root) {
       });
       const err = hwErr();
       modal({ title: d.label + " — Aethon inventory", wide: true, body: [
-        h("p", {}, "Read-only AP access. Saving desired SSID mappings does not change AP forwarding. Station VLAN and PPSK forwarding are not qualified."),
+        h("p", {}, "Saving desired SSID mappings does not change AP forwarding: use Move in Hardware for that. Station VLAN and PPSK forwarding are not qualified."),
         h("p", {}, [inv.model, inv.revision, inv.firmwareBuild].filter(Boolean).join(" · ")),
         inv.model === "RT-AX88U" ? h("div", { class: "alert alert-info small" },
           "AX88U Merlin 388.13: guest SSID tagged forwarding was physically demonstrated; persistence and remote writes are not qualified. Individual station VLAN moves are unsupported.") : null,
         h("p", {}, "Radios: " + (inv.radios.join(", ") || "unknown")),
-        h("p", {}, "Capabilities: " + (r.advertisedMethods.join(", ") || "no remote assignment methods") + " · controller writes disabled"),
-        h("p", { class: "muted small" }, "Transaction status, rollback countdown and recovery diagnostics are unavailable via the current agent HTTP API."),
+        h("p", {}, "Capabilities: " + (r.advertisedMethods.join(", ") || "no remote assignment methods") + " · " +
+          (r.writeSupported ? `changes allowed by the AP's owner: ${(r.grants || []).length} network move${(r.grants || []).length === 1 ? "" : "s"}, ${(r.renameSlots || []).length} rename${(r.renameSlots || []).length === 1 ? "" : "s"}` : "read-only agent")),
+        r.writeSupported ? null : h("p", { class: "muted small" }, "This agent doesn't accept changes. Network moves and renames need Aethon 0.1.0-alpha.4 or later and a grant on the AP."),
         h("h3", {}, "SSID slots — desired versus observed"),
         h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, ...["Slot / SSID", "Desired", "Observed bridge / VLAN", "Status"].map(x => h("th", {}, x)))),
           h("tbody", {}, (r.assignments || []).map(slot => h("tr", {},
-            h("td", {}, [slot.slot, slot.interface, slot.ssid, slot.authentication, slot.enabled === false ? "disabled" : null].filter(Boolean).join(" · ")),
+            h("td", {}, [slot.slot, slot.interface, slot.ssid && ssidShown(slot.ssid), slot.authentication, slot.enabled === false ? "disabled" : null].filter(Boolean).join(" · ")),
             h("td", {}, slot.desiredNetwork || "Not assigned"),
             h("td", {}, [slot.bridge, slot.observedVlan == null ? "VLAN unknown" : "VLAN " + slot.observedVlan, slot.taggedParent].filter(Boolean).join(" · ")),
             h("td", {}, slot.status === "topology-match" ? "Topology matches (not dataplane verified)" : slot.status)))))),
         h("h3", {}, "Desired SSID network mappings"),
         h("p", { class: "muted small" }, "Planning only. All BSSs with the same SSID share one desired network; no AP operations are sent."),
-        ...selectors.map(x => h("label", { class: "field" }, x.name, x.select)), err,
+        ...selectors.map(x => h("label", { class: "field" }, ssidShown(x.name), x.select)), err,
         h("h3", {}, "Wireless associations"),
         inv.wirelessClients ? h("div", {},
           h("p", { class: "muted small" }, inv.wirelessClients.complete ? "Complete association survey at request time." : "Partial association survey; missing clients are not necessarily disconnected."),
@@ -2011,7 +2012,7 @@ function viewHardware(root) {
       const arch = h("select", {}, ...AETHON_CPUS.map(([value, label]) => h("option", { value, selected: value === (pend.arch || AETHON_CPUS[0][0]) }, label)));
       modal({ title: "Set up " + d.label, body: [
         h("p", {}, "HeliOS gives you one command to run on the access point. It installs Aethon, which lets HeliOS see the AP's radios, Wi-Fi networks, connected devices and VLANs."),
-        h("p", { class: "muted small" }, "Aethon is in alpha. It supports ASUS access points running Asuswrt-Merlin 388 in AP mode. HeliOS only reads from the AP; it doesn't change its settings. ", guide("Guide")),
+        h("p", { class: "muted small" }, "Aethon is in alpha. It supports ASUS access points running Asuswrt-Merlin 388 in AP mode. HeliOS only reads from the AP until you allow changes on the AP itself. ", guide("Guide")),
         err,
         field("Access point's IPv4 address", address, "Its fixed address on one of your networks, ideally the management network."),
         field("Port", port, "Keep 9443 unless something else on the AP uses it. ASUS uses 8443 for its own web page."),
@@ -2035,17 +2036,168 @@ function viewHardware(root) {
       okLabel: "Verify and pair",
       submit: v => apiInput(JSON.stringify({ ...v, port: Number(v.port || 9443) }), "aethon", "pair", d.id).then(load)
     });
+    // Owner-granted writes (Aethon 0.1.0-alpha.4+): guest SSID → VLAN moves and SSID renames.
+    const code = text => h("span", { class: "mono" }, text);
+    const ssidLabel = slot => slot.ssid ? `“${ssidShown(slot.ssid)}”` : slot.slot;
+    const clock = left => `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}`;
+    // Watches a staged change: HeliOS confirms once a device on the slot has a lease on the new network.
+    const changeDialog = (d, change, slotName) => {
+      const status = h("div", {}), footBox = h("div", { style: "display:contents" });
+      let left = change.remainingSeconds, timer = null, poll = null, busy = false, finished = false, last = null;
+      const m = modal({ title: `Moving ${slotName} on ${d.label}`, wide: true, body: [status], foot: () => footBox,
+        onClose: () => { clearInterval(timer); clearTimeout(poll); load(); } });
+      const setFoot = (...btns) => footBox.replaceChildren(...btns.filter(Boolean));
+      const end = (kind, text) => {
+        finished = true; clearInterval(timer); clearTimeout(poll);
+        status.replaceChildren(h("div", { class: "alert alert-" + kind }, text));
+        setFoot(h("button", { class: "btn btn-primary", onclick: m.close }, "Close"));
+      };
+      const reasons = {
+        unverified: `No device on ${slotName} got an address on ${change.label} in time, so HeliOS undid the change.`,
+        expired: `The time to confirm ran out, so the AP put ${slotName} back on its main LAN.`,
+        "confirm-failed": `The AP refused to keep the change, so HeliOS undid it.`,
+        operator: `Undone. ${slotName} is back on the AP's main LAN.`,
+      };
+      const outcome = r => {
+        const res = r.result;
+        if (res.outcome === "confirmed") return end("ok", `${slotName} is now on ${change.label} (VLAN ${change.vlan}). The AP keeps it there after reboots and Wi-Fi restarts.`);
+        if (res.outcome === "rolled-back") return end("warn", (reasons[res.reason] || "The change was undone.") + (res.detail ? " " + res.detail : ""));
+        last = res;
+        left = res.remainingSeconds;
+        draw();
+      };
+      const step = (action, input) => {
+        if (busy || finished) return Promise.resolve();
+        busy = true; clearTimeout(poll);
+        return apiInput(JSON.stringify(input || {}), "aethon", action, d.id).then(outcome)
+          .catch(e => { if (!finished) { last = { ...(last || {}), error: e.message }; draw(); } })
+          .finally(() => { busy = false; if (!finished) poll = setTimeout(() => step("check"), 3000); });
+      };
+      const draw = () => {
+        const ev = (last || {}).evidence;
+        const ask = (last || {}).outcome === "needs-acceptance";
+        const what = !ev ? "Checking…"
+          : ask ? `No devices are connected to ${slotName}, so HeliOS can't check that ${change.label} works for it.`
+          : !ev.available ? `The AP can't list the devices on ${slotName}, so HeliOS can't check the new network.`
+          : ev.stations ? `${ev.stations} device${ev.stations === 1 ? "" : "s"} connected; waiting for one to get an address on ${change.label}…`
+          : "Waiting for devices to reconnect…";
+        status.replaceChildren(...[
+          h("div", { class: "countdown" }, h("div", { class: "big" }, clock(Math.max(0, left))),
+            h("div", {}, h("strong", {}, `${slotName} is on ${change.label} (VLAN ${change.vlan}) for now.`),
+              h("div", { class: "small" }, what),
+              h("div", { class: "small" }, "If HeliOS can't confirm it in time, the AP puts the network back on its main LAN by itself. Closing this dialog leaves that to the AP."))),
+          (last || {}).error ? h("div", { class: "alert alert-bad small" }, last.error) : null].filter(Boolean));
+        setFoot(
+          ask ? h("button", { class: "btn btn-primary", onclick: () => step("confirm", { acceptNoClients: true }) }, "Keep without checking") : null,
+          h("button", { class: "btn btn-secondary", onclick: () => { clearTimeout(poll); busy = false;
+            apiInput("{}", "aethon", "rollback", d.id).then(outcome).catch(e => { if (!finished) { last = { ...(last || {}), error: e.message }; draw(); } }); } }, "Undo now"),
+          h("button", { class: "btn btn-link", onclick: m.close }, "Close"));
+      };
+      draw();
+      timer = setInterval(() => { if (left > 0) { left -= 1; const big = status.querySelector(".big"); if (big) big.textContent = clock(left); } }, 1000);
+      step("check");
+    };
+    // Preview first: the AP lists what it will do and anything that blocks it.
+    const moveDialog = (d, slot, network) => {
+      const err = hwErr(), body = h("div", {}, h("p", { class: "muted" }, "Asking the AP what this would do…"));
+      let ready = false;
+      const go = h("button", { class: "btn btn-primary", disabled: true, onclick: () => {
+        if (!ready) return;
+        go.disabled = true; err.hidden = true; go.textContent = "Moving…";
+        apiInput(JSON.stringify({ slot: slot.slot, network, seconds: 120 }), "aethon", "stage", d.id)
+          .then(r => { m.close(); changeDialog(d, r.change, ssidLabel(slot)); })
+          .catch(e => { go.textContent = "Move"; go.disabled = false; hwShowErr(err, e); });
+      } }, "Move");
+      const m = modal({ title: `Move ${ssidLabel(slot)}`, body: [body, err], foot: close => [go, h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
+      apiInput(JSON.stringify({ slot: slot.slot, network }), "aethon", "plan", d.id).then(r => {
+        const p = r.plan;
+        ready = !p.conflicts.length;
+        go.disabled = !ready;
+        body.replaceChildren(...[
+          h("p", {}, `Moves ${ssidLabel(slot)} (${slot.slot}) on ${d.label} to ${r.label} (VLAN ${p.vlan}).`),
+          h("p", {}, p.associatedClients ? `${p.associatedClients} connected device${p.associatedClients === 1 ? "" : "s"} drop off this network for a few seconds and rejoin on ${r.label}.`
+            : `Devices on this network drop off for a few seconds and rejoin on ${r.label}.`, " Other Wi-Fi networks on the AP stay up."),
+          p.conflicts.length ? h("div", { class: "alert alert-bad" }, h("strong", {}, "The AP won't make this change: "), p.conflicts.join("; ")) : null,
+          h("p", { class: "muted small" }, `HeliOS then checks that a device on it gets an address from ${r.label}, and keeps the change only if one does (or, with no devices to check, if you say so). `,
+            "The AP undoes it by itself within 2 minutes otherwise. ",
+            p.apIsolate === true ? "The AP reports client isolation on for this network." : p.apIsolate === false ? "The AP reports client isolation off for this network." : null)].filter(Boolean));
+      }).catch(e => { body.replaceChildren(); hwShowErr(err, e); });
+    };
+    const renameDialog = (d, slot) => {
+      const err = hwErr();
+      const input = h("input", { type: "text", value: slot.ssid || "", maxlength: 32, autocomplete: "off", spellcheck: "false" });
+      modal({ title: `Rename ${ssidLabel(slot)}`, body: [
+        h("div", { class: "alert alert-warn" }, h("strong", {}, `All Wi-Fi on ${d.label} restarts. `),
+          "Every device on every network of this AP drops off for 10 to 30 seconds. Devices on this network must then rejoin it by its new name: ones that only know the old name won't reconnect by themselves."),
+        err, h("label", { class: "field" }, h("span", {}, `New name for ${slot.slot}`), input,
+          h("span", { class: "help" }, "1 to 32 bytes of visible text, with no space at either end. The password stays the same.")),
+        h("p", { class: "muted small" }, "If this network is in the AP's desired SSID mappings, update its name there too.")],
+      foot: close => [
+        h("button", { class: "btn btn-danger", onclick: () => {
+          const ssid = input.value; err.hidden = true;
+          const problem = ssidProblem(ssid);
+          if (problem) return hwShowErr(err, new Error(problem));
+          if (ssid === slot.ssid) return hwShowErr(err, new Error("That's already its name."));
+          apiInput(JSON.stringify({ slot: slot.slot, ssid }), "aethon", "rename", d.id)
+            .then(() => { close(); toast(`Renamed to “${ssidShown(ssid)}”. Wi-Fi on ${d.label} is restarting.`); load(); })
+            .catch(e => hwShowErr(err, e));
+        } }, "Rename and restart Wi-Fi"),
+        h("button", { class: "btn btn-link", onclick: close }, "Cancel")] });
+    };
+    // One row per SSID slot of a writable AP: its network, where it may move, and what only the AP's owner can change.
+    const wifiTable = (d, status) => {
+      const slots = status.slots || [], change = status.change;
+      const pendingElsewhere = status.state && status.state.pending && status.state.pending.pending && !change;
+      const row = slot => {
+        const a = slot.assignment;
+        const select = slot.choices.length ? h("select", { "aria-label": `Network for ${slot.ssid ? ssidShown(slot.ssid) : slot.slot}` },
+          h("option", { value: "" }, "Choose a network…"), ...slot.choices.map(c => h("option", { value: c.network }, `${c.label} (VLAN ${c.vlan})`))) : null;
+        const move = select ? h("button", { class: "btn btn-secondary btn-sm", disabled: !!(change || pendingElsewhere), onclick: () => {
+          if (!select.value) return toast("Choose a network first", true);
+          moveDialog(d, slot, select.value);
+        } }, "Move") : null;
+        const hint = a
+          ? ["Managed on the AP: to move it elsewhere or back to the main LAN, run ", code(`aethon unassign /jffs/aethon ${slot.slot}`), " on the AP first."]
+          : !slot.choices.length && slot.unmatchedGrants.length
+            ? [`Granted on the AP for VLAN ${slot.unmatchedGrants.join(", ")}, but HeliOS has no applied network with ${slot.unmatchedGrants.length === 1 ? "that VLAN" : "those VLANs"}.`]
+          : !slot.choices.length && !slot.slot.includes(".")
+            ? ["A main Wi-Fi network: it stays on the AP's main LAN. Aethon moves guest networks only."]
+          : !slot.choices.length
+            ? ["Managed on the AP. To let HeliOS move it, run ", code(aethonGrant(status, slot.slot)), " on the AP, then Survey."]
+          : null;
+        const state = !a ? "Main LAN" : `${a.label || "VLAN " + a.vlan} (VLAN ${a.vlan})`;
+        return h("tr", {},
+          h("td", {}, h("div", {}, h("strong", {}, slot.ssid ? ssidShown(slot.ssid) : "(no name)"), slot.enabled === false ? h("span", { class: "muted small" }, " · off") : null),
+            h("div", { class: "muted small mono" }, slot.slot),
+            slot.renamable ? h("button", { class: "btn btn-link btn-sm", disabled: !!change, onclick: () => renameDialog(d, slot) }, "Rename") : null),
+          h("td", {}, state, a ? h("div", { class: "small" }, h("span", { class: `dot ${a.state === "active" ? "ok" : "bad"}` }), " ",
+            a.state === "active" ? "Active" : a.state === "drift" ? "Drifted: the AP is restoring it" : "Error" + (a.error ? ": " + a.error : "")) : null),
+          h("td", {}, select ? h("div", { class: "chips" }, select, move) : null, hint ? h("div", { class: "muted small" }, ...hint) : null));
+      };
+      return h("div", {},
+        change ? h("div", { class: "alert alert-warn small" }, `A move of ${change.slot} to ${change.label} is waiting for HeliOS to confirm it. `,
+          h("button", { class: "btn btn-link btn-sm", onclick: () => changeDialog(d, change, change.slot) }, "Show")) : null,
+        pendingElsewhere ? h("div", { class: "alert alert-info small" }, "A change started on the AP itself is pending. Wait for it to finish, then Survey.") : null,
+        h("div", { class: "table-wrap" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Wi-Fi network"), h("th", {}, "On"), h("th", {}, "Change"))),
+          h("tbody", {}, slots.map(row)))),
+        h("p", { class: "muted small" }, "The AP's owner decides what HeliOS may change, on the AP itself. Moving a network back to the main LAN always needs ",
+          code("aethon unassign"), " on the AP. To allow renaming a network, run ", code("aethon grant /jffs/aethon --ssid-name SLOT"), " there. ", guide("How it works")));
+    };
     return card("Aethon & Wi-Fi authorization", null,
-      h("p", { class: "muted small" }, "Aethon lets HeliOS see what your access points are doing: radios, Wi-Fi networks, connected devices and VLANs. It is read-only: HeliOS doesn't change AP settings. ", guide("How to set it up")),
+      h("p", { class: "muted small" }, "Aethon lets HeliOS see what your access points are doing: radios, Wi-Fi networks, connected devices and VLANs. HeliOS changes an AP only where its owner allows it on the AP: moving a guest Wi-Fi network onto one of your networks, or renaming a Wi-Fi network. ", guide("How to set it up")),
       h("p", { class: "muted small" }, "RADIUS: " + (!radius.enabled ? "Disabled" : radius.running ? "Running" : "Not running") + ". Dynamic VLAN forwarding requires independent AP qualification."),
       ...aps.map(d => {
         const status = (hw.aethon || {})[d.id] || {};
         const paired = status.paired, pending = status.pending;
         const forget = () => confirmDialog("Forget pairing?", "HeliOS deletes its access token for this AP. To stop Aethon on the AP too, remove /jffs/aethon and its line in /jffs/scripts/services-start.", "Forget", true)
           .then(ok => ok && api("aethon", "forget", d.id).then(load)).catch(e => toast(e.message, true));
+        const writable = paired && status.writeSupported && status.health === "reachable";
         return h("div", { class: "hw-dev" }, h("strong", {}, d.label), " ",
-          h("span", { class: "badge" }, paired ? "Paired (read-only)" : pending ? "Waiting for fingerprint" : "Not set up"),
+          h("span", { class: "badge" }, writable ? "Paired" : paired && status.health === "reachable" ? "Paired (read-only)" : paired ? "Paired" : pending ? "Waiting for fingerprint" : "Not set up"),
           paired ? h("p", { class: "muted small" }, "Survey health: " + (status.health || "unknown") + (status.surveyedAt ? " · " + fmtAgo(status.surveyedAt) : "")) : null,
+          writable ? wifiTable(d, status)
+            : paired && status.change ? h("div", { class: "alert alert-warn small" }, "A network change on this AP is waiting. Survey to see it.")
+            : paired && status.health !== "reachable" ? h("p", { class: "muted small" }, "Survey to see its Wi-Fi networks and any changes allowed on the AP.") : null,
           h("div", { class: "card-actions" },
             pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => finish(d, pending) }, "Finish pairing") : null,
             !paired && !pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => aethonSetUp(d) }, "Set up") : null,
@@ -3607,6 +3759,33 @@ function gateStep(done, title, ...body) {
 
 const GATE_GUIDE = "https://github.com/helios-router/helios/wiki/Passkey-Sign-In";
 const AETHON_GUIDE = "https://github.com/helios-router/helios/wiki/Access-Points-and-Aethon";
+// The owner's grant on the AP (Aethon docs/management-api.md). The first grant also fixes the uplink and management VLAN.
+const aethonGrant = (status, slot) => status.managementVlan
+  ? `aethon grant /jffs/aethon ${slot} VLAN`
+  : `aethon grant /jffs/aethon --uplink UPLINK --management-vlan MGMT_VLAN ${slot} VLAN`;
+// Characters Aethon refuses in an SSID (pkgs/aethon.py SSID_REFUSED, Aethon src/assign.rs valid_ssid).
+// Keep the three tables identical: controls, invisible and direction-changing characters, special spaces,
+// private use, variation selectors other than U+FE0F, plane 14 tags and planes 15-16.
+const SSID_REFUSED = /[\u0000-\u001f\u007f-\u00a0\u00ad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\u3164\ue000-\uf8ff\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}\u{f0000}-\u{10ffff}]/u;
+const SSID_HIDDEN_ERROR = "Wi-Fi names must be visible text: no invisible, direction-changing or special spaces, and no space at either end.";
+// Why Aethon would refuse this SSID, or null. Lone surrogates can't be sent as UTF-8.
+const ssidProblem = text => {
+  if (typeof text !== "string" || /[\ud800-\udfff]/u.test(text)) return "The name must be valid text.";
+  const size = new TextEncoder().encode(text).length;
+  if (!size || size > 32) return "The name must be 1 to 32 bytes.";
+  if (text.startsWith(" ") || text.endsWith(" ") || SSID_REFUSED.test(text)) return SSID_HIDDEN_ERROR;
+  return null;
+};
+// An SSID as an AP reports it, with hidden characters shown as ⟨U+XXXX⟩: any neighbour can broadcast any name.
+const ssidShown = text => {
+  const out = Array.from(String(text), c => {
+    const code = c.codePointAt(0);
+    return SSID_REFUSED.test(c) || (code >= 0xd800 && code <= 0xdfff) ? `⟨U+${code.toString(16).toUpperCase().padStart(4, "0")}⟩` : c;
+  });
+  if (out[0] === " ") out[0] = "⟨U+0020⟩";
+  if (out.length > 1 && out[out.length - 1] === " ") out[out.length - 1] = "⟨U+0020⟩";
+  return out.join("");
+};
 // Aethon release binaries offered by the AP setup command (pkgs/aethon.py RELEASE_ASSETS).
 const AETHON_CPUS = [
   ["aarch64-unknown-linux-musl", "64-bit ARM (RT-AX88U and most current ASUS models)"],
