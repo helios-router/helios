@@ -13,7 +13,7 @@
 
 ## Set up
 
-1. In Photosphere open **Devices → Hardware** (Hardware is shown in Advanced mode). In **Aethon & Wi-Fi authorization**, choose **Set up** next to the access point.
+1. In Photosphere open **Devices → Hardware** (Hardware is shown in Advanced mode). In **Switches and access points**, choose **Set up** in the access point's entry (it opens by itself right after you add an access point).
 2. Enter the AP's IPv4 address. Keep port **9443** unless something else on the AP uses it (ASUS uses 8443 for its own web page, so don't pick that). Keep the processor at **64-bit ARM** for the RT-AX88U and most current ASUS models. Choose **Get command**.
 3. Sign in to the AP with SSH (for example `ssh admin@10.30.0.5`), paste the command Photosphere shows, and press Enter. It:
    - downloads the Aethon release HeliOS expects and refuses to run it if its SHA-256 doesn't match;
@@ -31,14 +31,14 @@ You never see or type the access token: HeliOS creates it and keeps it. The comm
 | Survey | Reads the AP's model, firmware, radios, SSID slots, connected devices, isolation flags, bridges, VLANs and link state, and what you have granted on the AP. Nothing on the AP changes. |
 | Move | Moves a guest Wi-Fi network onto one of your networks. Shown only for networks you granted on the AP (see below). |
 | Rename | Renames a Wi-Fi network. Shown only for networks you allowed renaming on the AP. All Wi-Fi on the AP restarts. |
-| Desired SSID network mappings | Records which network each SSID should belong to. Planning only: HeliOS shows drift between what you want and what the AP reports. Use **Move** to change the AP. |
+| Edit → Wi-Fi networks | Records which network each SSID should belong to. Survey shows where that differs from what the AP reports. Only **Move** changes the AP. |
 | Set up again | Issues a new command and token. Running it replaces the previous setup on the AP and restarts Aethon. Use it to change the port or address, or if the AP was reset. |
 | Pair manually | For an AP set up by hand with `aethon setup` (see below). |
 | Forget | Deletes HeliOS's token for the AP. Aethon keeps running on the AP until you remove it (see below). |
 
 ## Let HeliOS change the AP
 
-Nothing over the network can give HeliOS more rights on the AP: you grant each change on the AP itself, over SSH. HeliOS then offers exactly what you granted, in **Devices → Hardware → Aethon & Wi-Fi authorization**, with a row per Wi-Fi network on that AP.
+Nothing over the network can give HeliOS more rights on the AP: you grant each change on the AP itself, over SSH. HeliOS then offers exactly what you granted, in the AP's entry under **Devices → Hardware → Switches and access points**, with a row per Wi-Fi network on that AP.
 
 You don't have to write these commands yourself: choose **AP commands** under the AP (or **Commands to allow it** on a Wi-Fi network's row), pick the Wi-Fi network and the HeliOS network, and copy each command. Photosphere fills in the AP's address, its management VLAN and HeliOS's address on that network; for the first grant you type in the uplink name that `aethon uplink-proof` prints. The steps below show what those commands do.
 
