@@ -87,6 +87,13 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Photosphere no longer keeps running an old version after HeliOS updates. Cockpit lets
+  browsers keep its pages for a long time, so after an update the browser could run the old
+  Photosphere against the new router until a hard refresh (Ctrl+Shift+R). Photosphere now
+  notices that its cached files are out of date and reloads itself once with the new ones.
+- **Survey** on an Aethon AP in **Devices → Hardware** now shows its Wi-Fi networks and their
+  **Move** buttons as soon as it finishes, without reloading the page. Once the last survey
+  is more than 5 minutes old, the card says so and asks for a new one.
 - Log AI's daily summary now says when the router went off without shutting down (a power
   cut, a hang or a reset). On 2026-12-24 it called the journal file left open by a power cut
   "corruption" and suggested checking the disk.

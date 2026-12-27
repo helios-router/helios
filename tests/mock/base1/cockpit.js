@@ -401,6 +401,7 @@
   let drivers = {}, hardware = [], drivers0 = {}, hardware0 = [];
   const demoPaired = new Set();
   const demoWritable = new Set();   // fixture APs whose demo agent accepts owner-granted changes
+  const demoStale = new Set();      // fixture APs whose last survey is too old to act on (helios-ctl aethon_status)
   const demoPending = {};   // Set up issued, fingerprint not yet entered
   // Owner-granted writes (Aethon alpha.4 API, shared VLANs from alpha.5) on the fixture AP only; synthetic grants and transactions.
   const demoWrite = {};
@@ -711,6 +712,7 @@
     hardware.push(ap);
     demoPaired.add(ap.id);
     demoWritable.add(ap.id);
+    demoStale.add(ap.id);
     hardware.push({id: "demo-aethon-new", kind: "ap", driver: "manual", label: "Demo New AP", ports: [], ssids: []});
   };
   function devicesOut() {
@@ -902,7 +904,7 @@
           if (!/^[0-9a-f]{64}$/.test(d.pin || "")) return {ok: false, error: "pin must be 64 lowercase hexadecimal characters"};
           delete demoPending[id]; demoPaired.add(id); return {ok: true, ...demoAethon(ap)};
         }
-        if (action === "survey" && demoPaired.has(id)) return {ok: true, ...demoAethon(ap)};
+        if (action === "survey" && demoPaired.has(id)) { demoStale.delete(id); return {ok: true, ...demoAethon(ap)}; }
         if (["plan", "stage", "check", "confirm", "rollback", "rename"].includes(action) && demoPaired.has(id)) return demoAethonWrite(action, id, stdin);
         return {ok: false, error: "Demo agent is read-only"};
       }
@@ -915,7 +917,7 @@
             : { status: null, charge: null, runtime: null, load: null, model: null, raw: {} };
           if (d.driver === "manual") checklists[d.id] = checklist(d);
         }
-        return { ok: true, catalog: { upsVendors: DRV.upsVendors, nutDefaults: NUT0 }, drivers: dr, devices: hardware, aethon: Object.fromEntries(hardware.filter(d => d.kind === "ap").map(d => [d.id, demoPaired.has(d.id) ? demoAethon(d) : {paired: false, ...(demoPending[d.id] ? {pending: demoPending[d.id]} : {})}])), radius: {enabled: false, running: false}, detected, suggestions: suggestions(), ups, checklists,
+        return { ok: true, catalog: { upsVendors: DRV.upsVendors, nutDefaults: NUT0 }, drivers: dr, devices: hardware, aethon: Object.fromEntries(hardware.filter(d => d.kind === "ap").map(d => [d.id, demoPaired.has(d.id) ? (demoStale.has(d.id) ? {paired: true, health: "stale", surveyedAt: Math.floor(T()) - 600, writeSupported: false, transactionStatus: "unavailable", assignments: []} : demoAethon(d)) : {paired: false, ...(demoPending[d.id] ? {pending: demoPending[d.id]} : {})}])), radius: {enabled: false, running: false}, detected, suggestions: suggestions(), ups, checklists,
           security: { ok: true, time: Math.floor(t - 86400 * 3), total: 7, critical: 0, high: 1, medium: 4, low: 2, top: [
             { name: "openssh", version: "9.7p1", cve: "CVE-2024-6387", score: 8.1 }, { name: "curl", version: "8.6.0", cve: "CVE-2024-2398", score: 5.3 },
             { name: "glibc", version: "2.39", cve: "CVE-2024-2961", score: 5.5 }, { name: "libxml2", version: "2.12.5", cve: "CVE-2024-25062", score: 5.5 },
