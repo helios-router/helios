@@ -68,14 +68,15 @@ What the router does after Apply (`modules/lagrange.nix`):
 
 ## Switches and access points
 
-For each device you describe, HeliOS writes a checklist of what to set in the device's own web page. It never connects to the device.
+One entry per switch and access point. An access point paired with [Aethon](https://github.com/helios-router/aethon) (alpha; ASUS with Asuswrt-Merlin 388 in AP mode) carries its Aethon controls in its entry: HeliOS reads its radios, Wi-Fi networks, connected devices and VLANs, and changes what the AP's owner allows on the AP (moving a guest Wi-Fi network onto one of your networks, or renaming one). For everything else, switches, wired ports and anything not allowed, HeliOS writes a checklist of what to set in the device's own web page and never connects to the device.
 
 | Control | What it does |
 | --- | --- |
-| Add switch / Add access point | Opens the editor. |
+| Add switch / Add access point | Opens the editor. After you add an access point, Aethon's **Set up** opens straight away; cancel it to set the AP up later. |
 | Edit | Reopens the editor. |
 | Remove | Asks for confirmation, then forgets the device and its checklist. The device itself is not touched. |
-| Checklist | "Set this up on the device", one line per port and SSID, such as "Port 2: access - untagged VLAN 30 (Family)". |
+| Checklist | "Set this up on the device", one line per port and SSID, such as "Port 2: access - untagged VLAN 30 (Family)". On an access point HeliOS can change through Aethon, only its wired ports are listed: its Wi-Fi networks are in its table. |
+| Aethon (access points) | A badge (Not set up, Waiting for fingerprint, Paired (read-only), Paired), **Set up**, and once paired **Survey**, **AP commands**, a row per Wi-Fi network with **Move** and **Rename** where allowed, **Set up again**, **Pair manually** and **Forget**. See [Access points and Aethon](Access-Points-and-Aethon). |
 
 The editor:
 
@@ -85,13 +86,9 @@ The editor:
 | ID | Lowercase letters, digits and dashes, starting with a letter, up to 32. Filled in from the label until you edit it. |
 | Notes | Up to 200 characters (for example, where it is and its management address). |
 | Ports (Ethernet ports for an AP) | A table: port name or number (1 to 16 characters), mode (Unused, Access, Trunk, WAN), the networks for that mode, and a note (up to 100 characters). **Add port** suggests the next number. Up to 64 ports. |
-| Wi-Fi networks (access points only) | A table of SSID (1 to 32 characters) and the network it maps to. Up to 16. Blank SSIDs are dropped. |
+| Wi-Fi networks (access points only) | A table of SSID (1 to 32 characters) and the network it should be on. Up to 16. Blank SSIDs are dropped. On an AP paired with Aethon, Survey compares this with what the AP reports; only **Move** changes the AP. |
 
-A new access point starts with one trunk uplink port carrying all networks. Switches and access points are stored in `state.json`, so they appear in the pending-changes list, but they change nothing on the router itself: they only generate the checklist.
-
-## Aethon & Wi-Fi authorization
-
-For access points running [Aethon](https://github.com/helios-router/aethon) (alpha; ASUS with Asuswrt-Merlin 388 in AP mode), HeliOS can read the AP's radios, Wi-Fi networks, connected devices and VLANs. **Set up** gives you one command to run on the AP over SSH; paste the fingerprint it prints and choose **Finish pairing**. HeliOS only reads from the AP. See [Access points and Aethon](Access-Points-and-Aethon) for the full walkthrough and troubleshooting.
+A new access point starts with one trunk uplink port carrying all networks. Switches and access points are stored in `state.json`, so they appear in the pending-changes list. Saving one changes nothing on the router or the device; Aethon's **Move** and **Rename** act on the AP right away and don't wait for Apply.
 
 ## UPS
 

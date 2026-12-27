@@ -555,17 +555,20 @@ async function checkAethon(page) {
   if (await advanced.getAttribute("aria-pressed") !== "true") await advanced.click();
   await page.evaluate(() => window.__solMock.aethonFixture());
   await page.goto(url + "#hardware");
-  const card = page.locator("#view section").filter({has: page.getByRole("heading", {name: "Aethon & Wi-Fi authorization", exact: true})});
+  // One card for switches and access points: each AP's Aethon controls sit in its own entry
+  const card = page.locator("#view section").filter({has: page.getByRole("heading", {name: "Switches and access points", exact: true})});
+  if (await page.getByRole("heading", {name: "Aethon & Wi-Fi authorization"}).count()) throw new Error("the separate Aethon card is back");
+  const writable = card.locator(".hw-dev").filter({hasText: "Demo Aethon"});
   // A survey older than 5 minutes hides the Wi-Fi table and says to survey again
-  await card.locator(".hw-dev").filter({hasText: "Demo Aethon"}).getByText(/The last survey is more than 5 minutes old\. Press Survey/).waitFor();
-  await card.getByRole("button", {name: "Survey", exact: true}).click();
+  await writable.getByText(/The last survey is more than 5 minutes old\. Press Survey/).waitFor();
+  await writable.getByRole("button", {name: "Survey", exact: true}).click();
   const dialog = page.getByRole("dialog", {name: "Demo Aethon — Aethon inventory"});
   await dialog.getByText("Topology matches (not dataplane verified)").waitFor();
   await dialog.getByText(/changes allowed by the AP's owner: 3 network moves, 2 renames/).waitFor();
+  if (await dialog.getByRole("button", {name: "Save desired mappings"}).count()) throw new Error("the survey still edits desired mappings");
   await dialog.getByRole("button", {name: "Close", exact: true}).click();
   // The survey refreshed the card behind the dialog: no page reload needed for the Wi-Fi table
   // Owner-granted writes: only granted VLANs that HeliOS serves are offered; the move is confirmed or undone
-  const writable = card.locator(".hw-dev").filter({hasText: "Demo Aethon"});
   await writable.getByText(/run aethon unassign \/jffs\/aethon wl0\.1 on the AP first/).waitFor();
   const network = writable.getByRole("combobox", {name: "Network for Demo Guest"});
   const offered = await network.locator("option").allTextContents();
@@ -620,6 +623,15 @@ async function checkAethon(page) {
   await finish.getByLabel("Certificate fingerprint").fill("ab".repeat(32));
   await finish.getByRole("button", {name: "Finish pairing", exact: true}).click();
   await fresh.getByText("Paired (read-only)", {exact: true}).waitFor();
+  // Adding an access point goes straight on to its Aethon setup
+  await card.getByRole("button", {name: "Add access point", exact: true}).click();
+  const add = page.getByRole("dialog", {name: "Add access point"});
+  await add.getByLabel("Label").fill("Demo Attic AP");
+  await add.getByRole("button", {name: "Add access point", exact: true}).click();
+  const attic = page.getByRole("dialog", {name: "Set up Demo Attic AP"});
+  await attic.getByLabel("Access point's IPv4 address").waitFor();
+  await attic.getByRole("button", {name: "Cancel", exact: true}).click();
+  await card.locator(".hw-dev").filter({hasText: "Demo Attic AP"}).getByText("Not set up", {exact: true}).waitFor();
 }
 
 async function checkDeviceMakers(page) {   // and their IPv4 + IPv6 addresses

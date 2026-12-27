@@ -46,7 +46,7 @@ Set up (recommended; user guide: wiki "Access points and Aethon"):
 
 1. Create an access point record in Photosphere Hardware and apply it. Give the
    AP a fixed address on an applied LAN network (ideally management).
-2. Hardware → Aethon & Wi-Fi authorization → Set up, with the AP's address, port
+2. Hardware → Switches and access points → the AP's Set up, with the AP's address, port
    (default 9443; Asuswrt serves its web UI on 8443) and CPU. `helios-ctl aethon
    prepare` creates a 256-bit token, stores it privately as
    `/var/lib/helios/aethon/ID.json.pending` (24-hour lifetime) and returns one

@@ -1918,27 +1918,18 @@ function viewHardware(root) {
   const load = () => Promise.all([loadNetworks(), api("hardware")]).then(([, hw]) => { draw(hw); })
     .catch(e => root.replaceChildren(h("div", { class: "alert alert-bad" }, e.message)));
   const draw = hw => {
-    const cards = [suggestionsCard(hw), portsCard(hw), manualCard(hw), aethonCard(hw), upsCard(hw), driversCard(hw, load), securityCard(hw)].filter(Boolean);
+    const cards = [suggestionsCard(hw), portsCard(hw), manualCard(hw), upsCard(hw), driversCard(hw, load), securityCard(hw)].filter(Boolean);
     root.replaceChildren(h("div", { class: "grid" }, ...cards));
   };
 
-  function aethonCard(hw) {
-    const aps = hw.devices.filter(d => d.kind === "ap");
+  // Aethon (docs/aethon-controller.md): pairing, surveys and owner-granted changes for one AP, shown in its Hardware entry.
+  function aethonTools(hw) {
     const radius = hw.radius || {};
     const survey = d => api("aethon", "survey", d.id).then(r => {
       load();   // The survey is now the AP's latest snapshot: show its Wi-Fi table and Move buttons behind this dialog
       const inv = r.inventory;
-      const desired = deep(d.ssids || []);
-      const names = [...new Set(inv.ssidSlots.filter(slot => slot.ssid).map(slot => slot.ssid))];
-      const selectors = names.map(name => {
-        const select = h("select", {}, h("option", { value: "" }, "Not assigned"),
-          ...NETWORKS.map(n => h("option", { value: n.name }, n.label)));
-        select.value = (desired.find(x => x.ssid === name) || {}).network || "";
-        return { name, select };
-      });
-      const err = hwErr();
       modal({ title: d.label + " — Aethon inventory", wide: true, body: [
-        h("p", {}, "Saving desired SSID mappings does not change AP forwarding: use Move in Hardware for that. Station VLAN and PPSK forwarding are not qualified."),
+        h("p", {}, "What the AP reports right now. To change where a Wi-Fi network goes, use Move in its Hardware entry; to change what HeliOS expects, use Edit. Station VLAN and PPSK forwarding are not qualified."),
         h("p", {}, [inv.model, inv.revision, inv.firmwareBuild].filter(Boolean).join(" · ")),
         inv.model === "RT-AX88U" ? h("div", { class: "alert alert-info small" },
           "AX88U Merlin 388.13: guest SSID tagged forwarding was physically demonstrated; persistence and remote writes are not qualified. Individual station VLAN moves are unsupported.") : null,
@@ -1953,9 +1944,6 @@ function viewHardware(root) {
             h("td", {}, slot.desiredNetwork || "Not assigned"),
             h("td", {}, [slot.bridge, slot.observedVlan == null ? "VLAN unknown" : "VLAN " + slot.observedVlan, slot.taggedParent].filter(Boolean).join(" · ")),
             h("td", {}, slot.status === "topology-match" ? "Topology matches (not dataplane verified)" : slot.status)))))),
-        h("h3", {}, "Desired SSID network mappings"),
-        h("p", { class: "muted small" }, "Planning only. All BSSs with the same SSID share one desired network; no AP operations are sent."),
-        ...selectors.map(x => h("label", { class: "field" }, ssidShown(x.name), x.select)), err,
         h("h3", {}, "Wireless associations"),
         inv.wirelessClients ? h("div", {},
           h("p", { class: "muted small" }, inv.wirelessClients.complete ? "Complete association survey at request time." : "Partial association survey; missing clients are not necessarily disconnected."),
@@ -1974,10 +1962,6 @@ function viewHardware(root) {
           h("p", { class: "muted small" }, "Carrier detected: " + (inv.topology.links.filter(l => l.carrier === true).map(l => l.name).join(", ") || "none reported") + ". Carrier alone does not establish the uplink.")
         ) : h("p", { class: "muted small" }, "Topology discovery unavailable on this agent.")
       ], foot: close => [
-        h("button", { class: "btn btn-primary", disabled: !selectors.length, onclick: () => {
-          const ssids = desired.filter(x => !names.includes(x.ssid)).concat(selectors.filter(x => x.select.value).map(x => ({...(desired.find(y => y.ssid === x.name) || {}), ssid: x.name, network: x.select.value})));
-          api("hardware-set", JSON.stringify({...d, ssids})).then(() => { close(); return hwSaved("Desired SSID mappings saved (AP unchanged)", load); }).catch(e => hwShowErr(err, e));
-        } }, "Save desired mappings"),
         h("button", { class: "btn btn-secondary", onclick: close }, "Close")
       ] });
     }).catch(e => { toast(e.message, true); load(); });
@@ -2252,33 +2236,38 @@ function viewHardware(root) {
         h("p", { class: "muted small" }, "The AP's owner decides what HeliOS may change, on the AP itself. Moving a network back to the main LAN always needs ",
           code("aethon unassign"), " on the AP. To allow renaming a network, run ", code("aethon grant /jffs/aethon --ssid-name SLOT"), " there. ", guide("How it works")));
     };
-    return card("Aethon & Wi-Fi authorization", null,
-      h("p", { class: "muted small" }, "Aethon lets HeliOS see what your access points are doing: radios, Wi-Fi networks, connected devices and VLANs. HeliOS changes an AP only where its owner allows it on the AP: moving a guest Wi-Fi network onto one of your networks, or renaming a Wi-Fi network. ", guide("How to set it up")),
-      h("p", { class: "muted small" }, "RADIUS: " + (!radius.enabled ? "Disabled" : radius.running ? "Running" : "Not running") + ". Dynamic VLAN forwarding requires independent AP qualification."),
-      ...aps.map(d => {
+    return {
+      setUp: aethonSetUp,
+      radius: h("p", { class: "muted small" }, "RADIUS: " + (!radius.enabled ? "Disabled" : radius.running ? "Running" : "Not running") + ". Dynamic VLAN forwarding requires independent AP qualification."),
+      // The Aethon part of an access point's entry in Switches and access points
+      device: d => {
         const status = (hw.aethon || {})[d.id] || {};
         const paired = status.paired, pending = status.pending;
         const forget = () => confirmDialog("Forget pairing?", "HeliOS deletes its access token for this AP. To stop Aethon on the AP too, remove /jffs/aethon and its line in /jffs/scripts/services-start.", "Forget", true)
           .then(ok => ok && api("aethon", "forget", d.id).then(load)).catch(e => toast(e.message, true));
         const writable = paired && status.writeSupported && status.health === "reachable";
-        return h("div", { class: "hw-dev" }, h("strong", {}, d.label), " ",
-          h("span", { class: "badge" }, writable ? "Paired" : paired && status.health === "reachable" ? "Paired (read-only)" : paired ? "Paired" : pending ? "Waiting for fingerprint" : "Not set up"),
-          paired ? h("p", { class: "muted small" }, "Survey health: " + (status.health || "unknown") + (status.surveyedAt ? " · " + fmtAgo(status.surveyedAt) : "")) : null,
-          writable ? wifiTable(d, status)
-            : paired && status.change ? h("div", { class: "alert alert-warn small" }, "A network change on this AP is waiting. Survey to see it.")
-            : paired && status.health !== "reachable" ? h("p", { class: "muted small" },
-              status.health === "stale" ? "The last survey is more than 5 minutes old. Press Survey to see this AP's Wi-Fi networks and move or rename them."
-                : status.health === "unreachable" ? "The last survey couldn't reach the AP. Check that it's on and Aethon is running, then press Survey."
-                : "Press Survey to see this AP's Wi-Fi networks and any changes its owner allows.") : null,
-          h("div", { class: "card-actions" },
-            pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => finish(d, pending) }, "Finish pairing") : null,
-            !paired && !pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => aethonSetUp(d) }, "Set up") : null,
-            paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => survey(d) }, "Survey") : null,
-            paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => commandsDialog(d, status) }, "AP commands") : null,
-            paired || pending ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => aethonSetUp(d) }, "Set up again") : null,
-            h("button", { class: "btn btn-link btn-sm", onclick: () => pair(d) }, paired ? "Re-pair manually" : "Pair manually"),
-            paired || pending ? h("button", { class: "btn btn-link btn-sm", onclick: forget }, "Forget") : null));
-      }));
+        return { paired, writable,
+          badge: h("span", { class: "badge", title: "Aethon" }, writable ? "Paired" : paired && status.health === "reachable" ? "Paired (read-only)" : paired ? "Paired" : pending ? "Waiting for fingerprint" : "Not set up"),
+          body: h("div", { class: "hw-aethon" },
+            paired ? h("p", { class: "muted small" }, "Aethon survey: " + (status.health || "unknown") + (status.surveyedAt ? " · " + fmtAgo(status.surveyedAt) : ""))
+              : h("p", { class: "muted small" }, pending ? "Run the setup command on the AP, then paste the fingerprint it prints. "
+                : "Set up installs Aethon on the AP with one command, so HeliOS can see it and change what you allow on it. Until then, follow the checklist below. ", guide("Guide")),
+            writable ? wifiTable(d, status)
+              : paired && status.change ? h("div", { class: "alert alert-warn small" }, "A network change on this AP is waiting. Survey to see it.")
+              : paired && status.health !== "reachable" ? h("p", { class: "muted small" },
+                status.health === "stale" ? "The last survey is more than 5 minutes old. Press Survey to see this AP's Wi-Fi networks and move or rename them."
+                  : status.health === "unreachable" ? "The last survey couldn't reach the AP. Check that it's on and Aethon is running, then press Survey."
+                  : "Press Survey to see this AP's Wi-Fi networks and any changes its owner allows.") : null,
+            h("div", { class: "card-actions" },
+              pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => finish(d, pending) }, "Finish pairing") : null,
+              !paired && !pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => aethonSetUp(d) }, "Set up") : null,
+              paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => survey(d) }, "Survey") : null,
+              paired ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => commandsDialog(d, status) }, "AP commands") : null,
+              paired || pending ? h("button", { class: "btn btn-secondary btn-sm", onclick: () => aethonSetUp(d) }, "Set up again") : null,
+              h("button", { class: "btn btn-link btn-sm", onclick: () => pair(d) }, paired ? "Re-pair manually" : "Pair manually"),
+              paired || pending ? h("button", { class: "btn btn-link btn-sm", onclick: forget }, "Forget") : null)) };
+      },
+    };
   }
 
   /* --- 1. Found on your network */
@@ -2381,28 +2370,37 @@ function viewHardware(root) {
         h("span", { class: "muted small" }, "Access: one network, untagged. Trunk: tagged networks. WAN: the internet connection (only one).")) : null));
   }
 
-  /* --- 3. Switches and access points */
+  /* --- 3. Switches and access points: one entry per device. Access points carry their
+   * Aethon controls; the checklist covers what HeliOS can't change on the device itself. */
   function manualCard(hw) {
-    const devs = hw.devices.filter(d => d.driver === "manual");
+    const aethon = aethonTools(hw);
+    const devs = hw.devices.filter(d => d.driver === "manual" || d.kind === "ap");
     const list = devs.map(d => {
       const lines = (hw.checklists || {})[d.id] || [];
+      const ap = d.kind === "ap" ? aethon.device(d) : null;
+      // checklist() lists ports first, then SSIDs. A writable AP's Wi-Fi networks are in its table instead.
+      const todo = ap && ap.writable ? lines.slice(0, (d.ports || []).length) : lines;
       return h("div", { class: "hw-dev" },
         h("div", { class: "hw-dev-head" },
-          h("div", {}, h("strong", {}, d.label), " ", h("span", { class: "badge" }, HW_KIND[d.kind] || d.kind), " ", h("span", { class: "muted mono small" }, d.id)),
+          h("div", {}, h("strong", {}, d.label), " ", h("span", { class: "badge" }, HW_KIND[d.kind] || d.kind), " ", ap ? ap.badge : null, " ", h("span", { class: "muted mono small" }, d.id)),
           h("div", {}, h("button", { class: "btn btn-secondary btn-sm", onclick: () => editManual(d, hw, load) }, "Edit"), " ",
             h("button", { class: "btn btn-link btn-sm", style: "color:var(--bad)", onclick: () => confirmDialog(`Remove ${d.label}?`,
               "HeliOS forgets this device and its checklist. The device itself isn't touched.", "Remove", true).then(ok => ok &&
               api("hardware-remove", d.id).then(() => hwSaved(`${d.label} removed`, load)).catch(e => toast(e.message, true))) }, "Remove"))),
         d.notes ? h("div", { class: "muted small", style: "margin:2px 0 6px" }, d.notes) : null,
-        lines.length ? h("div", {}, h("div", { class: "small", style: "font-weight:600;margin-top:6px" }, "Set this up on the device"),
-          h("ul", { class: "checklist" }, lines.map(l => h("li", {}, l))))
+        ap ? ap.body : null,
+        todo.length ? h("div", {}, h("div", { class: "small", style: "font-weight:600;margin-top:6px" }, ap && ap.writable ? "Set up its wired ports on the AP" : "Set this up on the device"),
+          h("ul", { class: "checklist" }, todo.map(l => h("li", {}, l))))
+          : ap && ap.writable ? null
           : h("div", { class: "muted small" }, "No ports or SSIDs described yet — press Edit to add them."));
     });
     return card("Switches and access points", h("div", { class: "right" },
       h("button", { class: "btn btn-secondary btn-sm", onclick: () => editManual({ kind: "switch" }, hw, load) }, "Add switch"),
-      h("button", { class: "btn btn-secondary btn-sm", onclick: () => editManual({ kind: "ap" }, hw, load) }, "Add access point")),
-      h("div", { class: "alert alert-info small" }, "HeliOS can't configure these devices itself (yet). Describe what each port and SSID should do and it writes the checklist you follow in the device's own web page."),
-      list.length ? list : h("div", { class: "empty" }, "No switches or access points described yet."));
+      h("button", { class: "btn btn-secondary btn-sm", onclick: () => editManual({ kind: "ap" }, hw, load, aethon.setUp) }, "Add access point")),
+      h("div", { class: "alert alert-info small" }, "HeliOS changes an access point paired with Aethon where the AP's owner allows it on the AP: moving a guest Wi-Fi network onto one of your networks, or renaming one. ",
+        "Switches, wired ports and anything not allowed get a checklist to follow in the device's own web page. ", h("a", { href: AETHON_GUIDE, target: "_blank", rel: "noopener noreferrer" }, "How Aethon works")),
+      list.length ? list : h("div", { class: "empty" }, "No switches or access points described yet."),
+      devs.some(d => d.kind === "ap") ? aethon.radius : null);
   }
 
   /* --- 4. UPS */
@@ -2463,7 +2461,8 @@ function viewHardware(root) {
 
 // Editor for a manual switch / access point. `d` is an existing device, a suggestion's
 // prefilled device, or just {kind} for a new one.
-function editManual(d, hw, reload) {
+// `added`, for a new access point: what to open once it is saved (Aethon setup).
+function editManual(d, hw, reload, added) {
   const isNew = !d.id || !hw.devices.some(x => x.id === d.id);
   const kind = d.kind;
   const model = { from: isNew ? null : d.id, id: d.id || "", label: d.label || "", notes: d.notes || "",
@@ -2501,7 +2500,9 @@ function editManual(d, hw, reload) {
       h("span", { class: "help", style: "display:block;color:var(--text-2);font-size:12px;margin-top:4px" }, "Describe how each port should be set up; the checklist is generated from this.")),
     kind === "ap" ? h("div", { class: "field" }, h("span", { style: "display:block;font-weight:600;margin-bottom:6px" }, "Wi-Fi networks (SSIDs)"),
       h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "SSID"), h("th", {}, "Network"), h("th", {}, "Hidden"), h("th", {}, ""))), ssidBody),
-      h("button", { class: "btn btn-secondary btn-sm", style: "margin-top:8px", onclick: () => { model.ssids.push({ ssid: "", network: (NETWORKS[0] || {}).name }); drawSsids(); } }, "Add SSID")) : null,
+      h("button", { class: "btn btn-secondary btn-sm", style: "margin-top:8px", onclick: () => { model.ssids.push({ ssid: "", network: (NETWORKS[0] || {}).name }); drawSsids(); } }, "Add SSID"),
+      h("span", { class: "help", style: "display:block;color:var(--text-2);font-size:12px;margin-top:4px" },
+        "Which network each Wi-Fi network should be on. On an AP paired with Aethon, Survey compares this with the AP and Move changes the AP; elsewhere it becomes the checklist.")) : null,
   ];
   const title = `${isNew ? "Add" : "Edit"} ${kind === "ap" ? "access point" : "switch"}`;
   modal({ title: isNew ? title : `${title}: ${d.label}`, body, wide: true, foot: close => [
@@ -2511,7 +2512,7 @@ function editManual(d, hw, reload) {
         ports: model.ports.map(p => hwCleanPort(p)) };
       if (kind === "ap") payload.ssids = model.ssids.filter(s => s.ssid.trim()).map(s => ({ ssid: s.ssid.trim(), network: s.network, ...(s.hidden !== undefined ? { hidden: s.hidden } : {}) }));
       if (model.from && model.from !== payload.id) payload.from = model.from;
-      api("hardware-set", JSON.stringify(payload)).then(() => { close(); return hwSaved(`${payload.label} saved`, reload); }).catch(e => hwShowErr(err, e));
+      api("hardware-set", JSON.stringify(payload)).then(() => { close(); const done = hwSaved(`${payload.label} saved`, reload); if (isNew && added) added(payload); return done; }).catch(e => hwShowErr(err, e));
     } }, isNew ? `Add ${kind === "ap" ? "access point" : "switch"}` : "Save"),
     h("button", { class: "btn btn-link", onclick: close }, "Cancel"),
   ] });

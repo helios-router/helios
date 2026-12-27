@@ -63,6 +63,12 @@ track `main` through the flake, and the commit hash is the version.
   network's "mDNS" access. It stays on by default, so nothing changes until you switch it.
 
 ### Changed
+- **One entry per access point in Hardware.** The separate *Aethon & Wi-Fi authorization* card
+  is gone: each access point in **Switches and access points** now carries its Aethon badge,
+  Wi-Fi table (**Move**, **Rename**), **Survey**, **AP commands** and pairing buttons. Adding an
+  access point opens Aethon's **Set up** straight away. On an AP HeliOS can change through
+  Aethon, the checklist lists only its wired ports. Survey now only shows what the AP reports;
+  which network each Wi-Fi network should be on is set in the AP's **Edit**.
 - **HeliOS updates now bring NixOS security fixes too.** An update moves the router to the
   NixOS packages that HeliOS version was tested with. Before, those packages stayed as they
   were until you updated them by hand. HeliOS leaves a customised `nixpkgs` input alone and
