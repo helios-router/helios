@@ -559,12 +559,15 @@ async function checkAethon(page) {
   const card = page.locator("#view section").filter({has: page.getByRole("heading", {name: "Switches and access points", exact: true})});
   if (await page.getByRole("heading", {name: "Aethon & Wi-Fi authorization"}).count()) throw new Error("the separate Aethon card is back");
   const writable = card.locator(".hw-dev").filter({hasText: "Demo Aethon"});
+  // A survey older than 5 minutes hides the Wi-Fi table and says to survey again
+  await writable.getByText(/The last survey is more than 5 minutes old\. Press Survey/).waitFor();
   await writable.getByRole("button", {name: "Survey", exact: true}).click();
   const dialog = page.getByRole("dialog", {name: "Demo Aethon — Aethon inventory"});
   await dialog.getByText("Topology matches (not dataplane verified)").waitFor();
   await dialog.getByText(/changes allowed by the AP's owner: 3 network moves, 2 renames/).waitFor();
   if (await dialog.getByRole("button", {name: "Save desired mappings"}).count()) throw new Error("the survey still edits desired mappings");
   await dialog.getByRole("button", {name: "Close", exact: true}).click();
+  // The survey refreshed the card behind the dialog: no page reload needed for the Wi-Fi table
   // Owner-granted writes: only granted VLANs that HeliOS serves are offered; the move is confirmed or undone
   await writable.getByText(/run aethon unassign \/jffs\/aethon wl0\.1 on the AP first/).waitFor();
   const network = writable.getByRole("combobox", {name: "Network for Demo Guest"});
