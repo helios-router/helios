@@ -1926,6 +1926,7 @@ function viewHardware(root) {
   function aethonTools(hw) {
     const radius = hw.radius || {};
     const survey = d => api("aethon", "survey", d.id).then(r => {
+      load();   // The survey is now the AP's latest snapshot: show its Wi-Fi table and Move buttons behind this dialog
       const inv = r.inventory;
       modal({ title: d.label + " — Aethon inventory", wide: true, body: [
         h("p", {}, "What the AP reports right now. To change where a Wi-Fi network goes, use Move in its Hardware entry; to change what HeliOS expects, use Edit. Station VLAN and PPSK forwarding are not qualified."),
@@ -2253,7 +2254,10 @@ function viewHardware(root) {
                 : "Set up installs Aethon on the AP with one command, so HeliOS can see it and change what you allow on it. Until then, follow the checklist below. ", guide("Guide")),
             writable ? wifiTable(d, status)
               : paired && status.change ? h("div", { class: "alert alert-warn small" }, "A network change on this AP is waiting. Survey to see it.")
-              : paired && status.health !== "reachable" ? h("p", { class: "muted small" }, "Survey to see its Wi-Fi networks and any changes allowed on the AP.") : null,
+              : paired && status.health !== "reachable" ? h("p", { class: "muted small" },
+                status.health === "stale" ? "The last survey is more than 5 minutes old. Press Survey to see this AP's Wi-Fi networks and move or rename them."
+                  : status.health === "unreachable" ? "The last survey couldn't reach the AP. Check that it's on and Aethon is running, then press Survey."
+                  : "Press Survey to see this AP's Wi-Fi networks and any changes its owner allows.") : null,
             h("div", { class: "card-actions" },
               pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => finish(d, pending) }, "Finish pairing") : null,
               !paired && !pending ? h("button", { class: "btn btn-primary btn-sm", onclick: () => aethonSetUp(d) }, "Set up") : null,
@@ -4547,6 +4551,31 @@ setInterval(checkSession, 30000);
 window.addEventListener("hashchange", rerender);
 let resizeT = null;
 window.addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => document.dispatchEvent(new CustomEvent("helios-samples")), 150); });
+
+/* After a HeliOS update, Cockpit can keep serving this package under the old
+ * checksum URL, which browsers cache for a long time: the page would run the
+ * old Photosphere against the new helios-ctl until a hard refresh. Compare the
+ * cached copies of Photosphere's own files with what the router serves now;
+ * if any differ, replace the cached copies and reload, at most once a minute. */
+const STALE_KEY = "photosphere-stale-reload";
+function refreshStaleAssets() {
+  const files = [location.pathname, "photosphere.js", "photosphere.css", "firewall.js"];
+  const body = (url, cache) => fetch(url, { cache, credentials: "same-origin" })
+    .then(r => r.ok ? r.text() : Promise.reject(new Error(`${url}: HTTP ${r.status}`)));
+  return Promise.all(files.map(url => Promise.all([body(url, "force-cache"), body(url, "no-store")])
+    .then(([cached, current]) => cached !== current))).then(changed => {
+    if (!changed.includes(true)) return;
+    try {
+      const last = Number(sessionStorage.getItem(STALE_KEY)) || 0;
+      if (Date.now() - last < 60000) return;
+      sessionStorage.setItem(STALE_KEY, String(Date.now()));
+    } catch (e) { return; }   // storage blocked: no loop guard, so never reload
+    console.info("Photosphere: HeliOS was updated since this browser cached the page; reloading");
+    return Promise.all(files.map(url => fetch(url, { cache: "reload", credentials: "same-origin" })))
+      .then(() => location.reload());
+  }).catch(e => console.warn(`Photosphere: could not check for an updated page (${e && e.message})`));
+}
+setTimeout(refreshStaleAssets, 2000);
 
 const initialStatus = api("status").then(st => {
   adminTailscaleEnabled = Boolean(st.tailscale && st.tailscale.enabled !== false);
