@@ -2629,6 +2629,21 @@ class HeliosCtl(unittest.TestCase):
         self.assertEqual((r["total"], len(NTFY["posts"])), (0, n))
         self.assertIn("couldn't run", self.helios("vulnix-report", os.path.join(self.tmp, "missing"), ok=False)["error"])
 
+    def test_vulnix_whitelist_names_its_cves_and_why(self):
+        # An entry without a cve would hide everything ever found in that package
+        import tomllib
+        with open(os.path.join(os.path.dirname(CTL), "vulnix-whitelist.toml"), "rb") as f:
+            rules = tomllib.load(f)
+        self.assertTrue(rules)
+        for name, r in rules.items():
+            # Another project's CVE is wrong for every version; anything else names the version checked
+            if name not in ("avahi", "git", "zlib"):
+                self.assertRegex(name, r"^[a-z0-9_-]+?-\d[\w.-]*$")
+            self.assertEqual(set(r), {"cve", "comment"}, name)
+            self.assertTrue(r["cve"] and r["comment"].strip(), name)
+            for c in r["cve"]:
+                self.assertRegex(c, r"^CVE-\d{4}-\d{4,}$")
+
     def test_vulnix_report_scan_that_could_not_run(self):
         """2026-12-07: the Nix daemon refused the scan's user; vulnix exited 1 and left an empty report."""
         self.helios("notify-setup")

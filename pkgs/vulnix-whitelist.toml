@@ -1,0 +1,34 @@
+# Known false alarms of the weekly vulnerability scan, checked by hand. vulnix matches
+# packages by name only, not by vendor, so another project's CVE can land on ours.
+# Only list a CVE that can't apply here, with the reason; every other CVE of the same
+# package is still reported. Name the exact version checked ("brotli-1.2.1"), so another
+# version, older or newer, is reported and checked again. Only a CVE of a different
+# project or distribution may leave the version out.
+
+["avahi"]
+cve = ["CVE-2021-26720"]
+comment = "A script in Debian's avahi package (avahi-daemon-check-dns.sh), which NixOS doesn't have."
+
+["bison-3.8.2"]
+cve = ["CVE-2026-56389"]
+comment = "Only when running bison --html on an attacker's grammar file; nothing on the router runs bison."
+
+["brotli-1.2.1"]
+cve = ["CVE-2026-111497"]
+comment = "Fixed in Google's brotli 1.2.1; the entry that matches 1.2.1 is a Go port (andybalholm/brotli before 1.2.7)."
+
+["git"]
+cve = ["CVE-2022-36882"]
+comment = "The Jenkins Git plugin, not git."
+
+["glibc-2.44-79"]
+cve = ["CVE-2026-5435"]
+comment = "Fixed in glibc 2.44, which removed the TSIG printing code (bug 34033); the NVD entry has no end version."
+
+["unbound-1.26.2"]
+cve = ["CVE-2026-133557"]
+comment = "Only with DNS-over-QUIC compiled in and quic-port set; nixpkgs builds unbound without it (withDoQ = false), and HeliOS runs no unbound server."
+
+["zlib"]
+cve = ["CVE-2026-27820"]
+comment = "Ruby's zlib gem, not the zlib library."
