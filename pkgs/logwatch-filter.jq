@@ -14,7 +14,12 @@
 # list them and the user can add their own.
 
 def prio: (.PRIORITY // "6" | tonumber? // 6);
-def msg: (.MESSAGE | tostring);
+# A core dump's message carries the whole stack trace, a line per module and frame: one
+# crash became 29 patterns. Only its first line counts (who crashed), plus the signal.
+def core_dump: test("^Process [0-9]+ \\(.*\\) of user [0-9]+ .*dumped core");
+def msg: . as $e | (.MESSAGE | tostring)
+  | if core_dump then split("\n")[0] + (if $e.COREDUMP_SIGNAL_NAME then " (" + ($e.COREDUMP_SIGNAL_NAME | tostring) + ")" else "" end)
+    else . end;
 
 # The first level tag in the message, lower-cased, or null.
 def tag_level:

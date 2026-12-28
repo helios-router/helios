@@ -93,6 +93,10 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- Log AI counts a program's crash as one warning that names the program. It used to read the
+  whole stack trace as warnings (29 "new" ones from one crashing printer-driver helper).
+- Log AI's daily summary leaves out findings that only restate a counter with nothing to
+  do, such as a phone's normal web knock.
 - Photosphere no longer keeps running an old version after HeliOS updates. Cockpit lets
   browsers keep its pages for a long time, so after an update the browser could run the old
   Photosphere against the new router until a hard refresh (Ctrl+Shift+R). Photosphere now
