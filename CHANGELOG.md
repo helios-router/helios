@@ -97,6 +97,10 @@ track `main` through the flake, and the commit hash is the version.
   one in libssh2: the scanner (vulnix) couldn't see the patches of packages built the newer
   way. It now can. Seven matches checked by hand that don't apply to the router (avahi,
   bison, brotli, git, glibc, unbound and zlib) are also left out.
+- Log AI counts a program's crash as one warning that names the program. It used to read the
+  whole stack trace as warnings (29 "new" ones from one crashing printer-driver helper).
+- Log AI's daily summary leaves out findings that only restate a counter with nothing to
+  do, such as a phone's normal web knock.
 - Photosphere no longer keeps running an old version after HeliOS updates. Cockpit lets
   browsers keep its pages for a long time, so after an update the browser could run the old
   Photosphere against the new router until a hard refresh (Ctrl+Shift+R). Photosphere now
