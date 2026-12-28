@@ -95,8 +95,8 @@ track `main` through the flake, and the commit hash is the version.
 ### Fixed
 - The weekly **vulnerability scan reported CVEs that NixOS had already patched**, such as
   one in libssh2: the scanner (vulnix) couldn't see the patches of packages built the newer
-  way. It now can. Four matches on the wrong project or on a feature that isn't built in
-  (git, zlib, brotli, unbound) are also left out.
+  way. It now can. Seven matches checked by hand that don't apply to the router (avahi,
+  bison, brotli, git, glibc, unbound and zlib) are also left out.
 - Photosphere no longer keeps running an old version after HeliOS updates. Cockpit lets
   browsers keep its pages for a long time, so after an update the browser could run the old
   Photosphere against the new router until a hard refresh (Ctrl+Shift+R). Photosphere now

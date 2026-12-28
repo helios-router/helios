@@ -3,6 +3,14 @@
 # Only list a CVE that can't apply here, with the reason; every other CVE of the same
 # package is still reported.
 
+["avahi"]
+cve = ["CVE-2021-26720"]
+comment = "A script in Debian's avahi package (avahi-daemon-check-dns.sh), which NixOS doesn't have."
+
+["bison"]
+cve = ["CVE-2026-56389"]
+comment = "Only when running bison --html on an attacker's grammar file; nothing on the router runs bison."
+
 ["brotli"]
 cve = ["CVE-2026-111497"]
 comment = "Fixed in Google's brotli 1.2.1; the entry that matches 1.2.1 is a Go port (andybalholm/brotli before 1.2.7)."
@@ -10,6 +18,10 @@ comment = "Fixed in Google's brotli 1.2.1; the entry that matches 1.2.1 is a Go 
 ["git"]
 cve = ["CVE-2022-36882"]
 comment = "The Jenkins Git plugin, not git."
+
+["glibc"]
+cve = ["CVE-2026-5435"]
+comment = "Fixed in glibc 2.44 (bug 34033 in its NEWS); the NVD entry has no end version."
 
 ["unbound"]
 cve = ["CVE-2026-133557"]
