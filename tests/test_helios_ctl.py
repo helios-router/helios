@@ -2636,7 +2636,9 @@ class HeliosCtl(unittest.TestCase):
             rules = tomllib.load(f)
         self.assertTrue(rules)
         for name, r in rules.items():
-            self.assertNotEqual(name, "*")
+            # Another project's CVE is wrong for every version; anything else names the version checked
+            if name not in ("avahi", "git", "zlib"):
+                self.assertRegex(name, r"^[a-z0-9_-]+?-\d[\w.-]*$")
             self.assertEqual(set(r), {"cve", "comment"}, name)
             self.assertTrue(r["cve"] and r["comment"].strip(), name)
             for c in r["cve"]:
