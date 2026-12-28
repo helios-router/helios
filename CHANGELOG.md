@@ -93,6 +93,10 @@ track `main` through the flake, and the commit hash is the version.
   number in a rule's position box to move it in one step; the ↑/↓ buttons stay.
 
 ### Fixed
+- The weekly **vulnerability scan reported CVEs that NixOS had already patched**, such as
+  one in libssh2: the scanner (vulnix) couldn't see the patches of packages built the newer
+  way. It now can. Four matches on the wrong project or on a feature that isn't built in
+  (git, zlib, brotli, unbound) are also left out.
 - Photosphere no longer keeps running an old version after HeliOS updates. Cockpit lets
   browsers keep its pages for a long time, so after an update the browser could run the old
   Photosphere against the new router until a hard refresh (Ctrl+Shift+R). Photosphere now

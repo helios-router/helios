@@ -1,0 +1,21 @@
+vulnix reads a package's patch list from the derivation's "patches" variable only. With
+__structuredAttrs that list is in __json, so CVEs nixpkgs had patched were reported anyway
+(libssh2 1.11.1, CVE-2026-66032). Drop this once upstream reads both.
+
+diff --git a/src/vulnix/derivation.py b/src/vulnix/derivation.py
+index d7a397c..bd12945 100644
+--- a/src/vulnix/derivation.py
++++ b/src/vulnix/derivation.py
+@@ -101,6 +101,12 @@ class Derive:
+         if not self.version:
+             raise SkipDrv()
+         self.patches = patches or envVars.get("patches", "")
++        if not self.patches and "__json" in envVars:
++            # __structuredAttrs: the patch list is only in the JSON
++            listed = destructure(envVars).get("patches") or []
++            self.patches = " ".join(
++                map(str, listed if isinstance(listed, list) else [listed])
++            )
+ 
+     def __repr__(self):
+         return f"<Derive({repr(self.name)})>"

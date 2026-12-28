@@ -181,6 +181,8 @@ in
       # --closure: what is installed (the running system's runtime closure). Without it
       # vulnix follows derivations, so every build-time input counted too: compilers,
       # bootstrap tools and linters that never run on the router.
+      # --whitelist: CVEs checked by hand that can't apply (another project's package of the
+      # same name, or a feature nixpkgs leaves out).
       # The scan step always succeeds; it leaves its exit status and stderr next to the
       # report, and the root step decides (vulnix exits 2 when it finds anything: a result,
       # not a failure). An empty or broken report is recorded as "couldn't run", never parsed.
@@ -190,7 +192,7 @@ in
         d="$STATE_DIRECTORY"
         for try in 1 2 3; do
           rm -f "$d/report.json" "$d/stderr.log" "$d/rc"
-          ${cfg.vulnixScanner} --system --closure --json --cache-dir "$CACHE_DIRECTORY" \
+          ${cfg.vulnixScanner} --system --closure --whitelist ${../pkgs/vulnix-whitelist.toml} --json --cache-dir "$CACHE_DIRECTORY" \
             >"$d/report.json" 2>"$d/stderr.log"
           rc=$?
           echo "$rc" >"$d/rc"

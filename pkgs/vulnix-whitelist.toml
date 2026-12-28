@@ -1,0 +1,20 @@
+# Known false alarms of the weekly vulnerability scan, checked by hand. vulnix matches
+# packages by name only, not by vendor, so another project's CVE can land on ours.
+# Only list a CVE that can't apply here, with the reason; every other CVE of the same
+# package is still reported.
+
+["brotli"]
+cve = ["CVE-2026-111497"]
+comment = "Fixed in Google's brotli 1.2.1; the entry that matches 1.2.1 is a Go port (andybalholm/brotli before 1.2.7)."
+
+["git"]
+cve = ["CVE-2022-36882"]
+comment = "The Jenkins Git plugin, not git."
+
+["unbound"]
+cve = ["CVE-2026-133557"]
+comment = "Only with DNS-over-QUIC compiled in and quic-port set; nixpkgs builds unbound without it (withDoQ = false)."
+
+["zlib"]
+cve = ["CVE-2026-27820"]
+comment = "Ruby's zlib gem, not the zlib library."
