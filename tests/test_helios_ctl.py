@@ -4196,6 +4196,16 @@ class LogwatchFilter(unittest.TestCase):
         self.assertTrue(all("dns-query?dns=...\\\": dial tcp: i/o timeout" in o for o in out), out)
         self.assertEqual({re.sub(r"[0-9]+", "#", o) for o in out}.__len__(), 1)
 
+    def test_a_core_dump_is_one_line(self):
+        # 2026-12-26: one crash of a printer driver's helper was 29 "new" patterns
+        msg = ("Process 4242 (.cnrsdrvsfp-wra) of user 4 dumped core.\n\nModule libz.so.1 without build-id.\n"
+               "Stack trace of thread 9:\n#0  0x00007f12 __pthread_kill_implementation (libc.so.6 + 0x9)\nELF object binary architecture: AMD x86-64")
+        e = {"_SYSTEMD_UNIT": "systemd-coredump@1-2-3_4-0.service", "PRIORITY": "2", "MESSAGE": msg}
+        first = "systemd-coredump@1-2-3_4-0.service: Process 4242 (.cnrsdrvsfp-wra) of user 4 dumped core."
+        self.assertEqual(self.kept(json.dumps(e)), [first])
+        self.assertEqual(self.kept(json.dumps({**e, "COREDUMP_SIGNAL_NAME": "SIGABRT"})), [first + " (SIGABRT)"])
+        self.assertEqual(len(self.kept(journal("two\nlines", prio=4))), 2)      # other messages keep every line
+
     def test_store_hashes_dont_split_a_pattern(self):
         line = "Ignoring duplicate name 'x' in service file '/nix/store/{}-system-path/share/x.service'"
         out = self.kept(journal(line.format("b1d2b3zll4z5qw6df7kz8zzq9lcs0maa"), prio=4), journal(line.format("0" * 32), prio=4))
@@ -5045,6 +5055,12 @@ class LogAi(unittest.TestCase):
         d = V({"verdict": "act now", "findings": [nix, udp]}, texts, dropped)
         self.assertEqual([f["what"] for f in d["findings"]], [udp["what"]])
         self.assertEqual(dropped[0]["why"], "its title names nothing in the inputs it cites")
+        # 2026-12-26: a counter restated as a finding, "None required; this is normal device behavior"
+        knock = {**nix, "what": "Firewall knock activity", "action": "None required; this is normal device behavior"}
+        dropped = []
+        d = V({"verdict": "act now", "findings": [knock, {**knock, "action": "Name the unnamed device"}, udp]}, texts, dropped)
+        self.assertEqual([f["action"] for f in d["findings"]], ["Name the unnamed device", "none"])   # a pattern may have nothing to do
+        self.assertEqual([x["why"] for x in dropped], ["only restates a fact, with nothing to do"])
         dropped = []
         d = V({"verdict": "worth a look", "findings": [udp]}, texts, dropped, {self.mod._lw_norm(udp["what"])})
         self.assertEqual((d["findings"], dropped[0]["why"]), ([], "repeats a finding the admin marked wrong"))

@@ -5544,6 +5544,10 @@ def lw_digest_validate(answer, ids, dropped=None, wrong=()):
             if not lw_topic_ok(what, src):
                 dropped.append({"what": what, "why": "its title names nothing in the inputs it cites"})
                 continue
+            # "None required; this is normal behaviour" about a counter: it's in the facts already
+            if all(x[0] == "F" for x in cited) and re.match(r"(?i)\s*(none|no action|nothing)\b|\s*$", str(f.get("action") or "")):
+                dropped.append({"what": what, "why": "only restates a fact, with nothing to do"})
+                continue
             said = " ".join(str(f.get(k) or "") for k in ("what", "cause", "action"))
             if LW_SPECULATIVE_RE.search(said) and not any(LW_SECURITY_SUPPORT_RE.search(t) for t in src):
                 dropped.append({"what": what, "why": "security claim no cited input supports"})
