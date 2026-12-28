@@ -10,7 +10,7 @@ import sys
 import time
 import traceback
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 BASE = "https://helios.example.test:9090"
 DIR = "/tmp/pk"
@@ -76,6 +76,43 @@ ASSERT = """async ([pk, uv, allow]) => {
 }"""
 
 
+def settled(page, timeout=30):
+    """The page once it stopped moving: the same address, with text on it, twice a second
+    apart. The sign-in app draws the page and redirects after its scripts load, so reading it
+    right after "networkidle" sometimes met a blank page or one just going away."""
+    end, last = time.time() + timeout, None
+    now = {"url": page.url, "protocol": None, "text": ""}
+    while time.time() < end:
+        try:
+            now = page.evaluate("""() => ({url: location.href, text: (document.body?.innerText || "").trim(),
+                protocol: performance.getEntriesByType("navigation")[0]?.nextHopProtocol || null})""")
+        except PlaywrightError:                 # it moved on while we asked
+            last = None
+        else:
+            if now["text"] and now["url"] == last:
+                break
+            last = now["url"] if now["text"] else None
+        page.wait_for_timeout(1000)
+    return now                                  # still blank after the timeout: the caller sees no text
+
+
+def full_load(page, path):
+    """Every request a page makes, with QUIC allowed: the sign-in pages load their scripts
+    lazily, which failed over HTTP/3 (blank pages). ERR_ABORTED isn't a failed load: the
+    browser cancels what's still on its way when a page moves on."""
+    failed = []
+
+    def on_failed(r):
+        if r.failure != "net::ERR_ABORTED":
+            failed.append(f"{r.url} {r.failure}")
+    page.on("requestfailed", on_failed)
+    resp = page.goto(BASE + path, wait_until="networkidle")
+    now = settled(page)
+    page.remove_listener("requestfailed", on_failed)
+    return {"url": now["url"], "status": resp.status if resp else None, "failed": failed,
+            "altSvc": resp.headers.get("alt-svc") if resp else None, "protocol": now["protocol"], "text": now["text"][:200]}
+
+
 def main():
     with sync_playwright() as p:
         # QUIC on, as in a normal Chrome: the gate must not advertise HTTP/3 (UDP 9090 is closed)
@@ -92,21 +129,6 @@ def main():
 
         def cockpit_login():
             return page.evaluate(COCKPIT_LOGIN, ["admin", PASSWORD])
-
-        def full_load(path):
-            # Every request a page makes, with QUIC allowed: the sign-in pages load
-            # their scripts lazily, which failed over HTTP/3 (blank pages)
-            failed = []
-            def on_failed(r):
-                failed.append(f"{r.url} {r.failure}")
-            page.on("requestfailed", on_failed)
-            resp = page.goto(BASE + path, wait_until="networkidle")
-            page.wait_for_timeout(1000)
-            page.remove_listener("requestfailed", on_failed)
-            text = page.inner_text("body").strip()
-            return {"url": page.url, "status": resp.status if resp else None, "failed": failed,
-                    "altSvc": resp.headers.get("alt-svc") if resp else None, "protocol": page.evaluate(
-                        "performance.getEntriesByType('navigation')[0]?.nextHopProtocol || null"), "text": text[:200]}
 
         def visit(path):
             # Where the browser ends up, and whether that's Cockpit's login page
@@ -156,7 +178,7 @@ def main():
                             "onAuthenticator": len(creds), "resident": [c.get("isResidentCredential") for c in creds]})
         # Signed in at the gate: its pages (and the settings page that lazily loads its
         # scripts) load in full, over HTTP/1.1 or 2 with QUIC enabled
-        done("quic", {"auth": full_load("/auth/"), "settings": full_load("/auth/settings/two-factor-authentication")})
+        done("quic", {"auth": full_load(page, "/auth/"), "settings": full_load(page, "/auth/settings/two-factor-authentication")})
 
         # 2. The gate is required now: a fresh browser session must not reach Cockpit
         wait_for("go-enforced")
