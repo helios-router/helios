@@ -65,7 +65,8 @@ Input (traffic to the router):
 * on non-admin networks, TCP to the trap ports is dropped. DNS, DHCP and NTP keep working. How loudly a hit is reported depends on the port:
   * admin ports (22, 23, 2222, 8080, 8090, 9090, and the notification port when Solar Wind is on): the source is added to the `trapped` set and logged once per hour at warning level with the prefix `heliopause-trap:`, which Log AI sends as a critical Flare;
   * web ports (80, 443, the AdGuard web ports and the per-network DNS web ports): a phone or tablet may try these on its gateway by itself, for example an app's connectivity check. A lone hit is a knock, logged at warning level with the prefix `heliopause-knock:` once per device and port per hour. Log AI sends knocks to the informational topic (aurora), never to flare;
-  * a knock becomes a `heliopause-trap:` hit when, within the hour, the same device tries a third distinct trapped port (a sweep; http plus https of the same address is only two), or makes more than ten connection attempts on the web ports in a row (more than ten an hour, sustained). SYN retries from one source port count as one attempt;
+  * a knock becomes a `heliopause-trap:` hit when, within the hour, the same device tries a third distinct trapped port (a sweep; http plus https of the same address is only two);
+  * more than ten connection attempts on the web ports in a row (more than ten an hour, sustained) is usually an app retrying in the background. It is logged once per hour as one more knock, `heliopause-knock: repeated`, and a try on an admin port or a sweep in the same hour still alerts. SYN retries from one source port count as one attempt;
 * admin networks, the rescue port and `tailscale0` are accepted;
 * WAN accepts DHCPv6 replies and, when Tailscale is enabled, UDP 41641.
 

@@ -2087,8 +2087,8 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("anna-phone:flare:read-only", read_env()["NTFY_AUTH_ACCESS"])
 
     # Heliopause's trap (modules/heliopause.nix): admin ports and sweeps log
-    # "heliopause-trap:" (critical: flare, urgent); a lone web-port hit logs
-    # "heliopause-knock:" (informational: aurora, no AI).
+    # "heliopause-trap:" (critical: flare, urgent); web-port hits, lone or repeated,
+    # log "heliopause-knock:" (informational: aurora, no AI).
     @staticmethod
     def kernel_log(prefix, src, dport, prio=4, ago=600):
         return {"_TRANSPORT": "kernel", "PRIORITY": str(prio), "__REALTIME_TIMESTAMP": str(int((time.time() - ago) * 1e6)),
@@ -2139,6 +2139,10 @@ class HeliosCtl(unittest.TestCase):
         self.assertIn("heliopause-trap: IN=iot", posts[0]["body"])
         self.assertNotIn("heliopause-knock", posts[0]["body"])
         self.assertNotIn("heliopause-trap", posts[1]["body"])
+        # An app retrying port 80 (2026-12-31, 1 am): a quiet notice, never flare
+        posts, _ = logwatch(self.kernel_log("heliopause-knock: repeated ", "10.40.0.104", 80))
+        self.assertEqual([(p["topic"], p["priority"]) for p in posts], [("info-x", "default")])
+        self.assertIn("heliopause-knock: repeated IN=iot", posts[0]["body"])
 
     def test_solar_wind_credentials_run_setup_first(self):
         self.helios("notify-credentials", "--user", "mine", stdin="a-long-enough-pw")

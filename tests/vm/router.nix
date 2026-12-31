@@ -232,7 +232,7 @@ let common = import ./common.nix; in
 
     with subtest("trap: a lone web-port hit is a knock, an admin port is critical"):
         # Start clean: earlier subtests poked trapped ports from iot too
-        for s in ("trapped", "knocked", "knock_ports", "knock_two", "knock_rate", "knock_seen"):
+        for s in ("trapped", "knocked", "knock_ports", "knock_two", "knock_rate", "knock_repeat", "knock_seen"):
             router.succeed(f"nft flush set inet heliopause {s}")
         trap = lambda kind, port: f"journalctl -k -o cat | grep -q 'heliopause-{kind}: .*SRC={iot_ip} .*DPT={port} '"
         iot.fail("nc -z -w 2 10.40.0.1 80")
