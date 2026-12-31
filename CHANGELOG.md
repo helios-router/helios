@@ -63,6 +63,12 @@ track `main` through the flake, and the commit hash is the version.
   network's "mDNS" access. It stays on by default, so nothing changes until you switch it.
 
 ### Changed
+- An app that keeps retrying the router's web page no longer sends an urgent alert.
+  When a device on a non-admin network makes more than ten tries on the router's web
+  ports, you now get a quiet notice (Aurora) instead of a critical Flare. Those tries
+  also no longer hide the device's other attempts for an hour: a try on an admin port
+  (SSH, Cockpit and the rest) or on a third different port still raises a critical
+  Flare. Everything that was blocked before still is.
 - **One entry per access point in Hardware.** The separate *Aethon & Wi-Fi authorization* card
   is gone: each access point in **Switches and access points** now carries its Aethon badge,
   Wi-Fi table (**Move**, **Rename**), **Survey**, **AP commands** and pairing buttons. Adding an

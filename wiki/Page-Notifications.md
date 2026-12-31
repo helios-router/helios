@@ -90,11 +90,11 @@ The card also shows the server address (with **Copy**), the username, and the pa
 | UPS: back on mains, communication restored | aurora |
 | Weekly security scan finds new critical or high findings | flare |
 | Weekly security scan finishes with only lower findings | aurora |
-| AI log triage: severe log events, at once (kernel oops, panic or BUG, out-of-memory kills, disk and filesystem errors, segfaults, sign-ins such as every successful SSH login, and the router's trap: any try on an admin port, a third distinct trapped port, or repeated web-port tries from one device) | flare (urgent) |
+| AI log triage: severe log events, at once (kernel oops, panic or BUG, out-of-memory kills, disk and filesystem errors, segfaults, sign-ins such as every successful SSH login, and the router's trap: any try on an admin port, or a third distinct trapped port from one device) | flare (urgent) |
 | AI log triage: a new warning that would alert (the model rates it high, or a failed start, link down, nftables or Kea error) | aurora first ("new log warning"); flare once it comes back ("recurring log warning"), see [Warm-up](Page-Mutes#warm-up) |
 | AI log triage: warnings the model rates medium | aurora |
 | AI log triage: lines a mute sends to Aurora ("notable log events") | aurora |
-| Router trap knock: a single try on the router's web ports (80, 443, an AdGuard or DNS web port) from a network without admin access, such as a tablet app checking its connection ("notable log events"; the try was dropped) | aurora |
+| Router trap knock: a single try, or repeated tries, on the router's web ports (80, 443, an AdGuard or DNS web port) from a network without admin access, such as a tablet app checking its connection ("notable log events"; every try was dropped) | aurora |
 | AI log triage paused or resumed because the router was busy | aurora |
 | AI log triage: the model's verdict on every check, or why a check was skipped or failed, with the lines mutes kept off Flare (patterns and counts) | photon (low priority) |
 

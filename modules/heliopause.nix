@@ -209,8 +209,11 @@ let
   trapPorts = csv (adminTrapPorts ++ knockPorts);
   # A knock turns critical (logged "heliopause-trap: ") when, within the hour,
   # the device tries a third distinct trapped port (a sweep; http + https of the
-  # same address is only two), or makes more than knockBurst connection attempts
-  # on the web ports in a row (more than knockBurst an hour, sustained).
+  # same address is only two). More than knockBurst connection attempts on the
+  # web ports in a row (more than knockBurst an hour, sustained) is usually an
+  # app retrying in the background: one more knock, "heliopause-knock: repeated ",
+  # and the device stays out of @trapped, so a try on an admin port or a sweep
+  # in the same hour still alerts.
   knockBurst = 10;
   trapRules = [
     ''tcp dport { ${csv adminTrapPorts} } ip saddr != @trapped add @trapped { ip saddr } log prefix "heliopause-trap: " level warn''
@@ -289,7 +292,8 @@ in
         # ports is dropped. Critical hits are logged once per hour per device
         # ("heliopause-trap:" → logwatch → Solar Wind flare); a lone web-port
         # hit is a knock ("heliopause-knock:", once per device and port per
-        # hour → logwatch → aurora, the informational topic). DNS/DHCP keep working.
+        # hour, and once more for repeated tries → logwatch → aurora, the
+        # informational topic). DNS/DHCP keep working.
         set trapped { type ipv4_addr; flags timeout; timeout 1h; }
         # Connection attempts already counted: a SYN that gets no answer is sent
         # again from the same source port, and that is still one attempt
@@ -298,6 +302,7 @@ in
         set knock_ports { type ipv4_addr . inet_service; flags timeout; timeout 1h; size 65536; }
         set knock_two { type ipv4_addr; flags timeout; timeout 1h; }        # knocked on two distinct ports
         set knock_rate { type ipv4_addr; flags dynamic, timeout; timeout 1h; size 65536; }
+        set knock_repeat { type ipv4_addr; flags timeout; timeout 1h; }     # reported for repeated tries
         # Named devices (state.json); anything else on a "quarantine" network is restricted
         set known_macs { type ether_addr; ${macElems} }
 
@@ -314,7 +319,8 @@ in
           ip saddr @trapped return
           ip saddr . tcp dport != @knock_ports ip saddr @knock_two add @trapped { ip saddr } log prefix "heliopause-trap: " level warn return
           ip saddr . tcp dport != @knock_ports ip saddr @knocked add @knock_two { ip saddr }
-          update @knock_rate { ip saddr limit rate over ${toString knockBurst}/hour burst ${toString knockBurst} packets } add @trapped { ip saddr } log prefix "heliopause-trap: " level warn return
+          # No return: the port must still be recorded below, or its next try looks like a new one
+          update @knock_rate { ip saddr limit rate over ${toString knockBurst}/hour burst ${toString knockBurst} packets } ip saddr != @knock_repeat add @knock_repeat { ip saddr } log prefix "heliopause-knock: repeated " level warn
           ip saddr . tcp dport != @knock_ports log prefix "heliopause-knock: " level warn
           add @knocked { ip saddr }
           add @knock_ports { ip saddr . tcp dport }

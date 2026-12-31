@@ -28,9 +28,10 @@ VLAN alias; a query riding a redirect from before the override changed gets no
 answer from the old tier; the anti-bypass rules follow a device's filtering tier.
 
 Trap: iot's tries on the router's admin and web ports are all dropped. A lone
-web-port hit is only a knock (aurora, not flare); an admin port, a third distinct port, or
-more than ten tries in a row on the web ports is critical (set "trapped"). SYN
-retries from one source port count once.
+web-port hit is only a knock (aurora, not flare), and so are more than ten tries in
+a row on the web ports (set "knock_repeat"); an admin port or a third distinct port
+is critical (set "trapped"), also after repeated tries. SYN retries from one source
+port count once.
 
 Needs root (CI): it turns on IP forwarding in its namespaces.
   sudo python3 -I tests/netns/firewall.py result/
@@ -469,13 +470,22 @@ def trap(res):
 
     load("base")
     knock(80, 10)
-    burst = not holds("trapped")
+    burst = not holds("knock_repeat")
     knock(80)
-    res["trap: ten tries on a web port stay a knock, the eleventh is critical"] = burst and holds("trapped")
+    res["trap: the eleventh try on a web port is reported as repeated, not critical"] = burst and holds("knock_repeat") and not holds("trapped")
+    knock(22)
+    res["trap: an admin port after repeated web-port tries is still critical"] = holds("trapped")
+
+    load("base")
+    knock(80, 10)
+    knock(443, 3)   # the try that crosses the limit is also the first on its port
+    quiet = holds("knock_repeat") and not holds("trapped")
+    knock(third)
+    res["trap: repeated tries on http + https aren't a sweep, a third port after them is"] = quiet and holds("trapped")
 
     load("base")
     knock(80, 15, sport=41000)
-    res["trap: SYN retries from one source port count once"] = holds("knocked") and not holds("trapped")
+    res["trap: SYN retries from one source port count once"] = holds("knocked") and not holds("knock_repeat") and not holds("trapped")
 
     load("base")
     srv = Peer("R", "listen", "tcp", "10.40.0.1", 22)
